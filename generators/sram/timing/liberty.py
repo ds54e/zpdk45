@@ -4,7 +4,7 @@
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from decimal import Context, Decimal, InvalidOperation, ROUND_UP
+from decimal import Context, Decimal, DecimalException, InvalidOperation, ROUND_UP
 from fractions import Fraction
 from itertools import product
 import re
@@ -219,7 +219,10 @@ def _validated_power(power, contract):
         for edge in (values.rise_fj, values.fall_fj):
             if not isinstance(edge, Sequence) or len(edge) != len(axis):
                 raise ValueError(f'{mode}: expected one power value per clock slew')
-            edges.append(tuple(_number(value, mode, 'fJ') for value in edge))
+            energy = tuple(_number(value, mode, 'fJ') for value in edge)
+            if any(value < 0 for value in energy):
+                raise ValueError(f'{mode}: expected nonnegative internal energy in fJ')
+            edges.append(energy)
         modes[mode] = EdgeEnergy(*edges)
     return ClockPower(axis, modes)
 
@@ -661,11 +664,18 @@ def _scalar(value, label):
     return values[0]
 
 
-def _read_scaled_power_row(value, label):
+def _read_scaled_power_row(value, label, *, energy=False):
     if not isinstance(value, tuple) or len(value) != 1:
         raise ValueError(f'{label}: expected one numeric row')
     _numeric(value, label, complex_attribute=True)
-    return tuple(float(Decimal(number.strip()).scaleb(3)) for number in value[0].split(','))
+    try:
+        decimals = tuple(Decimal(number.strip()) for number in value[0].split(','))
+        # A negative decimal can become signed zero when converted to float.
+        if energy and any(number < 0 for number in decimals):
+            raise ValueError(f'{label}: expected nonnegative internal energy in fJ')
+        return tuple(float(number.scaleb(3)) for number in decimals)
+    except DecimalException as exc:
+        raise ValueError(f'{label}: invalid decimal table data') from exc
 
 
 def _read_power_template(group):
@@ -694,7 +704,7 @@ def _read_power_groups(groups, contract, axis):
             label = f'Clock power {when} {table.name}'
             _children(table, [], label)
             _attributes(table, {}, label, additional=('values',))
-            edges.append(_read_scaled_power_row(table.attrs['values'], label))
+            edges.append(_read_scaled_power_row(table.attrs['values'], label, energy=True))
         modes[names[when]] = EdgeEnergy(*edges)
     _require_members(modes, conditions, 'Clock power modes')
     return ClockPower(axis, modes)

@@ -31,6 +31,11 @@ def load_stack(path=None):
     return json.loads(Path(path or ROOT / "tech/stack.json").read_text())
 
 
+def field_range_nm(thickness_nm):
+    """Use twice the stack conductor thickness for the short end-face cutoff."""
+    return 2 * thickness_nm
+
+
 def positive(value, name):
     if (isinstance(value, bool) or not isinstance(value, (int, float))
             or not math.isfinite(value) or value <= 0):

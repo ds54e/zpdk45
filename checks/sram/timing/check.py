@@ -31,11 +31,16 @@ from generators.digital.liberty.config import CORNERS
 from generators.digital.liberty.record import digest
 from generators.klayout.manifest import executable
 from generators.sram.contract import CONTRACT_PATH, load_contract, resolve_member
-from generators.sram.install import _install_views, read_fixture_pairs, verify_views, write_fixture_record
-from generators.sram.liberty_release import MEASURED, SYNTHETIC, read_release_pairs, regenerate_release, release_record
+from generators.sram.install import (
+    _generation_alias, _install_views, read_fixture_pairs, verify_views, write_fixture_record,
+)
+from generators.sram.liberty_release import (
+    MEASURED, SYNTHETIC, _unique_fields, read_release_pairs, regenerate_release, release_record,
+)
 from generators.sram.timing.liberty import (
     Arc, Measurements, arc_tables, check_pair_bounds, emit_pair, library_name, read_library,
 )
+from generators.sram.timing.view_guard import POWER_MARKER, REFUSAL
 
 
 # Synthetic project values for exercising the timing queries.
@@ -312,7 +317,7 @@ def _write_synthetic_release(destination, fixture_directory, measurements, contr
     record['provenance'] = SYNTHETIC
     destination.mkdir()
     write_json(destination / 'record.json', record)
-    record = json.loads((destination / 'record.json').read_bytes())
+    record = json.loads((destination / 'record.json').read_bytes(), object_pairs_hook=_unique_fields)
     for name, raw in regenerate_release(record, contract=contract).items():
         assert raw == (fixture_directory / name).read_bytes(), f'{name}: regeneration differs from fixture'
         (destination / name).write_bytes(raw)
@@ -385,6 +390,18 @@ def _relative_calls(calls):
 def _loader_faults(loader, macro_pair):
     text = loader.read_text(encoding='ascii')
     early, late = macro_pair
+    bindings = [line for line in text.splitlines(keepends=True)
+                if line.startswith('  dict set sram_macros ') and f'/{early.name}}}' in line]
+    if bindings:
+        line, = bindings
+        prefix, _, pair = line.partition(' {')
+        minimum, maximum = re.findall(r'\{[^}]+\} [0-9a-f]{64}', pair)
+        assert f'/{early.name}}}' in minimum and f'/{late.name}}}' in maximum
+        return {
+            'swapped-pair': text.replace(line, f'{prefix} {{{maximum} {minimum}}}\n', 1),
+            'missing-view': text.replace(line, '', 1),
+        }
+
     early_line, = (line for line in text.splitlines(keepends=True)
                    if 'read_liberty -min ' in line and early.name in line)
     late_line, = (line for line in text.splitlines(keepends=True)
@@ -396,11 +413,25 @@ def _loader_faults(loader, macro_pair):
     }
 
 
+def _macro_load_path(path):
+    path = Path(path)
+    library = path.parent.parent
+    if not library.is_symlink():
+        return path
+    kit = library.parent.parent.resolve(strict=True)
+    target = kit / _generation_alias(library)
+    expected = target / path.relative_to(library)
+    if library.resolve(strict=True) != target or path.resolve(strict=True) != expected:
+        raise ValueError(f'{path.name}: SRAM view does not resolve to its generation path')
+    return expected
+
+
 def _liberty_calls(standard, macro):
     calls = {}
     for corner in CORNERS:
         pair = standard.timing(corner)
-        views = (macro[corner],) if len(pair) == 1 else (pair, macro[corner])
+        macro_paths = tuple(map(_macro_load_path, macro[corner]))
+        views = (macro_paths,) if len(pair) == 1 else (pair, macro_paths)
         calls[corner] = Counter((corner, f'-{view}', str(path), '0')
                                 for paths in views for view, path in zip(_VIEWS, paths, strict=True))
         if len(pair) == 1:
@@ -412,7 +443,7 @@ def _lef_calls(kit, corner, contract):
     tech = kit / 'libs.tech/lef/zpdk45.tech.lef'
     std = kit / 'libs.ref/zpdk45_std/lef/zpdk45_std.lef'
     macro = kit / contract.data['library'] / 'lef' / (contract.data['master'] + '.lef')
-    return [(corner, str(path), '0') for path in (tech, std, macro)]
+    return [(corner, str(path), '0') for path in (tech, std, _macro_load_path(macro))]
 
 
 def _check_installed_probes(work, kit, standard, macro, contract, probe, constraints, limits, *, opensta_only=False):
@@ -445,6 +476,10 @@ def _check_installed_probes(work, kit, standard, macro, contract, probe, constra
 
 
 def _check_loader_controls(work, loader, expected_calls, macro, contract, probe):
+    refusals = {}
+    kit = loader.parents[2]
+    family = (kit / contract.data['library']).is_symlink()
+
     def reject_loads(fault, script, corner):
         label = f'release-{fault}'
         control = loader.with_name(f'{label}.tcl')
@@ -457,19 +492,6 @@ def _check_loader_controls(work, loader, expected_calls, macro, contract, probe)
             return str(exc)
         else:
             raise AssertionError(f'{label}: expected refusal for incorrect Liberty loads')
-
-    refusals = {fault: reject_loads(fault, script, 'tt')
-                for fault, script in _loader_faults(loader, macro['tt']).items()}
-
-    early, _ = macro['ff']
-    script = loader.read_text(encoding='ascii')
-    load, = (line for line in script.splitlines() if 'read_liberty -min ' in line and early.name in line)
-    missing = early.with_suffix('.missing.lib')
-    caught = script.replace(load, f'      catch {{read_liberty -min {quote(missing)}}}', 1)
-    reason = reject_loads('failed-read', caught, 'ff')
-    failed = ('ff', '-min', str(missing), '1')
-    assert repr(_relative_calls([failed])[0]) in reason, f'Expected failed FF minimum read, got {reason}'
-    refusals['failed-read'] = reason
 
     def refuse_before_load(fault, script_loader, corner, expected):
         control = work / f'release-{fault}.tcl'
@@ -485,18 +507,51 @@ def _check_loader_controls(work, loader, expected_calls, macro, contract, probe)
         assert not _traced_calls(result.stdout, _LOAD_TRACE), f'{fault}: Liberty was loaded before refusal'
         refusals[fault] = expected
 
+    for fault, script in _loader_faults(loader, macro['tt']).items():
+        if family and fault == 'missing-view':
+            control = loader.with_name('release-missing-view.tcl')
+            control.write_text(script, encoding='ascii')
+            master = contract.data['master']
+            refuse_before_load(fault, control, 'tt', f'Missing SRAM Liberty corner: {master} tt')
+        else:
+            refusals[fault] = reject_loads(fault, script, 'tt')
+
+    early, _ = macro['ff']
+    script = loader.read_text(encoding='ascii')
+    missing = _macro_load_path(early).with_suffix('.missing.lib')
+    failed_read = f'catch {{read_liberty -min {quote(missing)}}}'
+    if family:
+        load = 'read_liberty -$side $path'
+        replacement = (f'if {{[file tail $path] eq {quote(early.name)}}} {{ {failed_read} }}'
+                       f' else {{ {load} }}')
+    else:
+        load, = (line for line in script.splitlines() if 'read_liberty -min ' in line and early.name in line)
+        replacement = f'      {failed_read}'
+    caught = script.replace(load, replacement, 1)
+    reason = reject_loads('failed-read', caught, 'ff')
+    failed = ('ff', '-min', str(missing), '1')
+    assert repr(_relative_calls([failed])[0]) in reason, f'Expected failed FF minimum read, got {reason}'
+    refusals['failed-read'] = reason
+
     refuse_before_load('unknown-corner', loader, 'invalid', 'Unknown SRAM Liberty corner: invalid')
-    kit = loader.parents[2]
     faults = Path(mkdtemp(prefix='loader-controls-', dir=work))
     damaged = copytree(kit, faults / 'damaged kit', symlinks=True)
     damaged_loader = damaged / loader.relative_to(kit)
-    early, late = (damaged / path.relative_to(kit) for path in macro['tt'])
+    early, late = (damaged / _macro_load_path(path).relative_to(kit) for path in macro['tt'])
+    reported_path = early.relative_to(damaged) if family else early
+    binding = 'installed binding' if family else 'record.json'
     early_bytes, late_bytes = early.read_bytes(), late.read_bytes()
     early.unlink()
-    refuse_before_load('missing-file', damaged_loader, 'tt', f'{early}: missing Liberty view')
+    refuse_before_load('missing-file', damaged_loader, 'tt', f'{reported_path}: missing Liberty view')
     early.write_bytes(late_bytes)
     late.write_bytes(early_bytes)
-    refuse_before_load('swapped-files', damaged_loader, 'tt', f'{early}: SHA-256 differs from record.json')
+    refuse_before_load('swapped-files', damaged_loader, 'tt', f'{reported_path}: SHA-256 differs from {binding}')
+    if family:
+        power_only = f'/* {POWER_MARKER}: analysis only */\n'.encode('ascii')
+        early.write_bytes(power_only)
+        text = damaged_loader.read_text(encoding='ascii')
+        damaged_loader.write_text(text.replace(digest(early_bytes), digest(power_only), 1), encoding='ascii')
+        refuse_before_load('power-only', damaged_loader, 'tt', f'{early}: {REFUSAL}')
     return refusals
 
 
@@ -724,7 +779,7 @@ def _record_faults(work, source, pairs, contract):
     for label in ('duplicate-binding', 'stale-grid', 'swapped-bindings', 'unsafe-filename', 'wrong-corner'):
         folder = copy(label)
         receipt = folder / 'record.json'
-        record = json.loads(receipt.read_text(encoding='utf-8'))
+        record = json.loads(receipt.read_text(encoding='utf-8'), object_pairs_hook=_unique_fields)
         entries = {entry['filename']: entry for entry in record['files']}
         entry = entries[early]
         if label == 'duplicate-binding':
@@ -853,13 +908,13 @@ def qualify_installed(work, kit, freeze, collection, guide):
     contract, _ = verify_views(kit)
     directory = kit / contract.data['library'] / 'liberty'
     macro = read_release_pairs(directory, contract)
-    record = json.loads((directory / 'record.json').read_bytes())
+    record = json.loads((directory / 'record.json').read_bytes(), object_pairs_hook=_unique_fields)
     freeze_sha256 = digest(freeze.read_bytes())
     collection_bytes = collection.read_bytes()
     collection_sha256 = digest(collection_bytes)
     for name, sha256 in (('freeze', freeze_sha256), ('collection', collection_sha256)):
         assert sha256 == record[name + '_sha256'], f'Installed {name} SHA-256 differs from the handoff'
-    data = json.loads(collection_bytes)
+    data = json.loads(collection_bytes, object_pairs_hook=_unique_fields)
     assert (data['complete'] is True and not data['missing'] and not data['refused']
             and data['completed_cases'] == data['expected_cases'] == len(data['samples']) == 4680), (
         'Incomplete SRAM timing collection')
@@ -936,7 +991,7 @@ def qualify_member_timing(work, kit, master, release_dir):
     if record_path.exists() or record_path.is_symlink():
         if record_path.is_symlink() or not record_path.is_file():
             raise ValueError('record.json: expected a regular SRAM Liberty release record')
-        record = json.loads(record_path.read_bytes())
+        record = json.loads(record_path.read_bytes(), object_pairs_hook=_unique_fields)
         provenance = SYNTHETIC if isinstance(record, dict) and record.get('provenance') == SYNTHETIC else MEASURED
         macro = read_release_pairs(directory, contract, provenance=provenance)
         _require('bounds' in record, 'record.json: member timing qualification requires measured evidence')

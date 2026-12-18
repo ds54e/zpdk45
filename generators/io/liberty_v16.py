@@ -30,8 +30,10 @@ from checks.io.v16_liberty_release_contract import ACTIVE_PINS, ARC_CONTRACT, FU
 from checks.models.thkox.bench import convergence
 from checks.schematic.installed import validate_file
 from generators.io import active
-from generators.io.catalog import BANKS, CELLS, Bank
-from generators.klayout import netlist_ref
+from generators.io.catalog import BANKS, Bank
+from generators.io.cross_view_domains import COMPOSITE_ALIASES, audit_cross_view_domains
+from generators.io.frame import Frame
+from generators.klayout import netlist_ref, release
 from tools.shard_plan import atomic_file, canonical, output_lock, parse_json
 
 TEMPERATURE_C = 25
@@ -89,6 +91,12 @@ def pin_bank(cell, pin):
         # timing cell includes the extracted boundary shifters for its core pins.
         return Bank.IO if pin == 'PAD' else Bank.CORE
     return active.CIRCUITS[cell].domains[pin]
+
+
+def composite_cell_name(cell, *, kit_version=None):
+    """Return the Liberty name for the selected kit's timing cell."""
+    selected = release.kit_version() if kit_version is None else kit_version
+    return COMPOSITE_ALIASES.get(cell, cell) if selected >= (6, 0) else cell
 
 
 def digest(path):
@@ -387,7 +395,8 @@ def layout_hashes(provenance):
     return {cell: hashes['layout_sha256'] for cell, hashes in provenance['decks'].items()}
 
 
-def emit(cfg, grid, provenance, rows):
+def emit(cfg, grid, provenance, rows, *, kit_version=None):
+    selected = release.kit_version() if kit_version is None else kit_version
     slews, loads = grid
     values = {}
     for index, slew, load, metrics in rows:
@@ -425,8 +434,14 @@ def emit(cfg, grid, provenance, rows):
               '    variable_2 : total_output_net_capacitance;', f'    index_1 ({array(slews)});',
               f'    index_2 ({array(loads)});', '  }']
     midpoint = slews[len(slews)//2], loads[len(loads)//2]
+    with_area = selected >= (6, 0)
+    if with_area:
+        dbu_um = Frame().inputs.dbu_nm / 1000
     for cell, role in ROLES.items():
-        lines += [f'  cell ({cell}) {{']
+        lines += [f'  cell ({composite_cell_name(cell, kit_version=selected)}) {{']
+        if with_area:
+            master = active.master(cell)
+            lines.append(f'    area : {master.width * master.height * dbu_um**2:.6f};')
         for pin, kind in PG_PINS.items():
             lines += [f'    pg_pin ({pin}) {{', f'      pg_type : {kind};', f'      voltage_name : {pin};', '    }']
         for pin, direction in ACTIVE_PINS[role].items():
@@ -437,7 +452,7 @@ def emit(cfg, grid, provenance, rows):
                 lines.append(f'      function : "{FUNCTIONS[role][pin]}";')
             if cell == 'IO_BIDIR_IO' and pin == 'PAD':
                 lines.append('      three_state : "!OE";')
-            caps = [values[index, *midpoint]['capacitance_ff'] for index, arc in enumerate(ARCS)
+            caps = [values[(index, *midpoint)]['capacitance_ff'] for index, arc in enumerate(ARCS)
                     if arc[:2] == (cell, pin) and arc[3] != 'three_state_disable']
             if caps:
                 lines.append(f'      capacitance : {math.fsum(caps)/len(caps):.3f};')
@@ -454,7 +469,10 @@ def emit(cfg, grid, provenance, rows):
                 lines.append('      }')
             lines.append('    }')
         lines.append('  }')
-    return '\n'.join((*lines, '}', ''))
+    text = '\n'.join((*lines, '}', ''))
+    if selected >= (6, 0):
+        audit_cross_view_domains('\n'.join(map(active.logic_view, active.LOGIC)), text)
+    return text
 
 
 def publish(path, data):

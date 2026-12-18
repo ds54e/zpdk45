@@ -7,14 +7,32 @@ from pathlib import Path
 import re
 from . import choices
 
+MACRO_SCRIPTS = ('floorplan', 'power_grid', 'tracks')
+
+
+def _macro_file(root, name, message):
+    if name.is_absolute():
+        raise ValueError(message)
+    try:
+        path = (root / name).resolve(strict=True)
+        if root in path.parents and path.is_file():
+            return path
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise ValueError(message) from exc
+    raise ValueError(message)
+
 
 def macro_plan(path, pdk):
     """Read the declaration of the two explicitly instantiated extra masters."""
-    plan = json.loads(Path(path).read_text())
+    manifest_path = Path(path).resolve()
+    flow_dir = manifest_path.parent
+    pdk_root = Path(pdk).resolve()
+    if not pdk_root.is_dir():
+        raise ValueError('Expected an installed PDK directory for the macro declaration')
+    plan = json.loads(manifest_path.read_text())
     ids = ('instance', 'master', 'clock_pin', 'driver', 'driver_instance', 'driver_net', 'top_clock')
-    scripts = ('floorplan', 'power_grid', 'tracks')
     views = ('blackbox', 'lef', 'gds', 'cdl', 'liberty_min', 'liberty_max')
-    if (not isinstance(plan, dict) or not set((*ids, *scripts, *views, 'pins', 'gds_sha256',
+    if (not isinstance(plan, dict) or not set((*ids, *MACRO_SCRIPTS, *views, 'pins', 'gds_sha256',
                                                'provenance')) <= plan.keys()
             or plan['provenance'] != 'physical_route_only'):
         raise ValueError('Expected a physical_route_only macro declaration')
@@ -25,18 +43,18 @@ def macro_plan(path, pdk):
         raise ValueError('Macro and clock driver must be distinct')
     if not isinstance(plan['pins'], dict) or plan['pins'].get(plan['clock_pin']) != plan['driver_net']:
         raise ValueError('Macro declaration lacks its clock branch')
-    for key in scripts:
-        if not isinstance(plan[key], str):
-            raise ValueError(f'Invalid macro script: {key}')
-        plan[key] = Path(path).resolve().parent / plan[key]
+    for key in MACRO_SCRIPTS:
+        entry = plan[key]
+        message = f'Invalid or missing macro script: {key}'
+        if not isinstance(entry, str) or not entry or '..' in Path(entry).parts:
+            raise ValueError(message)
+        plan[key] = _macro_file(flow_dir, Path(entry), message)
     for key in views:
         if (not isinstance(plan[key], list) or len(plan[key]) != 2
                 or any(not isinstance(name, str) for name in plan[key])):
             raise ValueError(f'Expected macro and driver views: {key}')
-        paths = [(pdk / name).resolve() for name in plan[key]]
-        if any(pdk not in file.parents or not file.is_file() for file in paths):
-            raise ValueError(f'Invalid or missing macro view: {key}')
-        plan[key] = paths
+        plan[key] = [_macro_file(pdk_root, Path(name), f'Invalid or missing macro view: {key}')
+                     for name in plan[key]]
     digests = plan['gds_sha256']
     if (not isinstance(digests, dict) or digests.keys() != {plan['master'], plan['driver']}
             or any(not isinstance(digest, str) or not re.fullmatch('[0-9a-f]{64}', digest)
@@ -95,25 +113,221 @@ def macro_clock(cells, pins, plan, ports=()):
     return net
 
 
+def installed_libraries(pdk):
+    """Liberty release of an installed kit, selected exactly as the synthesis stage selects it."""
+    from generators.digital.library import LIBERTY_PATH, read
+    from . import kit_select
+    profile = kit_select.installed_profile(pdk)
+    if profile is not None and profile['profile'] == kit_select.EULER_V2:
+        return kit_select.euler_libraries(profile)
+    return read(profile['views']['liberty'] if profile else Path(pdk)/LIBERTY_PATH)
+
+
+def boolean_function(text):
+    """Parse a Liberty Boolean expression into (variables, truth table).
+
+    Supports `!` and postfix `'` (not), `^`, `&` / `*` / adjacency (and), `|` / `+` (or),
+    parentheses and the constants 0 and 1, with Liberty precedence not > xor > and > or.
+    The truth table is a tuple of outputs over every assignment of the sorted variables, so
+    spelling, redundant parentheses and operand order do not matter.
+    """
+    tokens = re.findall(r"[A-Za-z_][A-Za-z0-9_]*|[01]|\S", text)
+    position = 0
+    names = set()
+
+    def peek():
+        return tokens[position] if position < len(tokens) else None
+
+    def take():
+        nonlocal position
+        if position == len(tokens):
+            raise ValueError('Unexpected end of Boolean function')
+        position += 1
+        return tokens[position-1]
+
+    def operand_start():
+        token = peek()
+        return token is not None and (token in ('(', '!') or re.fullmatch(r'[A-Za-z_]\w*|[01]', token))
+
+    def primary():
+        token = take()
+        if token == '(':
+            node = disjunction()
+            if take() != ')':
+                raise ValueError('Unbalanced Boolean function')
+        elif token in ('0', '1'):
+            node = ('const', int(token))
+        elif re.fullmatch(r'[A-Za-z_]\w*', token):
+            names.add(token)
+            node = ('var', token)
+        else:
+            raise ValueError(f'Invalid Boolean function token {token}')
+        while peek() == "'":
+            take()
+            node = ('not', node)
+        return node
+
+    def unary():
+        if peek() == '!':
+            take()
+            return ('not', unary())
+        return primary()
+
+    def exclusive():
+        node = unary()
+        while peek() == '^':
+            take()
+            node = ('xor', node, unary())
+        return node
+
+    def conjunction():
+        node = exclusive()
+        while peek() in ('&', '*') or operand_start():
+            if peek() in ('&', '*'):
+                take()
+            node = ('and', node, exclusive())
+        return node
+
+    def disjunction():
+        node = conjunction()
+        while peek() in ('|', '+'):
+            take()
+            node = ('or', node, conjunction())
+        return node
+
+    tree = disjunction()
+    if position != len(tokens):
+        raise ValueError('Trailing Boolean function text')
+    return tuple(sorted(names)), tree
+
+
+def evaluate_function(tree, values):
+    kind = tree[0]
+    if kind == 'const':
+        return tree[1]
+    if kind == 'var':
+        return values[tree[1]]
+    if kind == 'not':
+        return 1 - evaluate_function(tree[1], values)
+    left, right = (evaluate_function(node, values) for node in tree[1:])
+    return {'and': left & right, 'or': left | right, 'xor': left ^ right}[kind]
+
+
+def same_function(first, second, inputs):
+    """True when two Liberty expressions are the same Boolean function of the input pins."""
+    (first_names, first_tree), (second_names, second_tree) = boolean_function(first), boolean_function(second)
+    names = sorted(set(first_names) | set(second_names))
+    if not set(names) <= set(inputs) or len(names) > 16:
+        return False
+    for code in range(1 << len(names)):
+        values = {name: (code >> index) & 1 for index, name in enumerate(names)}
+        if evaluate_function(first_tree, values) != evaluate_function(second_tree, values):
+            return False
+    return True
+
+
+def cell_contracts(libraries):
+    """Pin directions, supply pins and output functions of every installed cell, from the kit's Liberty.
+
+    `libraries` is an installed release (see `installed_libraries`) or its Liberty directory;
+    the release record names the typical view. Boolean functions do not depend on the
+    characterization corner, so that one view states the contract.
+    """
+    from generators.digital.liberty import parse
+    from generators.digital.library import read
+    if not hasattr(libraries, 'path'):
+        libraries = read(libraries)
+    contracts = {}
+    for cell in parse.parse(libraries.path('tt').read_text()).children('cell'):
+        pins = {pin.args[0]: pin.attrs.get('direction') for pin in cell.children('pin')}
+        functions = {pin.args[0]: re.sub(r'\s+', ' ', pin.attrs['function']).strip()
+                     for pin in cell.children('pin') if 'function' in pin.attrs}
+        supplies = {pin.args[0]: pin.attrs.get('pg_type') for pin in cell.children('pg_pin')}
+        sequential = bool(cell.children('ff') or cell.children('latch'))
+        contracts[cell.args[0]] = dict(pins=pins, supplies=supplies, functions=functions,
+                                      sequential=sequential)
+    if not contracts:
+        raise ValueError('Installed Liberty declares no cells for the cell function contract')
+    return contracts
+
+
+def resize_defect(contracts, expected, observed, physical_pins, synthesized_pins=None):
+    """Return why `observed` is no drive-strength equivalent of `expected`, or None.
+
+    `synthesized_pins` maps each signal pin the synthesized instance connects to its declared
+    direction; `connectivity` always supplies it, and it must equal the library pin set.
+    `physical_pins` must carry every signal pin and every supply pin the library declares.
+    """
+    if not contracts:
+        return 'no library function contract'
+    for master in (expected, observed):
+        if master not in contracts:
+            return f'unknown master {master}'
+    family = [re.fullmatch(r'(.+)_X\d+', master) for master in (expected, observed)]
+    if not all(family) or family[0][1] != family[1][1]:
+        return 'not drive-strength variants of one cell family'
+    old, new = contracts[expected], contracts[observed]
+    outputs = {pin for pin, direction in old['pins'].items() if direction == 'output'}
+    if old['sequential'] or new['sequential'] or not outputs:
+        return 'only combinational cells can be resized'
+    if old['pins'] != new['pins']:
+        return 'pin set or pin directions differ'
+    if old['supplies'] != new['supplies'] or not new['supplies']:
+        return 'supply pin set or types differ'
+    inputs = {pin for pin in old['pins'] if pin not in outputs}
+    try:
+        equivalent = set(old['functions']) == outputs == set(new['functions']) and all(
+            same_function(old['functions'][pin], new['functions'][pin], inputs) for pin in outputs)
+    except ValueError:
+        equivalent = False
+    if not equivalent:
+        return 'Boolean function differs'
+    required = set(new['pins']) | set(new['supplies'])
+    if set(physical_pins) != required:
+        missing = sorted(required - set(physical_pins))
+        return ('physical pins differ from the library pin set' +
+                (' (missing ' + ', '.join(missing) + ')' if missing else ''))
+    if synthesized_pins is not None and synthesized_pins != old['pins']:
+        return 'synthesized pin connections or directions differ from the library pin set'
+    return None
+
+
 def connectivity(synth, top, cells, pins, ports, tap, design_buffers=(), clock_repair=(),
-                 *, macro=None, intended=None):
+                 *, macro=None, intended=None, contracts=None):
     module = synth['modules'][top]
     before = module['cells']
     original = set(before)
     added = set(cells)-original
-    if original-set(cells) or any(cells[n] != c['type'] for n,c in before.items()):
-        raise ValueError('Synthesis instances changed')
+    if original-set(cells):
+        raise ValueError('Synthesis instances changed: missing ' + ', '.join(
+            f'{name} (expected master {before[name]["type"]})' for name in sorted(original-set(cells))))
+    for name in sorted(original):
+        expected, observed = before[name]['type'], cells[name]
+        if expected == observed:
+            continue
+        # Electrical repair may only swap in a same-function, same-pin drive-strength variant.
+        directions = before[name].get('port_directions', {})
+        synthesized = {pin: directions.get(pin) for pin in before[name]['connections']}
+        reason = resize_defect(contracts, expected, observed, pins.get(name, {}), synthesized)
+        if reason:
+            raise ValueError(f'Synthesis instances changed: {name} expected master {expected}, '
+                             f'observed {observed} ({reason})')
     clock_repair = set(clock_repair)
     design_buffers = set(design_buffers)
     repair_buffers = {n for n in added
                       if cells[n] in (choices.WIRE_BUFFERS if n in design_buffers | clock_repair
                                       else choices.HOLD_BUFFERS)}
     if (design_buffers | clock_repair) - repair_buffers or design_buffers & clock_repair:
-        raise ValueError('Unexpected wire repair cells')
+        offenders = sorted(((design_buffers | clock_repair) - repair_buffers) | (design_buffers & clock_repair))
+        raise ValueError('Unexpected wire repair cells: ' + ', '.join(
+            f'{name} (observed master {cells.get(name, "absent")})' for name in offenders))
     clocks = {n for n in added if cells[n] in choices.CLOCK_BUFFERS} | clock_repair
     buffers = repair_buffers - clock_repair
     holds = buffers - design_buffers
     taps = {n for n in added if cells[n] == tap}
+    if added - (clocks|buffers|taps):
+        raise ValueError('Unexpected physical cells: ' + ', '.join(
+            f'{name} (observed master {cells[name]})' for name in sorted(added - (clocks|buffers|taps))))
     if not clocks or added != clocks|buffers|taps or len(taps) != len(cells)-len(taps)-(macro is not None):
         raise ValueError('Unexpected physical cells or missing taps')
     if macro:

@@ -7,6 +7,8 @@ from stat import S_ISDIR, S_ISREG
 from generators.klayout import release
 from generators.symbols import generate as symbols, schematic, testbench
 from models.fit.hvt import library
+from models.mc import generate as mc_generate
+from models.passive import generate as passive_generate
 
 LIBRARIES = Path('libs.tech/ngspice')
 SYMBOLS = Path('libs.tech/xschem/zpdk45')
@@ -31,7 +33,48 @@ def installed_kit(root):
     return kit
 
 
+def _installed_version(kit):
+    marker = kit/'tech/kit.json'
+    unreadable = 'Cannot read installed kit file: build/pdk/tech/kit.json'
+    try:
+        if not marker.resolve().is_relative_to(kit):
+            raise AssertionError('Installed kit file resolves outside kit: build/pdk/tech/kit.json')
+        if marker.parent.is_symlink() and not marker.parent.is_dir():
+            raise AssertionError(unreadable)
+        mode = marker.lstat().st_mode
+    except FileNotFoundError:
+        # Only an absent marker permits raw comparison. kit_version would use the checkout.
+        return None
+    except (OSError, RuntimeError) as exc:
+        raise AssertionError(unreadable) from exc
+    if not S_ISREG(mode):
+        raise AssertionError(unreadable)
+    return release.kit_version(marker.parent)
+
+
+def _library_bytes(kit, source, selected):
+    """Use the checkout selection for a whole kit and the installed release for a single file."""
+    # Renderers can reconstruct the library even when its source view is missing.
+    raw = source.read_bytes()
+    if selected is None:
+        selected = _installed_version(kit)
+    if selected is not None and selected >= (6, 0):
+        root = source.parents[2]
+        if source.name == library.DIRECT:
+            return library.render(root, kit_version=selected)[source.name].encode('ascii')
+        if source.name == 'zpdk45_mc.lib':
+            return mc_generate.render(root=root, kit_version=selected).encode('ascii')
+        if source.name == 'zpdk45_passive.lib':
+            return passive_generate.render(root=root, kit_version=selected).encode('ascii')
+    return raw
+
+
 def validate_file(kit, relative, source, *, copy_to=None):
+    """Compare an installed file with a source path or rendered bytes."""
+    _validate_file(kit, relative, source, copy_to=copy_to, selected=None)
+
+
+def _validate_file(kit, relative, source, *, copy_to, selected):
     path = kit/relative
     label = 'build/pdk/' + relative.as_posix()
     missing = 'Missing installed kit file: ' + label
@@ -46,10 +89,19 @@ def validate_file(kit, relative, source, *, copy_to=None):
         raise AssertionError(missing) from exc
     except (OSError, RuntimeError) as exc:
         raise AssertionError('Cannot read installed kit file: ' + label) from exc
+    unreadable = 'Cannot read source view for installed kit file: ' + label
     try:
-        expected = source.read_bytes()
+        if isinstance(source, bytes):
+            expected = source
+        elif not source.is_file():
+            raise AssertionError(unreadable)
+        elif (relative.parent == LIBRARIES
+              and source.parent.name == 'lib' and source.parent.parent.name == 'models'):
+            expected = _library_bytes(kit, source, selected)
+        else:
+            expected = source.read_bytes()
     except OSError as exc:
-        raise AssertionError('Cannot read source view for installed kit file: ' + label) from exc
+        raise AssertionError(unreadable) from exc
     if data != expected:
         raise AssertionError('Installed kit file differs from source: ' + label)
     if copy_to is not None:
@@ -120,7 +172,7 @@ def validate_kit(root, work, *, copy_to=None):
             if release.read(kit/'tech/kit.json')['version'] != release.read(root/'tech/kit.json')['version']:
                 raise AssertionError('Installed thick-oxide kit release differs from the selection')
             validate_file(kit, Path(release.AC_RANGE), root/release.AC_RANGE)
-        validate_file(kit, LIBRARIES/name, source, copy_to=copy_to)
+        _validate_file(kit, LIBRARIES/name, source, copy_to=copy_to, selected=selected)
 
     expected = work/'expected'
     expected_symbols = symbols.generate(expected, root)

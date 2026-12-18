@@ -19,7 +19,7 @@ from env.python_requirement import require_python
 if __name__ == '__main__':
     require_python()
 
-from generators.klayout import manifest
+from generators.klayout import manifest, release
 from generators.digital.flow.physical import inventory as saved_inventory, placement_rows, terminal_boxes
 from generators.digital.flow.scripts import tap_master
 from generators.digital.flow.validate import macro_plan
@@ -28,7 +28,6 @@ from generators.pex.coefficients import Coefficients
 from . import geometry, wire
 from .spef import Network, Provenance, SCHEMA, read_identity, serialize
 
-ROOT = Path(__file__).resolve().parents[3]
 HERE = Path(__file__).resolve().parent
 OUTPUTS = {'routed.spef', 'extraction.json'}
 FLOW_FILES = {'routed.odb': 'detailed-route', 'routed.def': 'detailed-route',
@@ -54,7 +53,7 @@ def json_text(value):
 def completed_flow(flow, pdk, *, macro_manifest=None, source_digests=None):
     """Bind the route and kit, and optionally verify synthesis and route source digests."""
     raw = (flow / 'flow.json').read_bytes()
-    receipt = json.loads(raw)
+    receipt = release.loads_strict(raw, source='flow receipt')
     if (not isinstance(receipt, dict) or receipt.get('schema_version') != 1
             or not isinstance(receipt.get('stages'), list)):
         raise ValueError('Unsupported routed flow receipt')
@@ -77,7 +76,7 @@ def completed_flow(flow, pdk, *, macro_manifest=None, source_digests=None):
     jobs = [value for name, value in merge['inputs'].items() if Path(name).name == 'merge.json']
     if jobs != [digest(flow / 'merge.json')]:
         raise ValueError('Merge job is missing or differs from its receipt')
-    job = json.loads((flow / 'merge.json').read_text())
+    job = release.read(flow / 'merge.json')
     original_kit = Path(job['pdk'])
     original_flow = Path(job['out'])
     if not original_kit.is_absolute() or not original_flow.is_absolute():
@@ -210,7 +209,7 @@ def get_geometry(pdk, flow, work, top, tech, db, *, macro=None):
                   for name, (orient, _, x, y, *_) in placements.items()}
         if instance_accesses != {pin: Counter(boxes[pin]) for pin in boxes} or placed != route.instances:
             raise ValueError('Reopened route differs from the bound terminal boxes or placements')
-    layers = {row['name']: row for row in json.loads((pdk / 'tech/layers.json').read_text())['layers']}
+    layers = {row['name']: row for row in release.read(pdk / 'tech/layers.json')['layers']}
     parts = list(geometry.route_regions(route, tech, db, macro_route=bool(macro)))
     regions = {name: masks for name, masks, _ in parts}
     layout, cell, cells, masks = geometry.read_gds(flow / 'merged.gds', route, layers, library, db,
@@ -225,7 +224,11 @@ def get_geometry(pdk, flow, work, top, tech, db, *, macro=None):
 
 
 def run_resistance_request(work, request):
-    native_command([manifest.executable('klayout'), '-b', '-r', str(HERE / 'native.py'),
+    macro = work / 'resistance.py'
+    macro.write_text(f'import sys\nsys.path.insert(0, {str(HERE.parents[2])!r})\n'
+                     'from generators.digital.rcx.wire import run_native_resistance\n'
+                     'run_native_resistance(request)\n', encoding='utf-8')
+    native_command([manifest.executable('klayout'), '-b', '-r', str(macro),
                     '-rd', f'request={request}'], work, OMP_THREAD_LIMIT='1', OMP_NUM_THREADS='1',
                    OPENBLAS_NUM_THREADS='1', MKL_NUM_THREADS='1')
 
@@ -235,18 +238,32 @@ def solve_resistance(pdk, corner, work, regions, pins, vertices):
     request.write_text(json_text(wire.resistance_request(regions, pins, vertices,
                                                          pdk=pdk, corner=corner, result=result)))
     run_resistance_request(work, request)
-    return json.loads(result.read_text())
+    return release.read(result)
 
 
-def solve_field(request, section_store=None):
-    audit = {**request, 'audit_area': True}
-    result, = spice_writer.solve_field_requests([audit], ROOT, section_store)
+def solve_field(request, section_store=None, *, pdk=None):
+    from generators.pex import solve_layout
+    options = dict(section_limit=request.get('section_limit', SECTION_LIMIT))
+    provider = Coefficients(pdk, **options) if pdk is not None else Coefficients(**options)
+    if not request['shapes']:
+        raise ValueError('Field extraction requires conductor geometry')
+    store = None
+    if section_store is not None and pdk is None:
+        from generators.pex.section_store import SectionStore
+        store = SectionStore(section_store)
+    result = solve_layout.calculate({**request, 'audit_area': True}, provider, store=store)
+    result['report']['connected_poly_components'] = request['poly_count']
+    if section_store is not None:
+        reason = ('installed kit has no qualified section store' if store is None
+                  else provider.section_store_bypass)
+        result['report']['section_store'] = (dict(status='used') if reason is None
+                                             else dict(status='bypassed', reason=reason))
     return result
 
 
-def width_limits(route, regions, tech):
+def width_limits(route, regions, tech, *, pdk=None):
     """Check raw rectangle maxima and minimum widths of merged mask geometry."""
-    coefficients = Coefficients()
+    coefficients = Coefficients(pdk) if pdk is not None else Coefficients()
     limits = {layer: 512 * coefficients.environment(layer)[0]['minimum_width']
               for layer, data in tech['layers'].items() if data['type'] == 'conductor'}
     for name, net in route.nets.items():
@@ -266,11 +283,11 @@ def validate_output(folder, inventory, route_sha, corner):
     if identity.provenance != expected or identity.top != inventory.top:
         raise ValueError('Routed SPEF provenance differs from route and corner')
     kinds = {name: net.kind for name, net in inventory.nets.items()}
-    exclusions = {name: 'power-ground' if net.kind == 'pg' else 'one-terminal-stub'
-                  for name, net in inventory.nets.items() if net.kind == 'pg' or len(net.terminals) == 1}
+    exclusions = {name: reason for name, net in inventory.nets.items()
+                  if (reason := wire.exclusion(net)) is not None}
     if identity.nets != kinds or identity.exclusions != exclusions:
         raise ValueError('Routed SPEF coverage differs from the logical inventory')
-    receipt = json.loads((folder / 'extraction.json').read_text())
+    receipt = release.read(folder / 'extraction.json')
     expected_inventory = {name: sorted(t.name for t in net.terminals)
                           for name, net in inventory.nets.items() if name not in exclusions}
     if (receipt.get('schema_version') != 1 or receipt.get('top') != inventory.top
@@ -284,7 +301,7 @@ def validate_output(folder, inventory, route_sha, corner):
 def _run(pdk, flow, selector, work, *, macro_manifest=None):
     import klayout.db as db
 
-    corner = layout_rc.selected_corner(pdk, selector)
+    corner = wire.installed_corner(pdk, selector)
     policy = {name: digest(pdk / name) for name in
               (corners.INSTALLED, 'libs.tech/pex/rules.json', *layout_rc.READERS)}
     pin = manifest.validate_manifest()
@@ -292,17 +309,18 @@ def _run(pdk, flow, selector, work, *, macro_manifest=None):
     manifest.check_version(db.__version__, pin['tools']['klayout']['version'])
     top, inputs, flow_sha, installed = completed_flow(flow, pdk, macro_manifest=macro_manifest)
     macro = macro_plan(macro_manifest, pdk) if macro_manifest else None
-    tech = extract.technology()
+    tech = wire.installed_technology(pdk)
     saved = snapshot_route(flow, work, inputs)
     route, inventory, regions, contacts, masks, cuts = get_geometry(pdk, saved, work, top, tech, db, macro=macro)
-    width_limits(route, regions, tech)
-    included = {n for n, net in inventory.nets.items() if net.kind != 'pg' and len(net.terminals) > 1}
+    width_limits(route, regions, tech, pdk=pdk)
+    included = {n for n, net in inventory.nets.items() if wire.exclusion(net) is None}
     pins = {n: contacts[n] for n in sorted(included)}
     vertices = {n: wire.segment_sites(route.nets[n].masks, contacts[n], db) for n in pins}
     resistance = solve_resistance(pdk, corner.selector, work, {n: regions[n] for n in pins}, pins, vertices)
-    request = spice_writer.region_request(regions, db.Region(), 0, tech, 'VSS', pdk, SECTION_LIMIT)
-    field = solve_field(request, ROOT / 'build/routed-rc-sections')
-    nets, mutual, ledger = wire.assemble(inventory, resistance, request, field, corner, tech['dbu_nm'])
+    request = spice_writer.region_request(regions, db.Region(), 0, tech, 'VSS', root=pdk,
+                                          section_limit=SECTION_LIMIT)
+    field = solve_field(request, pdk=pdk)
+    nets, mutual, ledger = wire.assemble(inventory, resistance, request, field, corner, tech['dbu_nm'], pdk=pdk)
     provenance = Provenance('extracted', EXTRACTOR, selector, flow_sha)
     network = Network(SCHEMA, top, route.units, provenance, nets, mutual)
     text = serialize(network, inventory, release=True)

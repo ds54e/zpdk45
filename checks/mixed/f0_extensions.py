@@ -33,13 +33,18 @@ FIRST_DATA_NS = 88.8
 ROW_PERIOD_NS = 3
 FIRST_TRIAL_NS = 91
 LATCH_DELAY_NS = .876
-MSB_SAMPLE_NS = FIRST_TRIAL_NS + LATCH_DELAY_NS + .012
+LATCH_EDGE_NS = .004
+LATCH_WIDTH_NS = .020
+MSB_SAMPLE_NS = FIRST_TRIAL_NS + LATCH_DELAY_NS + LATCH_WIDTH_NS + 2 * LATCH_EDGE_NS
 READOUT_NS = 115
+KELVIN_OPEN_OHM = '1t'
+KELVIN_SHORT_OHM = .05
 FAULTS = {
     'dnwell_removed': {'riso': 400},
-    'kelvin_return_shorted': {'rret': 12},
+    'kelvin_return_shorted': {'rbridge': KELVIN_SHORT_OHM},
     'cdac_bottom_plate_inverted': {'plate': 1},
     'pdn_decap_halved': {'cdec': '75p'},
+    'high_return_resistance': {'rret': 12},
 }
 
 
@@ -105,12 +110,16 @@ Ctop top shield {{.02*c}}
 Cbottom bottom shield {{.08*c}}
 .ends mom
 
-.subckt sar burst params: p=0 s=0 w=0 riso=4k rret=6 cdec=150p plate=0
+.subckt sar burst params: p=0 s=0 w=0 riso=4k rret=6 rbridge={KELVIN_OPEN_OHM} cdec=150p plate=0
 Vrail ideal 0 1
 Rfeed ideal vdd 1
 Rreturn ret 0 {{rret}}
+* Replay the SRAM write current into a separate noisy digital return.
+Gnoisy 0 noisy_ret burst 0 {{p/20}}
+Rnoisy noisy_ret 0 24
+Rbridge ret noisy_ret {{rbridge}}
 Cdec vdd ret {{cdec}}
-* Masks change only the drive gains of these three branches.
+* Masks change only the drive gains of the three coupling paths.
 Gshared vdd ret burst 0 {{p/20}}
 Eiso excite 0 burst 0 {{s}}
 Riso excite well {{riso}}
@@ -139,7 +148,8 @@ Bdroop droop 0 V=1-v(vdd,ret)
         plate_error = '-plate*v(sub)' if bit == 5 else ''
         lines.extend((
             f'Vtrial{bit} tr{bit} 0 PULSE(0 1 {start}n 20p 20p 1.2n 200n)',
-            f'Vlat{bit} lat{bit} 0 PULSE(0 1 {start + LATCH_DELAY_NS:g}n 4p 4p 20p 200n)',
+            f'Vlat{bit} lat{bit} 0 PULSE(0 1 {start + LATCH_DELAY_NS:g}n '
+            f'{LATCH_EDGE_NS:g}n {LATCH_EDGE_NS:g}n {LATCH_WIDTH_NS:g}n 200n)',
             f'Bstore{bit} cmp b{bit} I=v(cmp,b{bit})*v(lat{bit})/10',
             f'Cbit{bit} b{bit} 0 10f',
             f'Rbit{bit} b{bit} 0 1T',

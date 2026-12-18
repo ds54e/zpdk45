@@ -283,6 +283,36 @@
         ],
         "status": "installed"
       }
+    },
+    "v60": {
+      "circuit_replays": {
+        "consumer_gate": "ngspice fixed-load OTA repair, SVT thermal noise and SAR-write replay with checked ideal elements",
+        "limit_ids": [
+          "limit.release-45-circuit-benches"
+        ],
+        "status": "source-tree"
+      },
+      "hierarchical_physical_sram": {
+        "consumer_gate": "64\u00d732 (256 B) SRAM tile placement and netlist checks for an unrouted layout",
+        "limit_ids": [
+          "limit.sram-read-timing"
+        ],
+        "status": "source-tree"
+      },
+      "portable_probes_and_pex": {
+        "consumer_gate": "synthetic PDK portability checks and synthetic PEX fault controls. PASS requires a baseline from a 3D field solver. A clean synthetic run returns UNSUPPORTED. A detected native fault or failed control returns FAIL.",
+        "limit_ids": [
+          "limit.parasitic-extraction"
+        ],
+        "status": "installed"
+      },
+      "predictive_hvt_lvf": {
+        "consumer_gate": "typical corner only at 1.00 V and 27 \u00b0C, with one checked HVT-native formula",
+        "limit_ids": [
+          "limit.high-threshold-transistors"
+        ],
+        "status": "source-tree"
+      }
     }
   },
   "kit_release": "5.0",

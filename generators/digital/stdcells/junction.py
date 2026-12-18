@@ -1,7 +1,9 @@
 # SPDX-FileCopyrightText: 2026 The ZPDK45 contributors
 # SPDX-License-Identifier: Apache-2.0
 """Exact junction allocation from the dimensions used to draw each strip."""
+from collections import defaultdict
 from fractions import Fraction
+from itertools import groupby
 
 
 def decimal(value):
@@ -52,3 +54,37 @@ def strip(box, gates, length, identities, dbu_nm):
             assigned[identity]['P'+terminal] = decimal(perimeter*scale)
     return tuple((identity, *(assigned[identity][key] for key in ('AS','AD','PS','PD')))
                  for identity in identities)
+
+
+def finger_groups(rows, order, *, contiguous=False):
+    """Return each strip's equivalent fingers and the NF of one physical device."""
+    groups = []
+    for _, fets, _, _ in rows:
+        on_strip = defaultdict(list)
+        for position, fet in enumerate(fets):
+            key = fet.model, fet.gate, fet.body, tuple(sorted((fet.left, fet.right)))
+            on_strip[key].append((position, fet))
+        for entries in on_strip.values():
+            if len({(fet.width, fet.length) for _, fet in entries}) != 1:
+                raise ValueError('Unequal parallel gate dimensions on one active strip')
+            if contiguous:
+                by_nf = defaultdict(list)
+                # The offset from the matching finger's index changes at every gap.
+                for _, run in groupby(enumerate(entries), key=lambda item: item[1][0] - item[0]):
+                    chain = [fet for _, (_, fet) in run]
+                    by_nf[len(chain)].extend(chain)
+                groups.extend((tuple(fingers), nf) for nf, fingers in by_nf.items())
+            else:
+                groups.append((tuple(fet for _, fet in entries), len(entries)))
+    return tuple(sorted(groups, key=lambda group: order[group[0][0].identity]))
+
+
+def aligned_junctions(fingers, junctions, multiplicity=1):
+    totals = [Fraction(0)] * 4
+    left, right = fingers[0].left, fingers[0].right
+    for fet in fingers:
+        values = tuple(map(Fraction, junctions[fet.identity]))
+        if (fet.left, fet.right) != (left, right):
+            values = values[1], values[0], values[3], values[2]
+        totals = [a + b for a, b in zip(totals, values, strict=True)]
+    return [value / multiplicity for value in totals]

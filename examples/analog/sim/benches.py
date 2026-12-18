@@ -78,8 +78,16 @@ def lint(text, corner="tt", temperature=27):
     return _lint(text, corner, temperature, LIBRARY_DIR)
 
 
+def _stripped_lines(text):
+    # Only LF and CRLF end a line; ngspice ignores any other separator that splitlines() honors.
+    text = text.replace("\r\n", "\n")
+    if re.search("[\r\x0b\x0c\x1c-\x1e\x85\u2028\u2029]", text):
+        raise ValueError("UNSUPPORTED_BENCH_DIRECTIVE")
+    return [line.strip() for line in text.split("\n")]
+
+
 def _physical_cards(text):
-    raw = [line.strip() for line in text.splitlines()]
+    raw = _stripped_lines(text)
     if any(line.startswith("*#") for line in raw):
         raise ValueError("UNSUPPORTED_BENCH_DIRECTIVE")
     return [line for line in raw if line and not line.startswith(("*", "#", "//", "$"))]
@@ -138,13 +146,12 @@ def _lint(text, corner, temperature, library_dir):
     cards = physical + folded
 
     temp_assignment = re.compile(r"(?i)\btemp['\"]?\s*=")
-    if any(line.lower().startswith(".opt") for line in cards):
-        uncommented = [_strip_inline_comment(line) for line in physical]
-        if any(line.lower().startswith(".opt") and temp_assignment.search(line)
-               for line in uncommented + _fold_cards(physical, strip_comments=True)):
-            raise ValueError("EXPECTED_TEMPERATURE")
-    if any(re.match(r"(?i)^\.options?\b", line) for line in cards):
-        raise ValueError("FORBIDDEN_BENCH_OPTION")
+    uncommented = [_strip_inline_comment(line) for line in physical] + _fold_cards(physical, strip_comments=True)
+    # ngspice parses every card that starts with .opt (.opti, .optio, .option, .options) as options.
+    option_card = lambda line: line.lower().startswith(".opt")
+    if any(option_card(line) for line in cards):
+        has_temp = any(option_card(line) and temp_assignment.search(line) for line in uncommented)
+        raise ValueError("EXPECTED_TEMPERATURE" if has_temp else "FORBIDDEN_BENCH_OPTION")
     if any(re.match(r"(?i)^(?:\.inc|(?:\.save|save|source|shell|write|echo|print)\b)", line)
            for line in cards):
         raise ValueError("UNSUPPORTED_BENCH_DIRECTIVE")
@@ -167,12 +174,23 @@ def _lint(text, corner, temperature, library_dir):
         markers = [line.lower() for line in lines if line.lower().startswith((".control", ".endc"))]
         if markers and markers != [".control", ".endc"]:
             raise ValueError("UNSUPPORTED_BENCH_DIRECTIVE")
-    if any(re.match(r"(?i)^(?:set|option)\s", line) and temp_assignment.search(line)
-           for line in cards):
-        raise ValueError("UNSUPPORTED_BENCH_DIRECTIVE")
+    # Inside .control ngspice's shell expands quotes, backslashes, $variables, aliases,
+    # foreach and ';' separators, so a denylist of option/set spellings can be evaded.
+    # Allow only the literal commands deck() emits, with a plain-character argument
+    # list, and the four whole-line stock set variables. Cards outside .control
+    # (device names such as "opt" or "set") are unaffected.
+    # Raw lines: blank or comment-looking lines inside the block are not skipped.
+    raw = _stripped_lines(text)
+    lowered = [line.lower() for line in raw]
+    control = raw[lowered.index(".control") + 1:lowered.index(".endc")] if ".control" in lowered else []
+    stock = re.compile(r"set (?:noaskquit|wr_singlescale|wr_vecnames|numdgt=17)"
+                       r"|(?:ac|dc|let|op|quit|setscale|tran|wrdata)(?: [\w.#()=+*/ -]*)?")
+    if not all(stock.fullmatch(line) for line in control):
+        raise ValueError("UNSUPPORTED_BENCH_DIRECTIVE" if any(temp_assignment.search(line) for line in control)
+                         else "FORBIDDEN_BENCH_OPTION")
 
     temp_card = re.compile(r"(?i)^\.temp\b(.*)$")
-    temperatures = [match[1].split() for line in folded if (match := temp_card.match(line))]
+    temperatures = [match[1].split() for line in uncommented[len(physical):] if (match := temp_card.match(line))]
     # A physical temperature card can still override the bench even when
     # folding hides it in another card, such as a preceding .title.
     if sum(bool(temp_card.match(line)) for line in physical) != 1 or temperatures != [[str(temperature)]]:

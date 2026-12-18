@@ -2,7 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """Fast controls for the probe ledgers, contours, parsers and output boundary."""
 from contextlib import redirect_stderr
+from hashlib import sha256
 from io import StringIO
+import json
 from pathlib import Path
 import stat
 import struct
@@ -11,14 +13,82 @@ import unittest
 from unittest.mock import Mock, patch
 
 import numpy as np
+from generators.klayout import release
+from generators.symbols import schematic
 from tools import stage0_p1_m1_probes as probe
 
+AC13_LIBRARY = Path("models/fit/thkox/ac13/zpdk45_thkox.lib")
+DC_LIBRARY = Path("models/lib/zpdk45_thkox.lib")
 RAW_HEADER = (b"Title: probe\nPlotname: Operating Point\nFlags: real\nNo. Variables: 2\n"
               b"No. Points: 2\nVariables:\n\t0\tv-sweep\tvoltage\n\t1\ti(vd)\tcurrent\nBinary:\n")
 
 class Stage0ProbeTests(unittest.TestCase):
     def setUp(self):
         self.work = Path(self.enterContext(TemporaryDirectory()))
+
+    def test_thkox_uses_installer_card(self):
+        source = probe.ROOT / AC13_LIBRARY
+        self.assertEqual(source, schematic.thkox_library_source(probe.ROOT))
+        for family in ("nfet_thkox", "pfet_thkox"):
+            self.assertEqual(probe.library_path(family), source)
+            self.assertEqual(probe.LIBRARIES[family], source)
+            self.assertNotEqual(probe.library_path(family), probe.ROOT / DC_LIBRARY)
+        default = probe.load_card("pfet_thkox").parameters
+        self.assertEqual(default, probe.load_card("pfet_thkox", path=source).parameters)
+        self.assertNotEqual(default, probe.load_card("pfet_thkox", path=probe.ROOT / DC_LIBRARY).parameters)
+
+    def test_alternate_root_selects_version_and_refuses_missing_ac_range(self):
+        marker = self.work / "tech/kit.json"
+        marker.parent.mkdir()
+        declaration = self.work / release.AC_RANGE
+        declaration.parent.mkdir(parents=True)
+        dc, ac = self.work / DC_LIBRARY, self.work / AC13_LIBRARY
+        for path, relative in ((dc, DC_LIBRARY), (ac, AC13_LIBRARY)):
+            path.parent.mkdir(parents=True)
+            path.write_bytes((probe.ROOT / relative).read_bytes())
+        marker.write_text(json.dumps({"version": "1.2"}))
+        self.assertFalse(release.ownership(marker.parent).includes(release.AC_RANGE, (1, 2)))
+        self.assertEqual(probe.library_path("nfet_thkox", root=self.work), dc)
+        old_card = probe.load_card("nfet_thkox", root=self.work)
+        self.assertEqual(old_card, probe.load_card("nfet_thkox", path=dc))
+        resolved = dc.resolve()
+        expected = resolved.relative_to(probe.ROOT).as_posix() if resolved.is_relative_to(probe.ROOT) else str(resolved)
+        self.assertEqual(old_card.provenance["card_source"], expected)
+        with patch.object(probe, "ROOT", self.work / "other"):
+            external = probe.load_card("nfet_thkox", path=dc)
+            self.assertEqual(external.provenance["card_source"], str(resolved))
+
+        marker.write_text(json.dumps({"version": "6.0"}))
+        declaration.write_bytes((probe.ROOT / release.AC_RANGE).read_bytes())
+        self.assertEqual(probe.library_path("nfet_thkox", root=self.work), ac)
+        self.assertEqual(probe.load_card("nfet_thkox", root=self.work), probe.load_card("nfet_thkox", path=ac))
+        declaration.unlink()
+        with self.assertRaises(FileNotFoundError):
+            probe.library_path("nfet_thkox", root=self.work)
+        with self.assertRaises(FileNotFoundError):
+            probe.load_card("nfet_thkox", root=self.work)
+        self.assertEqual(probe.load_card("nfet_thkox", path=dc, root=self.work), old_card)
+
+    def test_unknown_family_is_refused(self):
+        with self.assertRaises(KeyError):
+            probe.library_path("nfet_unknown")
+        with self.assertRaises(KeyError):
+            probe.load_card("nfet_unknown")
+
+    def test_showmod_and_seam_receipts_bind_shipped_card(self):
+        spice = Mock(run=Mock(return_value=("", 0)))
+        reference = probe.SensitivitySample({"Ion": 1.0}, None, None, ())
+        with patch.object(probe, "model_table", return_value={"version": 4.8}), \
+                patch.object(probe, "measure_sensitivity", return_value=[reference]):
+            ledger = probe.showmod(spice, "pfet_thkox")
+        spice.run.return_value = (" device m57 m58 m59\n model split.1 split.1 split.2\n", 0)
+        with patch.object(probe, "mos_value", return_value=0.0):
+            seam = probe.ks3_seam(spice)
+        self.assertTrue(seam["pass"])
+        expected = sha256((probe.ROOT / AC13_LIBRARY).read_bytes()).hexdigest()
+        for receipt in (ledger, *seam["families"].values()):
+            self.assertEqual(receipt["card_source"], AC13_LIBRARY.as_posix())
+            self.assertEqual(receipt["card_sha256"], expected)
 
     def test_cli_refusals(self):
         existing, link, dangling, directory_link, unsafe = map(
@@ -154,6 +224,8 @@ class Stage0ProbeTests(unittest.TestCase):
 
     def test_historical_thick_oxide_card_anomalies_are_flagged(self):
         audit = probe.legacy_thkox()
+        self.assertEqual(audit["source"], "models/fit/v21_temp/zpdk45_thkox.lib")
+        self.assertIs(audit["historical_diagnostic"], True)
         self.assertAlmostEqual(audit["nfet_thkox_vsat_m_per_s"], 709152.5083741215)
         self.assertEqual(audit["nfet_thkox_vsat_ceiling_m_per_s"], 160000.0)
         self.assertEqual((audit["nfet_thkox_capmod"], audit["pfet_thkox_capmod"]), (1, 2))

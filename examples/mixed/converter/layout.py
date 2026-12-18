@@ -3,7 +3,7 @@
 """Physical pin plan and absolute route waypoints, in layout database units."""
 from collections import defaultdict
 
-from generators.digital.library import EULER_FIRST
+from generators.digital.flow.kit_select import uses_euler
 from generators.klayout.release import kit_version
 from generators.top.assemble import routed_ports
 
@@ -60,8 +60,10 @@ def compact_waypoints(pin, start, end, metal, lane):
     """Route to the compact controller's south and west edges."""
     ax, ay = start
     bx, by = end
+    split_bus = kit_version() >= (6, 0)
     if pin == 'CMP':
-        return (4, 2), [(126000, ay), (126000, 320000), (bx, 320000)]
+        y = 326000 if split_bus else 320000
+        return (4, 2), [(126000, ay), (126000, y), (bx, y)]
     if metal == 'metal3':
         x = 128500 + 500 * lane
         y = 315000 - 1000 * lane if ay < by else 420000
@@ -69,11 +71,12 @@ def compact_waypoints(pin, start, end, metal, lane):
     if metal != 'metal2':
         raise ValueError(f'Unexpected controller pin layer for {pin}: {metal}')
     y = 330000 - 1000 * lane
-    return (3, 1), [(ax, y), (bx, y)]
+    # Keep the longest bus wire off the pad's M3 antenna, south of the CMP turn.
+    return (2 if split_bus and pin == 'data3' else 3, 1), [(ax, y), (bx, y)]
 
 
 def controller_access(work, pdk):
-    if kit_version(pdk/'tech') >= EULER_FIRST:
+    if uses_euler(kit_version(pdk/'tech')):
         return routed_ports(work, CONTROLLER)
     return None
 
@@ -149,7 +152,7 @@ def description(design, *, controller_ports=None):
             physical_name = name
         net = dict(name=physical_name, pins=[source], paths=[])
         if pin == 'vdd':
-            net.update(width_multiple=8, via_cuts=6)
+            net.update(width_multiple=8, via_cuts=8 if kit_version() >= (6, 0) else 6)
         elif supply:
             net.update(width_multiple=4, via_cuts=4)
         if not targets:

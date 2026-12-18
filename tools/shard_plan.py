@@ -10,11 +10,13 @@ from env.python_requirement import require_python
 require_python()
 
 import argparse
+import ast
 from collections import deque
 from contextlib import contextmanager, nullcontext
 import fcntl
 import gzip
 import hashlib
+from importlib.util import resolve_name
 import io
 import json
 import math
@@ -40,7 +42,8 @@ RECORD_DIGEST = re.compile(r'[0-9a-fA-F]{64}')
 IDENTIFIER = re.compile(r'[a-z0-9][a-z0-9._-]{0,31}')
 NAME = re.compile(r'[a-z0-9][a-z0-9-]{0,40}')
 HOST = re.compile(r'[a-z0-9][a-z0-9-]{0,62}')
-HOLDOUT = re.compile(r'(?<![a-z0-9])holdout(?![a-z0-9])|models/fit(?:/|(?![\w.-]))', re.I)
+HOLDOUT = re.compile(r'(?<![a-z0-9])holdout(?![a-z0-9])|'
+                     r'models(?:/fit(?:/|(?![\w.-]))|\.fit(?:[/.]|(?![\w-])))', re.I)
 HEAVY = re.compile(r'''(?:tools/heavy|(?:^|[\s;|&(`"'])heavy)(?=$|[\s;|&()`"'<>])''')
 SHELL_PATH_PREFIX = re.compile(r'\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[A-Za-z_][A-Za-z0-9_]*\})/')
 PATH_TOKEN = re.compile(rf'''(?:{SHELL_PATH_PREFIX.pattern})?[^\s"'\x60;|&()<>$={{}},:]+''')
@@ -291,7 +294,43 @@ def unittest_selectors(words):
             yield word, 'selector'
 
 
-def python_module_arguments(words):
+def literal_argument(call, index, name):
+    node = (call.args[index] if len(call.args) > index
+            else next((arg.value for arg in call.keywords if arg.arg == name), None))
+    return node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else ''
+
+
+def inline_imports(code):
+    try:
+        tree = ast.parse(code)
+    except (SyntaxError, RecursionError) as error:
+        raise Refusal('cmd contains invalid Python for -c') from error
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            yield from (alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            if node.module:
+                yield node.module
+            prefix = f'{node.module}.' if node.module else ''
+            yield from (prefix + alias.name for alias in node.names if alias.name != '*')
+        elif isinstance(node, ast.Call):
+            func = node.func
+            is_builtin = isinstance(func, ast.Name) and func.id == '__import__'
+            is_import_module = (isinstance(func, ast.Attribute) and func.attr == 'import_module'
+                                and isinstance(func.value, ast.Name) and func.value.id == 'importlib')
+            if is_builtin or is_import_module:
+                target = literal_argument(node, 0, 'name')
+                if is_import_module and target.startswith('.'):
+                    package = literal_argument(node, 1, 'package')
+                    try:
+                        target = resolve_name(target, package)
+                    except ImportError:
+                        target = package
+                if PYTHON_MODULE.fullmatch(target):
+                    yield target
+
+
+def python_module_arguments(words, inline_code=None):
     words = iter(words)
     for word in words:
         if not PYTHON_COMMAND.fullmatch(posixpath.basename(word)):
@@ -305,9 +344,17 @@ def python_module_arguments(words):
             if not match or option == '-':
                 break
             action, argument = match.groups()
-            if action in ('c', 'm'):
+            if action == 'c':
+                code = argument or next(words, None)
+                if code is None:
+                    raise Refusal('cmd is missing Python code for -c')
+                if inline_code is not None:
+                    inline_code.add(code)
+                yield from ((module, 'import') for module in inline_imports(code))
+                return
+            if action == 'm':
                 argument = argument or next(words, '')
-                if action == 'm' and PYTHON_MODULE.fullmatch(argument):
+                if PYTHON_MODULE.fullmatch(argument):
                     yield argument, 'module'
                     if argument in ('unittest', 'unittest.__main__'):
                         args = list(words)
@@ -321,9 +368,9 @@ def python_module_arguments(words):
                 next(words, None)
 
 
-def python_targets(tokens):
+def python_targets(tokens, inline_code=None):
     for arguments in shell_arguments(tokens):
-        yield from python_module_arguments(arguments)
+        yield from python_module_arguments(arguments, inline_code)
 
 
 def command_paths(command, directory, entries):
@@ -333,12 +380,14 @@ def command_paths(command, directory, entries):
         raise Refusal('cmd references tools/heavy or standalone heavy')
     words = list(shell_tokens(command))
     tokens = set(PATH_TOKEN.findall(command))
-    targets = set(python_targets(words))
+    inline_code = set()
+    targets = set(python_targets(words, inline_code))
     for _, word in words:
         without_holdout(word, 'cmd')
         parts = PATH_TOKEN.findall(word)
         tokens.update(parts)
-        if any(char.isspace() for char in word):
+        # A quoted shell script can launch Python, but a Python argument is already parsed.
+        if word not in inline_code and any(char.isspace() for char in word):
             try:
                 quoted = list(shell_tokens(word))
             except Refusal:
@@ -380,8 +429,10 @@ def command_paths(command, directory, entries):
         package = Path(path)
         prefixes = [parent.as_posix() for parent in (package, *package.parents) if parent.parts]
         possible = {f'{prefix}/__init__.py' for prefix in prefixes}
-        if kind == 'selector':
+        if kind in ('selector', 'import'):
             possible.update(f'{prefix}.py' for prefix in prefixes)
+            if kind == 'import':
+                possible.update(prefix for prefix in prefixes if entries.get(prefix, (None, None))[0] == '040000')
         elif kind == 'module':
             possible.update((f'{path}.py', f'{path}/__main__.py'))
         else:

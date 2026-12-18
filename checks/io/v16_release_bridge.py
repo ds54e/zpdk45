@@ -20,13 +20,19 @@ from generators.io import active, liberty_v16 as lib
 from generators.io.catalog import BANKS, Bank, Kind
 from generators.io.frame import Frame
 from generators.klayout.manifest import executable
-from generators.klayout.netlist_ref import subcircuits
+from generators.klayout.netlist_ref import number as spice_number, subcircuits
 from generators.symbols.generate import all_contracts
 from tools.shard_plan import canonical, parse_json
 
 
 _UNITS = dict(time='ps', capacitance='ff', voltage='V', temperature='C')
 _THRESHOLDS = dict(input=50, output=50, lower=10, upper=90)
+_THRESHOLD_PREFIXES = dict(input='input_threshold', output='output_threshold',
+                           lower='slew_lower_threshold', upper='slew_upper_threshold')
+_PIN_OVERRIDES = readback.PIN_OVERRIDES
+_LIBERTY_COMPLEX = {'capacitive_load_unit', 'voltage_map', 'index_1', 'index_2', 'values'}
+_LIBERTY_GROUPS = {'library', 'cell', 'pin', 'pg_pin', 'timing', 'lu_table_template',
+                   'operating_conditions', *lib.METRICS}
 _LIBRARY_PATH = 'libs.ref/' + active.LIBRARY
 _SYMBOLS = 'libs.tech/xschem/zpdk45'
 _RING_VIEWS = {
@@ -127,11 +133,40 @@ def _cdl(text, name):
     _, pins, body = definitions[name.lower()]
     instances = {}
     for instance, *tokens in body:
-        core = [word for word in tokens if '=' not in word]
-        _require(core and instance not in instances, lambda: f'{name}: invalid CDL instance {instance}')
-        *nets, model = core
-        instances[instance] = dict(model=model, nets=nets)
+        key = instance.upper()
+        start = next((i for i, word in enumerate(tokens) if '=' in word or word.lower() == 'params:'),
+                     len(tokens))
+        if start < 2 or key in instances:
+            raise ValueError(f'{name}: invalid or duplicate CDL instance {instance}')
+        *nets, model = tokens[:start]
+        fields = tokens[start:]
+        if fields and fields[0].lower() == 'params:':
+            fields = fields[1:]
+            _require(fields, lambda: f'{name}: empty CDL params: on {instance}')
+        params = {}
+        for field in fields:
+            parameter, _, value = field.partition('=')
+            parameter = parameter.lower()
+            # The shared tokenizer can attach comma-delimited assignments to one field.
+            unquoted = re.sub(r"""("[^"]*"|'[^']*')""", '', value)
+            if (not parameter or not value or parameter in params
+                    or ',' in parameter or re.search(r',[^,=]*=', unquoted)):
+                raise ValueError(f'{name}: invalid or duplicate CDL parameter {field} on {instance}')
+            try:
+                params[parameter] = spice_number(value)
+            except ValueError:
+                params[parameter] = value
+        instances[key] = dict(model=model, nets=nets, params=params)
     return dict(pins=pins, instances=instances)
+
+
+def _cdl_connectivity(name, reference, staged):
+    # Validate sizing before handing connectivity to the release receipt schema.
+    expected, observed = ({key: item['params'] for key, item in instances.items() if item['params']}
+                          for instances in (reference, staged))
+    _require(expected == observed, lambda: f'{name}: CDL device parameters differ from the reference')
+    return tuple({key: dict(model=item['model'], nets=item['nets']) for key, item in instances.items()}
+                 for instances in (reference, staged))
 
 
 def _verilog(payload, scratch, name, vectors):
@@ -150,12 +185,58 @@ def _verilog(payload, scratch, name, vectors):
     return dict(pins=list(ports), directions={pin: data['direction'] for pin, data in ports.items()}, vectors=vectors)
 
 
+def _xschem_records(text, name):
+    start = depth = 0
+    for token in re.finditer(r'\\[\s\S]|[{}\n]', text):
+        depth += (token[0] == '{') - (token[0] == '}')
+        if depth < 0:
+            raise ValueError(f'{name}: unbalanced Xschem record braces')
+        if depth == 0 and token[0] == '\n':
+            yield text[start:token.start()].strip()
+            start = token.end()
+    if depth:
+        raise ValueError(f'{name}: unbalanced Xschem record braces')
+    yield text[start:].strip()
+
+
+_XSCHEM_PROPERTY = re.compile(
+    r'\s*([^\s="{}\\]+)(?:\s*=\s*("(?:\\[\s\S]|[^"\\])*"|(?:\\[\s\S]|[^\s"{}\\])+))?(?=\s|\Z)'
+)
+
+
+def _xschem_properties(body, name):
+    props, offset = {}, 0
+    body = body.strip()
+    while offset < len(body):
+        prop = _XSCHEM_PROPERTY.match(body, offset)
+        if prop is None or prop[1] in props:
+            raise ValueError(f'{name}: invalid or duplicate Xschem property')
+        key, value = prop.groups()
+        props[key] = value[1:-1] if value and value.startswith('"') else value
+        offset = prop.end()
+    return props
+
+
 def _xschem(text, name):
-    pins = [re.search(r'\{name=(\w+) dir=(?:in|out|inout)\}', line)
-            for line in text.splitlines() if line.startswith('B 5 ')]
-    if not pins or not all(pins) or f'format="@name @pinlist {name}"' not in text.splitlines():
+    formats, pins = [], []
+    for record in _xschem_records(text, name):
+        header, _, body = record.partition('{')
+        fields = header.split()
+        if fields[:1] != ['K'] and fields[:2] != ['B', '5']:
+            continue
+        _require(body.endswith('}'), lambda: f'{name}: missing Xschem record body')
+        props = _xschem_properties(body[:-1], name)
+        if fields[0] == 'K':
+            _require(len(fields) == 1, lambda: f'{name}: invalid Xschem K record')
+            formats.append(props.get('format'))
+        else:
+            pin = props.get('name') or ''
+            if len(fields) != 6 or not re.fullmatch(r'\w+', pin) or props.get('dir') not in ('in', 'out', 'inout'):
+                raise ValueError(f'{name}: invalid Xschem pin record')
+            pins.append(pin)
+    if not pins or formats != [f'@name @pinlist {name}']:
         raise ValueError(f'{name}: invalid Xschem pin records or netlisting format')
-    return [pin[1] for pin in pins]
+    return pins
 
 
 def _lef(path, scratch, tech_lef, name, frame):
@@ -237,6 +318,7 @@ def collect_active_views(stage, *, scratch, tech_lef, verilog_readback,
         gds = dict(pins=pins, nets=[[pin] for pin in pins],
                    shapes={pin: [list(rect) for rect in boxes.elements()] for pin, boxes in shapes.items()})
         cdl = _cdl(payloads['cdl'].decode('utf-8'), name)
+        ref['cdl'], cdl['instances'] = _cdl_connectivity(name, ref['cdl'], cdl['instances'])
         xschem = _xschem(payloads['xschem'].decode('utf-8'), name)
         lef = _lef(paths['lef'], scratch, tech_lef, name, frame)
         if any(paths[kind].read_bytes() != payloads[kind] for kind in ('gds', 'lef')):
@@ -305,7 +387,11 @@ def _parse_library(text):
             name, *fields = (match[0] for match in tokens[first:index])
             _require(not (fields[:1] == [':'] and len(fields) != 2),
                      lambda: f'Liberty {name}: expected one value token')
-            args = _liberty_arguments(name, fields) if fields[:1] == ['('] else []
+            args = []
+            if fields[:1] == ['(']:
+                if (name in _LIBERTY_COMPLEX and end[0] != ';') or (name in _LIBERTY_GROUPS and end[0] != '{'):
+                    raise ValueError(f'Liberty {name}: invalid group or complex attribute terminator')
+                args = _liberty_arguments(name, fields)
             if name == 'voltage_map' and depth == 1:
                 _require(end[0] == ';' and len(args) == 2, 'Liberty voltage_map: expected two arguments')
                 pin, voltage = args
@@ -346,10 +432,12 @@ def _number(attrs, name, scope):
 
 
 def _thresholds(attrs):
-    names = {'input': 'input_threshold', 'output': 'output_threshold',
-             'lower': 'slew_lower_threshold', 'upper': 'slew_upper_threshold'}
+    legacy = sorted(f'{name}_{edge}_pct' for name in _THRESHOLD_PREFIXES.values()
+                    for edge in ('rise', 'fall') if f'{name}_{edge}_pct' in attrs)
+    if legacy:
+        raise ValueError(f'Liberty library: non-standard threshold attribute: {", ".join(legacy)}')
     return {f'{key}_{edge}': _number(attrs, f'{name}_pct_{edge}', 'Liberty library')
-            for key, name in names.items() for edge in ('rise', 'fall')}
+            for key, name in _THRESHOLD_PREFIXES.items() for edge in ('rise', 'fall')}
 
 
 def _liberty_cell(group, cell, rails, thresholds, grid):
@@ -361,6 +449,9 @@ def _liberty_cell(group, cell, rails, thresholds, grid):
     for pin, node in readback.named_groups(group, 'pin', contract.ACTIVE_PINS[lib.ROLES[cell]]).items():
         attrs = node.attrs
         scope = f'Liberty {cell}.{pin}'
+        overrides = _PIN_OVERRIDES & (attrs.keys() | {child.name for child in node.groups})
+        if overrides:
+            raise ValueError(f'{scope}: unexpected threshold or signal-level override: {", ".join(sorted(overrides))}')
         direction, power, ground = (_attribute(attrs, key, scope)
                                     for key in ('direction', 'related_power_pin', 'related_ground_pin'))
         _require(ground in rails and power in rails, lambda: f'{scope}: related rail is missing from voltage maps')

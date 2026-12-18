@@ -36,11 +36,14 @@ from generators.digital.stdcells.architecture import load
 from generators.digital.stdcells.generate import (
     FILLERS, SRAM_CLOCK_PROTOTYPE, Cell, build, topology,
 )
-from generators.digital.stdcells.junction import decimal, strip
-from generators.digital.stdcells.lef import SITE, box, difference, intersection
+from generators.digital.stdcells.junction import aligned_junctions, decimal, finger_groups as strip_groups, strip
+from generators.digital.stdcells.lef import SITE, abstract, box, difference, intersection
 from generators.digital.stdcells.rail import profile_rail_width
 from generators.digital.stdcells.scan import scan_topology
+from generators.klayout.release import kit_version as selected_kit_version
 from generators.pcells.tapvia import Inputs, Rectangle
+from tools._receipt_io import canonical, open_directory, pinned_directory, read_file, rename_noreplace, safe_path
+from tools.strict_io import parse_strict_json
 
 RAILS = ('VDD', 'VSS')
 PIN_LAYERS = {'metal1', 'metal2'}
@@ -1252,65 +1255,48 @@ def junctions_for(columns, centers):
 
 def finger_groups(columns, centers):
     """Group identical parallel channels on the same continuous active strip."""
+    return tuple(fingers for fingers, _ in cdl_groups(columns, centers, ()))
+
+
+def cdl_groups(columns, centers, kit_version=None):
+    selected = selected_kit_version() if kit_version is None else kit_version
     order = {fet.identity: index for index, fet in enumerate(f for column in columns for f in column)}
-    groups = []
-    for _, fets, _, _ in row_geometry(columns, centers, architecture()):
-        on_strip = defaultdict(list)
-        for fet in fets:
-            key = fet.model, fet.gate, fet.body, tuple(sorted((fet.left, fet.right)))
-            on_strip[key].append(fet)
-        for fingers in on_strip.values():
-            if len({(fet.width, fet.length) for fet in fingers}) != 1:
-                raise ValueError('Unequal parallel gate dimensions on one active strip')
-            groups.append(tuple(fingers))
-    return tuple(sorted(groups, key=lambda group: order[group[0].identity]))
+    return strip_groups(row_geometry(columns, centers, architecture()), order, contiguous=selected >= (6, 0))
 
 
-def aligned_junctions(fingers, junctions):
-    totals = [Fraction(0)] * 4
-    left, right = fingers[0].left, fingers[0].right
-    for fet in fingers:
-        values = tuple(map(Fraction, junctions[fet.identity]))
-        if (fet.left, fet.right) != (left, right):
-            values = values[1], values[0], values[3], values[2]
-        totals = [a + b for a, b in zip(totals, values, strict=True)]
-    return totals
-
-
-def cdl_text(name, columns, centers):
+def cdl_text(name, columns, centers, *, kit_version=None):
     src = source_cell(name)
     lines = ['* Project-generated predictive standard cell.',
              f'.subckt {name} ' + ' '.join(src.ports)]
     junctions = {identity: values for identity, *values in junctions_for(columns, centers)}
-    for fingers in finger_groups(columns, centers):
+    for fingers, nf in cdl_groups(columns, centers, kit_version):
         identity, model, drain, gate, source, body, w, length = fingers[0].device()
-        # CDL takes total width. NF preserves how the parallel gates share
-        # their active strip, and the junctions sum over the aligned terminals.
+        m = len(fingers) // nf
+        # Width and aligned junctions are per instance, before applying M.
         terms = ' '.join(f'{key}={decimal(value)}' for key, value in
-                         zip(('AS', 'AD', 'PS', 'PD'), aligned_junctions(fingers, junctions), strict=True))
-        nf = len(fingers)
+                         zip(('AS', 'AD', 'PS', 'PD'), aligned_junctions(fingers, junctions, m), strict=True))
         lines.append(f'M{identity} {drain} {gate} {source} {body} {model} '
-                     f'W={decimal(w * nf)}n L={decimal(length)}n {terms} NF={nf} M=1')
+                     f'W={decimal(w * nf)}n L={decimal(length)}n {terms} NF={nf} M={m}')
     return '\n'.join([*lines, f'.ends {name}', ''])
 
 
-def audit_cdl(name, raw, columns, centers):
-    groups = {fingers[0].identity: fingers for fingers in finger_groups(columns, centers)}
+def audit_cdl(name, raw, columns, centers, *, kit_version=None):
+    groups = {fingers[0].identity: (fingers, nf) for fingers, nf in cdl_groups(columns, centers, kit_version)}
     devices = []
     for line in raw.splitlines():
         if line.startswith('M'):
             fields = line.split()
             if (len(fields) != 14 or not fields[6].startswith('W=') or not fields[7].startswith('L=')
-                    or not fields[12].startswith('NF=')):
+                    or not fields[12].startswith('NF=') or not fields[13].startswith('M=')):
                 raise ValueError(f'{name}: invalid CDL transistor')
             identity, drain, gate, source, body, model, w, length = fields[:8]
             if not all(value.endswith('n') for value in (w, length)):
                 raise ValueError(f'{name}: expected CDL dimensions in nm')
-            fingers = groups.get(identity[1:])
-            if not fingers:
+            if identity[1:] not in groups:
                 raise ValueError(f'{name}: unexpected CDL transistor group {identity}')
+            fingers, expected_nf = groups[identity[1:]]
             nf = int(fields[12][3:])
-            if nf != len(fingers):
+            if nf != expected_nf or int(fields[13][2:]) != len(fingers) // nf:
                 raise ValueError(f'{name}: drive-strength parity failure in folded finger count')
             width = Fraction(w[2:-1]) / nf
             gate_length = Fraction(length[2:-1])
@@ -1319,7 +1305,7 @@ def audit_cdl(name, raw, columns, centers):
                 d, s = (source, drain) if reversed_terminals else (drain, source)
                 devices.append((fet.identity, model, d, gate, s, body, width, gate_length))
     verify_devices(name, columns, devices)
-    if raw != cdl_text(name, columns, centers):
+    if raw != cdl_text(name, columns, centers, kit_version=kit_version):
         raise ValueError(f'{name}: inconsistent CDL pins, junctions or parameters')
 
 
@@ -1327,9 +1313,20 @@ def um(dbu):
     return decimal(Fraction(dbu) * architecture().inputs.dbu_nm / 1000)
 
 
-def lef_text(cell, pins, masks):
+def lef_text(cell, pins, masks, *, kit_version=(6, 0)):
     arch = architecture()
-    src = source_cell(cell.name)
+    kind = ' WELLTAP' if cell.name == 'TAPCELL_X1' else ' SPACER' if cell.name in FILLERS else ''
+    site = RAIL_PROFILE if kind or kit_version >= (6, 0) else SITE
+    symmetry = 'X Y' if site == RAIL_PROFILE else 'Y'
+    if kind:
+        ports, outputs = RAILS, ()
+        masks = drawing_masks(cell, arch)
+        pin_metal, _ = abstract(cell)
+        pins = {name: tuple(map(box, pin_metal[name])) for name in ports}
+    else:
+        src = source_cell(cell.name)
+        ports, outputs = src.ports, src.outputs
+        pins = {name: (bounds,) for name, bounds in pins.items()}
 
     def rect(bounds):
         return '      RECT ' + ' '.join(map(um, bounds)) + ' ;'
@@ -1337,17 +1334,18 @@ def lef_text(cell, pins, masks):
     out = ['# Project-generated predictive cell abstract.', 'VERSION 5.8 ;',
            'BUSBITCHARS "[]" ;', 'DIVIDERCHAR "/" ;',
            'UNITS', f'  DATABASE MICRONS {int(1000 / arch.inputs.dbu_nm)} ;', 'END UNITS',
-           f'SITE {SITE}', '  CLASS CORE ;', '  SYMMETRY Y ;',
-           f'  SIZE {um(arch.pitch)} BY {um(arch.height)} ;', f'END {SITE}',
-           f'MACRO {cell.name}', '  CLASS CORE ;', '  ORIGIN 0 0 ;',
-           f'  SIZE {um(cell.width)} BY {um(cell.height)} ;', '  SYMMETRY X Y ;', f'  SITE {SITE} ;']
-    for name in src.ports:
+           f'SITE {site}', '  CLASS CORE ;', f'  SYMMETRY {symmetry} ;',
+           f'  SIZE {um(arch.pitch)} BY {um(arch.height)} ;', f'END {site}',
+           f'MACRO {cell.name}', f'  CLASS CORE{kind} ;', '  ORIGIN 0 0 ;',
+           f'  SIZE {um(cell.width)} BY {um(cell.height)} ;', '  SYMMETRY X Y ;', f'  SITE {site} ;']
+    for name in ports:
         use = {'VDD': 'POWER', 'VSS': 'GROUND'}.get(name, 'SIGNAL')
-        direction = 'INOUT' if name in RAILS else 'OUTPUT' if name in src.outputs else 'INPUT'
+        direction = 'INOUT' if name in RAILS else 'OUTPUT' if name in outputs else 'INPUT'
         out += [f'  PIN {name}', f'    DIRECTION {direction} ;', f'    USE {use} ;',
-                '    PORT', f'      LAYER {pin_layer(name)} ;', rect(pins[name]), '    END', f'  END {name}']
+                '    PORT', f'      LAYER {pin_layer(name)} ;', *map(rect, pins[name]), '    END', f'  END {name}']
     obstacles = {
-        layer: difference(sorted(masks[layer]), [bounds for net, bounds in pins.items() if pin_layer(net) == layer])
+        layer: difference(sorted(masks[layer]), [bounds for net, boxes in pins.items()
+                                                 if pin_layer(net) == layer for bounds in boxes])
         for layer in ('metal1', 'via1', 'metal2')
     }
     if any(obstacles.values()):
@@ -1388,8 +1386,9 @@ ARTIFACTS = tuple(f'{name}.{suffix}' for name in NAMES for suffix in SUFFIXES)
 ARTIFACT_LIMIT = 4 * 1024 * 1024
 
 
-def manifest_row(name, artifacts, seq_pad_sites):
+def manifest_row(name, artifacts, seq_pad_sites, *, kit_version=None):
     """Audit the four views of one cell against its source and return its manifest entry."""
+    kit_version = selected_kit_version() if kit_version is None else kit_version
     arch = architecture()
     src = source_cell(name)
     paths = tuple(f'{name}.{suffix}' for suffix in SUFFIXES)
@@ -1397,8 +1396,8 @@ def manifest_row(name, artifacts, seq_pad_sites):
     columns = aligned_columns(name)
     cell = decode_gds(name, raw_gds)
     pins, masks, centers = audit_geometry(cell, columns)
-    audit_cdl(name, raw_cdl.decode('ascii'), columns, centers)
-    if raw_lef.decode('ascii') != lef_text(cell, pins, masks):
+    audit_cdl(name, raw_cdl.decode('ascii'), columns, centers, kit_version=kit_version)
+    if raw_lef.decode('ascii') != lef_text(cell, pins, masks, kit_version=kit_version):
         raise ValueError(f'{name}: LEF differs from GDS geometry or pins')
     if raw_verilog.decode('ascii') != verilog_text(name):
         raise ValueError(f'{name}: Verilog differs from source logic or interface')
@@ -1439,10 +1438,12 @@ def _manifest(rows, seq_pad_sites):
             'seq_pad_sites': seq_pad_sites, 'cells': rows}
 
 
-def manifest_table(artifacts, seq_pad_sites):
+def manifest_table(artifacts, seq_pad_sites, *, kit_version=None):
     if type(seq_pad_sites) is not int or seq_pad_sites < 0:
         raise ValueError('Sequential padding must be a nonnegative site count')
-    return _manifest({name: manifest_row(name, artifacts, seq_pad_sites) for name in NAMES}, seq_pad_sites)
+    selected = selected_kit_version() if kit_version is None else kit_version
+    rows = {name: manifest_row(name, artifacts, seq_pad_sites, kit_version=selected) for name in NAMES}
+    return _manifest(rows, seq_pad_sites)
 
 
 def _compile_cell(item):
@@ -1450,24 +1451,25 @@ def _compile_cell(item):
 
     The audit stays with the placement: each needs the same column search, which dominates the run time.
     """
-    name, seq_pad_sites = item
+    name, seq_pad_sites, selected = item
     arch = architecture()
     layout = place(name, seq_pad_sites)
     masks = drawing_masks(layout.cell, arch)
     pins = read_pins(layout.cell, source_cell(name).ports, masks, arch)
     views = {
         f'{name}.gds': gds.encode(layout.cell),
-        f'{name}.lef': lef_text(layout.cell, pins, masks).encode('ascii'),
-        f'{name}.cdl': cdl_text(name, layout.columns, layout.centers).encode('ascii'),
+        f'{name}.lef': lef_text(layout.cell, pins, masks, kit_version=selected).encode('ascii'),
+        f'{name}.cdl': cdl_text(name, layout.columns, layout.centers, kit_version=selected).encode('ascii'),
         f'{name}.v': verilog_text(name).encode('ascii'),
     }
-    return name, views, manifest_row(name, views, seq_pad_sites)
+    return name, views, manifest_row(name, views, seq_pad_sites, kit_version=selected)
 
 
-def compile_library(seq_pad_sites=0):
+def compile_library(seq_pad_sites=0, *, kit_version=None):
+    selected = selected_kit_version() if kit_version is None else kit_version
     jobs = os.environ.get('ZPDK45_JOBS')
     processes = max(1, min(int(jobs) if jobs else os.cpu_count() or 1, 8))
-    items = [(name, seq_pad_sites) for name in NAMES]
+    items = [(name, seq_pad_sites, selected) for name in NAMES]
     if processes == 1:
         compiled = list(map(_compile_cell, items))
     else:
@@ -1478,6 +1480,40 @@ def compile_library(seq_pad_sites=0):
         artifacts.update(views)
         rows[name] = row
     return artifacts, _manifest(rows, seq_pad_sites)
+
+
+def synthesize(out, seq_pad_sites=0):
+    """Compile all views before atomically publishing a new directory."""
+    out = safe_path(out)
+    if out.exists():
+        raise FileExistsError(f'Output already exists: {out}')
+    artifacts, manifest = compile_library(seq_pad_sites)
+    with open_directory(out.parent, create=True) as parent:
+        with TemporaryDirectory(prefix='.euler-v2-', dir=f'/proc/self/fd/{parent}') as stage:
+            for path, data in (*artifacts.items(), (MANIFEST, canonical(manifest))):
+                with (Path(stage) / path).open('xb') as stream:
+                    stream.write(data)
+            if not os.path.samestat(out.parent.stat(), os.fstat(parent)) or safe_path(out) != out:
+                raise ValueError('Output path changed during publication')
+            rename_noreplace(parent, Path(stage).name, out.name)
+    return manifest
+
+
+def verify(out):
+    """Read published artifacts and recompute the canonical manifest from their contents."""
+    out = safe_path(out)
+    with open_directory(out.parent) as parent, pinned_directory(parent, out.name) as directory:
+        if set(os.listdir(directory)) != {*ARTIFACTS, MANIFEST}:
+            raise ValueError('Unexpected or missing Euler v2 artifact')
+        raw = read_file(directory, MANIFEST, limit=ARTIFACT_LIMIT)
+        artifacts = {path: read_file(directory, path, limit=ARTIFACT_LIMIT) for path in ARTIFACTS}
+    data = parse_strict_json(raw, MANIFEST)
+    if not isinstance(data, dict) or 'seq_pad_sites' not in data:
+        raise ValueError('Invalid Euler v2 manifest')
+    actual = manifest_table(artifacts, data['seq_pad_sites'])
+    if raw != canonical(actual):
+        raise ValueError('Manifest or artifact SHA-256 mismatch')
+    return actual
 
 
 def area_table(manifest):

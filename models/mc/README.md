@@ -23,6 +23,18 @@ in metres, with `nf` and `m` as whole counts. Bounds and grid come from
 allow relative rounding of 1e-12 (a project value), accepting equivalent unit
 and exponent spellings at the inclusive limits.
 
+The library's `tt_mc` and other `_mc` sections interpolate the Pelgrom
+mismatch targets linearly in `log(L)` between 50, 120 and 400 nm and hold
+them at their 400 nm values for longer devices. The sensitivity and mixing
+corrections continue to vary with length up to 1 µm and stay fixed beyond
+that point.
+
+In release 6.0, the default mode of `tools/zpdk45_mc.py` interpolates the
+already corrected instance coefficients linearly in `log(L)` between 50,
+120 and 400 nm and holds them at their 400 nm values for longer devices.
+Both paths use the actual drawn length `L` in the area factor `1/sqrt(W*L)`
+over the full valid range (50 nm to 20 µm on the 2.5 nm grid).
+
 Select one transistor subcircuit section and one passive section per run
 when both are needed. Two transistor sections retain the first subcircuit
 definitions: pinned ngspice exits zero and prints
@@ -101,3 +113,16 @@ under the same names (`as={ad} ad={as}`): the simulator substitutes them one
 after another, so both end up with one value and no message is printed. Use
 other parameter names in the calling subcircuit when source and drain are
 exchanged.
+
+The same holds for every wrapper formal (`w`, `l`, `nf`, `m`, `as`, `ad`, `ps`,
+`pd`): do not use one of these names in a caller `.param` expression that
+sets another formal of the same instance. With `.param w=1u wf=1u`,
+`Xb b g 0 0 nfet_core_x w={2*w} l={w/10} nf=2 m=1` evaluates `l` against the
+wrapper's newly bound `w=2u` and gives 200 nm instead of 100 nm, with no
+warning; `w={2*wf} l={wf/10}` gives 100 nm. Name the caller's own parameters
+differently. In release 6.0 `check_wrapper_instance_params` rejects such
+cross-formal references (`w={2*w}` alone is fine), including a reference that
+starts a `\\` continuation line (`l={0.1 \\` then `*w}`). As in
+ngspice, `[` and `]` are ordinary name characters: `w[0]`, `width[0]w` and
+`[w]` are single caller parameters and are not rejected, but brackets do not
+group across spaces or operators, so `a[0 * w / b]` still names the formal `w`.

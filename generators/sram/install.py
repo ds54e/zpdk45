@@ -5,6 +5,7 @@ from collections import Counter
 from contextlib import contextmanager, suppress
 from decimal import Context, Decimal, Inexact
 import fcntl
+from fractions import Fraction
 import json
 import os
 from pathlib import Path
@@ -16,6 +17,7 @@ from uuid import uuid4
 from generators.digital.liberty.characterize.identity import json_bytes
 from generators.digital.liberty.parse import parse
 from generators.digital.liberty.record import digest
+from generators.klayout.release import kit_version
 from generators.sram.contract import CATALOG_CONTRACT_SHA256, array_master, load_contract, resolve_member
 from generators.sram.family import FAMILY
 from generators.sram.liberty_release import (
@@ -121,6 +123,7 @@ def _kit_input(kit, name, *, directory=False):
 def _cdl_definitions(raw):
     """Read the self-contained positional MOS and subcircuit subset we ship."""
     definitions = {}
+    cells, instance_names = set(), set()
     active = None
     for line in raw.decode('ascii').splitlines():
         words = line.split()
@@ -129,21 +132,53 @@ def _cdl_definitions(raw):
         tag = words[0].lower()
         if tag == '.subckt' and active is None and len(words) >= 3:
             active = words[1]
-            if active in definitions or len(set(words[2:])) != len(words[2:]):
-                raise ValueError(f'{active}: duplicate subcircuit or terminal')
-            definitions[active] = words[2:], {}
+            ports = words[2:]
+            if active.lower() in cells:
+                raise ValueError(f'{active}: duplicate subcircuit')
+            if len({port.lower() for port in ports}) != len(ports):
+                raise ValueError(f'{active}: duplicate terminal')
+            cells.add(active.lower())
+            instance_names.clear()
+            definitions[active] = ports, {}
         elif tag == '.ends' and active is not None and words[1:] == [active]:
             active = None
         elif active is not None and tag.startswith(('m', 'x')) and len(words) >= 3:
-            instances = definitions[active][1]
-            if words[0] in instances:
+            if tag in instance_names:
                 raise ValueError(f'{active}: duplicate instance {words[0]}')
-            instances[words[0]] = words[1:]
+            instance_names.add(tag)
+            definitions[active][1][words[0]] = words[1:]
         else:
             raise ValueError(f'expected a self-contained CDL, got {line!r}')
     if active is not None:
         raise ValueError(f'{active}: missing .ends')
     return definitions
+
+
+def _bound_mos_cards(definitions, master):
+    """Resolve MOS terminals to top ports through checked positional calls."""
+    def expand(cell, nets, stack):
+        if cell in stack or len(stack) >= 100:
+            raise ValueError(f'{cell}: recursive or too deeply nested CDL hierarchy')
+        ports, instances = definitions[cell]
+        bindings = dict(zip(map(str.upper, ports), nets))
+        if len(bindings) != len(ports) or len({name.upper() for name in instances}) != len(instances):
+            raise ValueError(f'{cell}: duplicate terminal or instance')
+
+        def bind(net):
+            if net == '0':
+                raise ValueError(f'{cell}: unsupported global SPICE ground')
+            # Only terminals that reach a top port can contribute area.
+            return bindings.get(net.upper(), '')
+
+        if '0' in bindings:
+            raise ValueError(f'{cell}: unsupported global SPICE ground')
+        for name, card in instances.items():
+            if name.upper().startswith('M'):
+                yield [*map(bind, card[:4]), *card[4:]]
+            else:
+                yield from expand(card[-1], map(bind, card[:-1]), (*stack, cell))
+
+    return expand(master, map(str.upper, definitions[master][0]), ())
 
 
 def _check_cdl_view(definitions, contract):
@@ -197,9 +232,14 @@ _CDL_SCALE = {'': 0, 't': 12, 'g': 9, 'meg': 6, 'k': 3, 'm': -3, 'u': -6,
 _JUNCTION_TERMS = {'AS', 'AD', 'PS', 'PD'}
 
 
-def _read_mos_parameters(device, tokens):
-    from fractions import Fraction
+def _cdl_number(value):
+    match = _CDL_NUMBER.fullmatch(value)
+    if match is None:
+        raise ValueError(f'invalid CDL number {value!r}')
+    return Fraction(match[1]) * Fraction(10) ** _CDL_SCALE[(match[2] or '').lower()]
 
+
+def _read_mos_parameters(device, tokens):
     specs = device['parameters']
     seen, supplied = set(), {}
     for token in tokens:
@@ -209,14 +249,14 @@ def _read_mos_parameters(device, tokens):
         seen.add(key)
         if key not in specs and key not in _JUNCTION_TERMS:
             raise ValueError(f'MOS parameter {key} is absent from the device contract')
-        match = _CDL_NUMBER.fullmatch(value)
-        if match is None:
-            raise ValueError(f'invalid numeric MOS parameter {key}: {value!r}')
-        number = Fraction(match[1]) * Fraction(10) ** _CDL_SCALE[(match[2] or '').lower()]
+        try:
+            number = _cdl_number(value)
+        except ValueError as exc:
+            raise ValueError(f'invalid numeric MOS parameter {key}: {value!r}') from exc
         if key in _JUNCTION_TERMS:
             # The CDL writer derives these diffusion terms from the drawing.
-            if number < 0:
-                raise ValueError(f'negative MOS junction parameter {key}')
+            if number <= 0:
+                raise ValueError(f'MOS junction parameter {key} must be positive')
             continue
         spec = specs[key]
         if (spec['unit'], spec['type']) == ('nm', 'number'):
@@ -224,6 +264,8 @@ def _read_mos_parameters(device, tokens):
         elif (spec['unit'], spec['type']) != ('count', 'integer'):
             raise ValueError(f'unsupported device unit or type for MOS parameter {key}')
         supplied[key] = number
+    if seen & _JUNCTION_TERMS and not _JUNCTION_TERMS <= seen:
+        raise ValueError('MOS junction parameters AS, AD, PS and PD must be supplied together')
     return supplied
 
 
@@ -270,7 +312,7 @@ def _device_wells(kit, models, inputs):
         name = f'devices/{model}.json'
         path = _kit_input(kit, name)
         try:
-            device = json.loads(path.read_bytes())
+            device = json.loads(path.read_bytes(), object_pairs_hook=_unique_fields)
             terminals = device['terminals']
             if (device['spice_model'] != model
                     or [pin['name'] for pin in terminals] != ['D', 'G', 'S', 'B']
@@ -386,10 +428,11 @@ def _lef_macro_sizes(body):
     return sizes
 
 
-def _check_lef_view(raw, physical, contract, inputs):
+def _check_lef_view(raw, physical, contract, inputs, areas):
     from collections import defaultdict
     from fractions import Fraction
     from generators.digital.stdcells.junction import decimal
+    from generators.digital.stdcells.lef import antenna_lines
     from generators.sram.lef import _accesses, _obstruction_groups, rectangle_line
 
     units = 1000 / inputs.dbu_nm
@@ -425,8 +468,10 @@ def _check_lef_view(raw, physical, contract, inputs):
     for port in contract.data['ports_in_order']:
         for pin in contract.port_bits[port['name']]:
             use = uses.get(port['role'], 'SIGNAL')
-            expect(f'PIN {pin} DIRECTION {port["direction"].upper()} ; USE {use} ; PORT',
+            expect(f'PIN {pin} DIRECTION {port["direction"].upper()} ; USE {use} ;',
                    f'LEF pin {pin}: name, order, direction or use differs from the contract')
+            expected = antenna_lines(areas[pin], next(iter(pins[pin]))) if pin in areas else ()
+            expect(' '.join([*expected, 'PORT']), f'LEF pin {pin}: antenna areas or PORT differ')
             for layer, boxes in pins[pin].items():
                 expect(f'LAYER {layer} ;', f'LEF pin {pin}: expected a GDS access layer of {layer}')
                 for box in sorted(set(boxes)):
@@ -435,7 +480,8 @@ def _check_lef_view(raw, physical, contract, inputs):
             expect(f'END END {pin}', f'LEF pin {pin}: unexpected access geometry')
 
     groups = [(layer, width, boxes) for layer, occupied in physical.occupied.items()
-              for width, boxes in _obstruction_groups(layer, occupied, exposed[layer], inputs)]
+              for width, boxes in _obstruction_groups(layer, occupied, exposed[layer], inputs,
+                                                      preserve_runs=True)]
     if groups:
         expect('OBS', 'LEF is missing GDS obstructions')
         for layer, width, boxes in groups:
@@ -584,7 +630,7 @@ def _check_core_gds(layout, core, outline_layer):
 
 def _verify_view_directory(directory, kit, *, core=None, provenance=MEASURED, master=None):
     from generators.pcells.tapvia import Inputs
-    from generators.sram.lef import read_layout
+    from generators.sram.lef import pin_antenna_areas, read_layout
     from generators.sram.verilog import render
 
     if directory.is_symlink() or not directory.is_dir():
@@ -660,7 +706,8 @@ def _verify_view_directory(directory, kit, *, core=None, provenance=MEASURED, ma
     except (RuntimeError, ValueError) as exc:
         raise ValueError(f'{gds}: {exc}') from exc
     try:
-        _check_lef_view(contents[lef], physical, contract, inputs)
+        areas = pin_antenna_areas(contract, None, kit_version(kit / 'tech'), definitions=definitions)
+        _check_lef_view(contents[lef], physical, contract, inputs, areas)
     except (OSError, ValueError) as exc:
         raise ValueError(f'{lef} (GDS {gds}): {exc}') from exc
     return contract, tuple(directory / name for name in _view_names(contract)), pairs
@@ -761,7 +808,9 @@ def _standard_pair(kit, standard, corner):
 
 
 def _macro_bindings(directory):
-    record = json.loads((directory / 'liberty/record.json').read_bytes())
+    liberty = directory / 'liberty'
+    _check_library_path(liberty)
+    record = json.loads(_read_bytes(liberty / 'record.json'), object_pairs_hook=_unique_fields)
     return record['provenance'], {entry['filename']: entry['sha256'] for entry in record['files']}
 
 
@@ -827,6 +876,7 @@ def _loader_bytes(kit, directory, contract, macro_pairs):
 def _family_loader_bytes(kit, libraries, generation):
     from generators.digital.flow.scripts import quote
     from generators.digital.liberty.config import CORNERS
+    from generators.sram.timing.view_guard import tcl_check
 
     standard = _loader_inputs(kit)
     lines = [
@@ -880,6 +930,9 @@ def _family_loader_bytes(kit, libraries, generation):
         lines.append(f'  dict set sram_lefs {master} {{{lef_binding}}}')
     lines.extend([
         '}',
+        'proc zpdk45::check_sram_timing {path} {',
+        *tcl_check(),
+        '}',
         'proc zpdk45::check_sram_file {kit path expected view} {',
         '  set resolved [file normalize [file join $kit $path]]',
         # Tcl normalizes parent components but leaves a final symlink intact.
@@ -894,6 +947,9 @@ def _family_loader_bytes(kit, libraries, generation):
         '    error "$path: resolves outside the installed kit"',
         '  }',
         '  if {![file isfile $resolved]} { error "$path: missing $view view" }',
+        f'  if {{$view eq "Liberty" && [string match {{{_GENERATIONS}/*}} $path]}} {{',
+        '    check_sram_timing $resolved',
+        '  }',
         '  if {[catch {exec sha256sum < $resolved} result]} { error "$path: cannot check SHA-256: $result" }',
         '  if {[lindex $result 0] ne $expected} { error "$path: SHA-256 differs from installed binding" }',
         '  return $resolved',
@@ -911,6 +967,7 @@ def _family_loader_bytes(kit, libraries, generation):
         '  set seen {}',
         '  foreach master $masters {',
         '    if {![dict exists $sram_macros $master]} { error "Unknown SRAM master: $master" }',
+        '    if {![dict exists $sram_macros $master $corner]} { error "Missing SRAM Liberty corner: $master $corner" }',
         '    if {[dict exists $seen $master]} { error "Duplicate SRAM master: $master" }',
         '    dict set seen $master 1',
         '    lappend pairs [dict get $sram_macros $master $corner]',
@@ -920,6 +977,7 @@ def _family_loader_bytes(kit, libraries, generation):
         '  set checked_pairs {}',
         '  set checked_lefs {}',
         '  foreach pair $pairs lef_group $lefs {',
+        '    if {[llength $pair] != 4} { error "Incomplete SRAM Liberty pair: $corner" }',
         '    set checked_pair {}',
         '    foreach {path expected} $pair { lappend checked_pair'
         ' [check_sram_file $sram_kit $path $expected Liberty] }',
@@ -986,6 +1044,13 @@ def _generation_alias(directory):
     raise ValueError(f'{directory.name}: expected a relative SRAM generation link')
 
 
+def _generation_directory(kit, target):
+    directory = _kit_input(kit, target, directory=True)
+    if directory != kit / target:
+        raise ValueError(f'{target}: expected a regular SRAM generation library')
+    return directory
+
+
 def _verify_family(kit, provenance):
     loader = kit / _LOADER
     _check_loader_path(loader)
@@ -1006,9 +1071,7 @@ def _verify_family(kit, provenance):
     libraries, verified = {}, {}
     for master, target in targets.items():
         try:
-            directory = _kit_input(kit, target, directory=True)
-            if directory != kit / target:
-                raise ValueError(f'{target}: expected a regular SRAM generation library')
+            directory = _generation_directory(kit, target)
             contract, views, pairs = _verify_view_directory(
                 directory, kit, master=master, provenance=kinds[master])
         except ValueError as exc:
@@ -1027,7 +1090,8 @@ def _stage_views(kit, stage, source, provenance, *, expected_contract=None, fami
     from generators.sram.lef import generate
     from generators.sram.verilog import write as write_verilog
 
-    core = Core() if expected_contract is None else Core(expected_contract)
+    selected = kit_version(kit / 'tech')
+    core = Core(expected_contract, selected=selected)
     contract = core.contract
     names = _view_names(contract)
     gds, cdl, lef, _, _ = (stage / name for name in names)
@@ -1042,7 +1106,8 @@ def _stage_views(kit, stage, source, provenance, *, expected_contract=None, fami
         write_cdl(cdl)
     else:
         write_cdl(cdl, contract)
-    lef.write_text(generate(gds, outline_layer=OUTLINE_LAYER, contract=contract), encoding='ascii')
+    lef.write_text(generate(gds, outline_layer=OUTLINE_LAYER, contract=contract,
+                            cdl=cdl.read_text(encoding='ascii'), selected=selected), encoding='ascii')
     write_verilog(stage / 'verilog', contract)
     (stage / _VIEW_CONTRACT).write_bytes(contract.raw)
     files = {name: digest((stage / name).read_bytes()) for name in names}
@@ -1054,14 +1119,48 @@ def _stage_views(kit, stage, source, provenance, *, expected_contract=None, fami
     return contract, pairs
 
 
+def _stage_standalone_members(kit, work, staged, backups, member):
+    """Keep the other family libraries when switching to individual loaders."""
+    family_links = False
+    for master, library in _FAMILY_LIBRARIES.items():
+        alias = kit / library
+        if not alias.is_symlink():
+            continue
+        family_links = True
+        directory = _generation_directory(kit, _generation_alias(alias))
+        if master == member.data['master']:
+            continue
+        stage = work / f'new-{library.name}'
+        shutil.copytree(directory, stage, symlinks=True)
+        provenance, _ = _macro_bindings(stage)
+        if provenance not in (MEASURED, SYNTHETIC):
+            raise ValueError(f'{master}: invalid SRAM Liberty provenance {provenance!r}')
+        contract, _, pairs = _verify_view_directory(stage, kit, master=master, provenance=provenance)
+        backups[alias] = work / f'previous-{library.name}'
+        staged[alias] = stage
+        loader = kit / _loader_path(contract)
+        staged_loader = work / f'new-{loader.name}'
+        staged_loader.write_bytes(_loader_bytes(kit, stage, contract, pairs))
+        staged[loader] = staged_loader
+        if loader != kit / _LOADER:
+            _check_loader_path(loader)
+            backups[loader] = work / f'previous-{loader.name}'
+    return family_links
+
+
 def _publish(kit, work, staged, *, generation=None, member=None):
     # Serialise publishers and keep the prior family available for rollback.
     with _library_lock(kit / _VIEW_LIBRARY.parent, fcntl.LOCK_EX):
         if member is not None:
             directory = kit / member.data['library']
-            _check_library_path(directory)
+            if not directory.is_symlink():
+                _check_library_path(directory)
             backups = {directory: work / 'previous'}
             loader = kit / _loader_path(member)
+            if _stage_standalone_members(kit, work, staged, backups, member):
+                _check_loader_path(loader)
+                backups[loader] = work / f'previous-{loader.name}'
+                loader = kit / _LOADER
         else:
             backups = {kit / _VIEW_LIBRARY: work / 'previous'}
             for master, library in _FAMILY_LIBRARIES.items():
@@ -1081,6 +1180,10 @@ def _publish(kit, work, staged, *, generation=None, member=None):
         new_loader = staged.get(loader)
         if new_loader is not None or _present(loader):
             _check_loader_path(loader)
+        generations = kit / _GENERATIONS
+        prune_generations = generation is None and _present(generations)
+        if prune_generations and (generations.is_symlink() or not generations.is_dir()):
+            raise ValueError(f'{generations.name}: expected a regular SRAM generation directory')
         previous_loader = work / 'previous-loader'
         old_loader = loader.is_file()
         staged_generation = work / 'generation'
@@ -1121,6 +1224,9 @@ def _publish(kit, work, staged, *, generation=None, member=None):
                 new_loader.rename(loader)
             elif old_loader:
                 loader.unlink()
+            if prune_generations:
+                # Retire generations only after the standalone loaders are in place.
+                move(generations, work / 'previous-generations')
         except BaseException:
             activated = new_loader is not None and not _present(new_loader)
             if activated or (old_loader and not _present(loader)):
@@ -1162,7 +1268,6 @@ def _install(kit, sources, provenance, *, family=False, required=(), member=None
     if parent.is_symlink():
         raise ValueError(f'{parent.name}: symbolic links are unsafe in an SRAM kit')
     if member is not None:
-        _check_library_path(kit / member.data['library'])
         _check_loader_path(kit / _loader_path(member))
     parent.mkdir(parents=True, exist_ok=True)
     work = Path(mkdtemp(prefix='.sram-views-', dir=parent))
@@ -1226,7 +1331,7 @@ def install_family(kit, sources, *, provenance=None):
     Each source must hold a complete release record and three min/max pairs.
     Synthetic releases require an explicit master-to-provenance mapping.
     When copying the kit, preserve its relative library symlinks. Older
-    generations remain available to Tcl processes that already sourced a loader.
+    generations remain available to Tcl processes across family installs.
     """
     from generators.klayout import release
 
@@ -1317,7 +1422,7 @@ def verify_member_views(kit, master, *, provenance=MEASURED):
     directory = kit / contract.data['library']
     with _library_lock(directory.parent, fcntl.LOCK_SH):
         return _verify_installed_views(kit, directory, kit / _loader_path(contract),
-                                       core=Core(contract), provenance=provenance)
+                                       core=Core(contract, selected=kit_version(kit / 'tech')), provenance=provenance)
 
 
 def _install_views(kit, source, *, provenance, required=(), contract=None, require_area=False):

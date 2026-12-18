@@ -14,6 +14,7 @@ if __name__ == '__main__':
     require_python()
 
 from examples.analog.layout.build import validate
+from generators.klayout import release
 from generators.pcells import mos, tap, via_stack
 from generators.pcells.tapvia import Inputs, Rectangle, ROOT
 
@@ -64,8 +65,9 @@ def transform(inputs, x, turned=False):
     return dict(origin_nm=[float(x * inputs.dbu_nm), 0], rotation=int(turned), mirror=turned)
 
 
-def place(design, inputs, shapes):
+def place(design, inputs, shapes, *, kit=ROOT):
     """Place cells left to right and extend the well across each bank."""
+    selected = release.kit_version(kit/'tech')
     devices = {d['name']: d for d in design['devices']}
     if (set(devices) != {name for _, bank in BANKS for name in bank}
             or any((d['parameters']['NF'], d['parameters']['M']) != (1, 1)
@@ -103,6 +105,9 @@ def place(design, inputs, shapes):
         local = tap(kind=kind, W=TAP_SIZE_NM, L=TAP_SIZE_NM, root=inputs.root)
         x1, _, x2, _ = envelope(local)
         x = int(cursor - x1)
+        if selected >= (6, 0):
+            tap_left = next(rect.x1 for rect in local if rect.layer == m1)
+            x = max(x, int(accesses[names[-1], 'D'].x2 + inputs.rule('METAL1.6') - tap_left))
         placed = tuple(translate(rect, x, 0) for rect in local)
         shapes.extend(placed)
         bodies.append((names[-1], body_net, next(rect for rect in placed if rect.layer == m1)))
@@ -114,7 +119,7 @@ def place(design, inputs, shapes):
     return accesses, bodies, placements
 
 
-def build(design, root=ROOT):
+def build(design, root=ROOT, *, kit=ROOT):
     """Build the compact LDO mask for the seven qualified device parameter sets.
 
     Changing device sizes in design.json requires re-checking the compact
@@ -135,7 +140,7 @@ def build(design, root=ROOT):
     if design['name'] != 'ldo' or set(design['nets']) != track_nets | LOCAL_PORTS.keys():
         raise ValueError('Unsupported compact LDO net inventory')
     shapes = []
-    accesses, bodies, placements = place(design, inputs, shapes)
+    accesses, bodies, placements = place(design, inputs, shapes, kit=kit)
     m1 = inputs.layers['metal1']['gds_layer']
     m2 = inputs.layers['metal2']['gds_layer']
     stacks = {(rows, columns): via_stack(bottom='metal1', top=2, rows=rows, columns=columns, root=root)

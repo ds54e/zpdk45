@@ -36,7 +36,7 @@
       "corners": ["tt"],
       "temperatures_c": [27],
       "temperature_range_c": [27, 27],
-      "max_v": 1.10,
+      "max_v": 1.00,
       "nominal_v": 1.00,
       "libraries": {
         "tt": ["zpdk45_hvt.lib", "zpdk45_hvt_x.lib"]
@@ -50,7 +50,7 @@
       "corners": ["tt"],
       "temperatures_c": [27],
       "temperature_range_c": [27, 27],
-      "max_v": 1.10,
+      "max_v": 1.00,
       "nominal_v": 1.00,
       "libraries": {
         "tt": ["zpdk45_hvt.lib", "zpdk45_hvt_x.lib"]

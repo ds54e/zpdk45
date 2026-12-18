@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Exercise the printed inverter recipe and live saved-layout extraction."""
 import json
+import math
 from pathlib import Path
 import sys
 import tempfile
@@ -127,7 +128,16 @@ class SavedInverterPexTests(unittest.TestCase):
             if w == 350:  # VDD-to-substrate coupling uses the drawn active outline.
                 decks = [[line for line in deck.splitlines() if line.split()[1:3] != [b'VDD', b'VSS']]
                          for deck in (output.read_bytes(), reference)]
-                self.assertEqual(*decks)
+                self.assertEqual(len(decks[0]), len(decks[1]))
+                for new, old in zip(*decks):
+                    if new == old:
+                        continue
+                    # Summation order across the widened tap may move a capacitor by one ULP.
+                    one, two = new.split(), old.split()
+                    self.assertEqual(one[0][:1], b'C', (new, old))
+                    self.assertEqual(one[:-1], two[:-1], (new, old))
+                    self.assertTrue(math.isclose(float(one[-1]), float(two[-1]), rel_tol=1e-12, abs_tol=0.0),
+                                    (new, old))
         explicit = work/'explicit.json'
         merged_active = 'bad landing for XN.B: tap active must be a separate rectangle'
         for name, size, origin, diagnostic in (

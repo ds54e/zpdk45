@@ -190,10 +190,9 @@ def _require_verifier(info, args):
 
 def _verify(args, snapshot, size, parent):
     """Run the verifier of the private copy, never of the supplied directory."""
-    env = {name: os.environ[name] for name in ('PATH', 'TMPDIR') if name in os.environ}
-    if 'TMPDIR' in env and Path(env['TMPDIR']).resolve() != Path(parent):
-        # The verifier must not write its temporary files into the bundle either.
-        env['TMPDIR'] = parent
+    env = {'TMPDIR': str(parent)}
+    if 'PATH' in os.environ:
+        env['PATH'] = os.environ['PATH']
     env.update(PYTHONPATH='', PYTHONDONTWRITEBYTECODE='1', LC_ALL='C.UTF-8')
     sys.stdout.flush()
     try:

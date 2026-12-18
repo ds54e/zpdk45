@@ -5,6 +5,7 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import gzip
 from importlib import import_module
+from io import BytesIO
 import json
 import os
 import subprocess
@@ -146,17 +147,41 @@ def window_batches(cases, jobs):
     return groups
 
 
-def sample_batch(group, folder, store):
+def native_batch(cases, folder, store, kit_version):
+    """Run a live batch with the release from the validated snapshot."""
+    from generators.klayout.manifest import executable
+    from generators.klayout.release import read
+    from generators.pex.rules import ROOT
+    folder.mkdir(parents=True, exist_ok=True)
+    store = os.environ.get('ZPDK45_CHECK_SECTION_STORE') or os.environ.get('ZPDK45_PEX_SECTION_STORE') or store
+    job = dict(cases=cases, folder=str(folder.resolve()), store=str(Path(store).resolve()))
+    if kit_version is not None:
+        job['kit_version'] = list(kit_version)
+    request = folder/'request.json'
+    request.write_text(json.dumps(job))
+    runner = folder/'coupon.py'
+    runner.write_text('import sys\nfrom pathlib import Path\nsys.path.insert(0, str(Path.cwd()))\n'
+                      'from generators.klayout.release import read\n'
+                      'from checks.pex.complete_native import run\nrun(read(Path(request)))\n')
+    with (folder/'native.log').open('w') as log:
+        subprocess.run([executable('klayout'), '-b', '-r', str(runner.resolve()),
+                        '-rd', 'request='+str(request.resolve())], cwd=ROOT, check=True,
+                       env={**os.environ, 'ZPDK45_JOBS':'1', 'QT_QPA_PLATFORM':'offscreen'},
+                       stdout=log, stderr=subprocess.STDOUT)
+    return [read(folder/(case['name']+'.json')) for case in cases]
+
+
+def sample_batch(group, folder, store, kit_version):
     from checks.pex.complete_corpus import assess, input_case
     from checks.pex.complete_mesh_proof import emitted
     from checks.pex.complete_truncation import reciprocity
-    from checks.pex.complete_proof import native
     from generators.pex.extract import technology
-    dbu = technology()['dbu_nm']
+    dbu = technology(kit_version=kit_version)['dbu_nm']
     exemptions = Counter()
-    results = native([input_case(case,dbu) for case in group],folder,store,jobs=1)
-    for case,result in zip(group,results,strict=True):
-        actual = emitted(case,result)
+    inputs = [input_case(case,dbu) for case in group]
+    results = native_batch(inputs,folder,store,kit_version)
+    for case,layout,result in zip(group,inputs,results,strict=True):
+        actual = emitted(layout,result)
         observations,_,missed = assess(case,actual)
         if 'owners' in case:
             check_owner_windows(case,result['report'])
@@ -184,12 +209,16 @@ def sample_batch(group, folder, store):
 
 
 
-def single_process_stage(stage, folder):
+def single_process_stage(stage, folder, kit_version=None):
     # The outer pool allocates one numerical process to this stage.
     path = folder.parent/(stage+'.log')
+    env = {**os.environ, 'ZPDK45_JOBS':'1'}
+    if kit_version is not None:
+        env['ZPDK45_LIVE_PEX_STAGE'] = str(folder.resolve())
+        env['ZPDK45_LIVE_PEX_VERSION'] = '.'.join(map(str, kit_version))
     with path.open('w') as log:
         result = subprocess.run([sys.executable,'-m','generators.pex.qualify_complete','--stage',stage,
-                        '--work',str(folder)],env={**os.environ,'ZPDK45_JOBS':'1'},
+                        '--work',str(folder)],env=env,
                        stdout=log,stderr=subprocess.STDOUT)
     if result.returncode:
         lines = path.read_text().strip().splitlines()
@@ -211,15 +240,19 @@ def run(work, record=None):
     if not (installed/'rules.json').is_file():
         raise FileNotFoundError('The kit has not been built. Run make pdk.')
 
-    from checks.pex.complete_record import RECORD, installed_record, load_record
+    from checks.pex.complete_record import installed_record, load_snapshot
+    from generators.klayout import release
     try:
-        header = installed_record(ROOT) if record is None else load_record(record)
+        if record is None:
+            header, data, kit_version = installed_record(ROOT, return_snapshot=True)
+        else:
+            kit_version = release.kit_version(ROOT/'tech')
+            header, data = load_snapshot(record, ROOT, kit_version=kit_version)
     except ValueError as exc:
         raise AssertionError(str(exc)) from exc
-    record = installed/RECORD.name if record is None else Path(record)
     rows = []
     blocks = []
-    with gzip.open(record,'rt') as stream:
+    with gzip.open(BytesIO(data),'rt') as stream:
         next(stream)
         for line in stream:
             stage,row = json.loads(line)
@@ -229,12 +262,12 @@ def run(work, record=None):
                 blocks.append(row)
                 if len(blocks) == header['counts']['truncation']:
                     break
-    counts = run_samples(work, rows, timing, blocks, header['live_drawings'])
+    counts = run_samples(work, rows, timing, blocks, header['live_drawings'], kit_version=kit_version)
     versions = {'klayout':version}
     return dict(counts=counts,tool_versions=versions)
 
 
-def run_samples(work, rows, timing, blocks=(), expected=None):
+def run_samples(work, rows, timing, blocks=(), expected=None, *, kit_version=None):
     from checks.common import job_budget
     # Each simultaneously running native comparison needs the layout reader
     # and a numerical process. At budget two there is one live writer at a time.
@@ -248,7 +281,7 @@ def run_samples(work, rows, timing, blocks=(), expected=None):
         raise AssertionError(f'Live drawing inventory differs from the record ({len(names)} of {len(expected)})')
     from checks.pex.complete_corpus import saved_cases
     all_names = {c['name'] for c in saved_cases()} | {r['case']['name'] for r in [*rows,*blocks]}
-    counts = run_cases(work,cases,timing,writers)
+    counts = run_cases(work,cases,timing,writers,kit_version=kit_version)
     if counts['sampled_layouts'] != len(names):
         raise AssertionError('Incomplete live drawing count')
     omitted = sorted(all_names-set(names))
@@ -257,17 +290,17 @@ def run_samples(work, rows, timing, blocks=(), expected=None):
     return counts
 
 
-def run_cases(work, cases, timing, jobs):
+def run_cases(work, cases, timing, jobs, *, kit_version=None):
     from checks.common import job_budget
     if not 1 <= jobs <= min(6,job_budget()):
         raise ValueError('Invalid live comparison process allocation')
     work = Path(work)
     work.mkdir(parents=True,exist_ok=True)
     folder = Path(tempfile.mkdtemp(prefix='live-',dir=work))
-    tasks = [(f'samples-{i}',sample_batch,(group,folder/f'samples-{i}',folder/'store'))
+    tasks = [(f'samples-{i}',sample_batch,(group,folder/f'samples-{i}',folder/'store',kit_version))
              for i,group in enumerate(window_batches(cases,jobs))]
-    tasks.extend([('controls',single_process_stage,('controls',folder/'e')),
-                  ('boundary',single_process_stage,('boundary',folder/'d'))])
+    tasks.extend([('controls',single_process_stage,('controls',folder/'e',kit_version)),
+                  ('boundary',single_process_stage,('boundary',folder/'d',kit_version))])
 
     def timed(call, args):
         start = time.monotonic()
@@ -286,7 +319,7 @@ def run_cases(work, cases, timing, jobs):
         raise AssertionError('Incomplete live boundary comparison or fault controls')
     from checks.pex.complete_corpus import input_case
     from generators.pex.extract import technology
-    dbu = technology()['dbu_nm']
+    dbu = technology(kit_version=kit_version)['dbu_nm']
     coverage = [dict(name=case['name'],family=case['family'],path=input_case(case,dbu)['path'])
                 for case in cases]
     (folder/'coverage.json').write_text(json.dumps(coverage,indent=2))

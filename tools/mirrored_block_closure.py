@@ -181,8 +181,7 @@ def route(db, top, layout, inputs, endpoints, labels, width, height, half, cross
         labels.insert(db.Text(net, pin.center().x, pin.center().y))
     for index, net in enumerate(LINKS):
         first, second = endpoints[net]
-        link_name = netlist_ref.hierarchy_name((), net)
-        labels.insert(db.Text(link_name, first.center().x, first.center().y))
+        labels.insert(db.Text(net, first.center().x, first.center().y))
         for access in (first, second):
             cut = cut_at(access.center().x, access.center().y)
             landings = (cut.enlarged(enc1, 0), cut.enlarged(0, enc1))
@@ -209,16 +208,13 @@ def route(db, top, layout, inputs, endpoints, labels, width, height, half, cross
             track_y = row*height + (numerator*height//(denominator*grid))*grid
         radius = size//2 + enc2
         for x, y in ((x1, y1), (x2, y2)):
-            layer['metal2'].insert(db.Box(x - radius, min(y, track_y) - radius,
-                                         x + radius, max(y, track_y) + radius))
-        layer['metal2'].insert(db.Box(min(x1, x2) - radius, track_y - radius,
-                                     max(x1, x2) + radius, track_y + radius))
+            layer['metal2'].insert(db.Box(x - radius, min(y, track_y) - radius, x + radius, max(y, track_y) + radius))
+        layer['metal2'].insert(db.Box(min(x1, x2) - radius, track_y - radius, max(x1, x2) + radius, track_y + radius))
 
     bands = []
     for index in range(5):
         y = index * height
-        bands.append(('VDD' if index % 2 else 'VSS',
-                      db.Box(0, max(0, y - half), width, min(4 * height, y + half))))
+        bands.append(('VDD' if index % 2 else 'VSS', db.Box(0, max(0, y - half), width, min(4 * height, y + half))))
     straps = {}
     for net, x in (('VDD', width - 4*crossing), ('VSS', width - 2*crossing)):
         ys = [band.center().y for supply, band in bands if net == supply]

@@ -16,7 +16,7 @@ import unittest
 from unittest.mock import patch
 
 from checks.sram.timing import check, samples
-from generators.sram import install
+from generators.sram import _a2_helpers as a2_helpers, install
 from generators.sram.contract import resolve_member
 from generators.sram.liberty_release import MEASURED
 from generators.sram.timing import liberty, publish, sweep
@@ -182,8 +182,8 @@ class A2Release(unittest.TestCase):
         self.assertFalse(report['ready'])
         first = report['masters'][NARROW]
         self.assertEqual(
-            release.sram_a2_plan.inspect_pieces(narrow, NARROW, self.shards, first['freeze_sha256'], jobs=1),
-            release.sram_a2_plan.inspect_pieces(narrow, NARROW, self.shards, first['freeze_sha256'], jobs=4))
+            release._a2_helpers.inspect_pieces(narrow, NARROW, self.shards, first['freeze_sha256'], jobs=1),
+            release._a2_helpers.inspect_pieces(narrow, NARROW, self.shards, first['freeze_sha256'], jobs=4))
         marker = wide / tampered / '.complete'
         saved = sweep.read_json(marker)
         sweep.atomic_json(marker, dict(saved, freeze_sha256='0' * 64))
@@ -208,9 +208,26 @@ class A2Release(unittest.TestCase):
 
     def test_default_freeze_comes_from_the_members_jobs_directory(self):
         with patch.object(sweep, 'jobs_directory', return_value=self.jobs) as jobs:
-            report = self.audit('--master', NARROW, code=2, out=self.store / 'preflight.json')
+            report = self.audit('--master', NARROW, code=2)
         jobs.assert_called_once_with(self.contract)
         self.assertEqual(report['masters'][NARROW]['missing_shards'], sorted(self.shards))
+
+    def test_preflight_refuses_outputs_anywhere_in_the_piece_store(self):
+        blob = self.store / '.a2-rc' / ('a' * 64)
+        blob.parent.mkdir()
+        blob.write_bytes(b'cached release bytes')
+        wide_jobs = self.work / 'wide-jobs'
+        self.write_jobs(WIDE, wide_jobs)
+        freezes = {NARROW: self.jobs / 'freeze.json', WIDE: wide_jobs / 'freeze.json'}
+        injected = self.store / WIDE.lower() / 'injected_dir'
+        cases = ((NARROW, injected / 'preflight.json'), ('all', blob),
+                 (NARROW, self.store / 'preflight.json'))
+        for master, out in cases:
+            with self.subTest(master=master, out=out), self.assertRaisesRegex(ValueError, 'must be separate'):
+                release.preflight(self.store, out, freezes, master=master)
+        self.assertFalse(injected.exists())
+        self.assertFalse((self.store / 'preflight.json').exists())
+        self.assertEqual(blob.read_bytes(), b'cached release bytes')
 
     def test_partial_explicit_freeze_pair_replaces_ready_report(self):
         path = self.work / 'preflight.json'
@@ -303,15 +320,17 @@ class A2Release(unittest.TestCase):
 
     def test_refuses_bad_master_before_reduce(self):
         for master, error in ((LEGACY, 'requires an Option A2 master'), ('unknown', 'Unknown SRAM master')):
-            with self.subTest(master=master), patch.object(release.sram_a2_plan, 'reduce') as reduce:
+            with self.subTest(master=master), patch.object(release._a2_helpers, 'reduce') as reduce:
                 result, _ = self.pipeline(master=master, code=2)
                 self.assertIn(error, result['error'])
                 reduce.assert_not_called()
 
     def test_refuses_overlap_in_both_directions_with_safe_receipt(self):
-        with patch.object(release.sram_a2_plan, 'reduce') as reduce:
-            for out in (self.kit / 'out', self.store / 'out', self.jobs / 'out', self.kit.parent):
-                with self.subTest(out=out.name):
+        outputs = (self.kit / 'out', self.store / 'out', self.jobs / 'out', self.kit.parent,
+                   Path(f'/{self.store}/out'))
+        with patch.object(release._a2_helpers, 'reduce') as reduce:
+            for out in outputs:
+                with self.subTest(out=out):
                     result, receipt = self.pipeline(out=out, code=2)
                     self.assertIn('must be separate', result['error'])
                     self.assertFalse((out / release.RECEIPT).exists())
@@ -328,7 +347,7 @@ class A2Release(unittest.TestCase):
         output_link = self.work / 'out link'
         output_link.symlink_to(target, target_is_directory=True)
         (self.store / NARROW.lower()).symlink_to(target, target_is_directory=True)
-        with patch.object(release.sram_a2_plan, 'reduce') as reduce:
+        with patch.object(release._a2_helpers, 'reduce') as reduce:
             for paths in (dict(store=store_link), dict(out=output_link), dict(out=output_link / 'child'), {}):
                 with self.subTest(paths=paths):
                     result, _ = self.pipeline(code=2, **paths)
@@ -336,6 +355,129 @@ class A2Release(unittest.TestCase):
             reduce.assert_not_called()
         self.assertEqual(list(target.iterdir()), [])
         self.assertEqual(list(self.store.iterdir()), [self.store / NARROW.lower()])
+
+    def test_refusal_receipt_skips_shared_parents(self):
+        target = self.work / 'target'
+        target.mkdir()
+        for mode in (0o770, 0o777, 0o1777):
+            with self.subTest(mode=oct(mode)):
+                shared = self.work / oct(mode)
+                shared.mkdir()
+                shared.chmod(mode)
+                link = shared / 'link'
+                link.symlink_to(target, target_is_directory=True)
+                result, receipt = self.pipeline(out=link / 'child', code=2)
+                self.assertIn('symbolic links', result['error'])
+                self.assertEqual(receipt.parent, self.work)
+                self.assertEqual(list(shared.iterdir()), [link])
+        self.assertEqual(list(target.iterdir()), [])
+
+    def test_open_store_normalizes_dot_segments_without_ghost_directories(self):
+        with a2_helpers.open_store(self.work / 'ghost_dir' / '..' / 'store', create=True):
+            pass
+        self.assertTrue((self.work / 'store').is_dir())
+        self.assertFalse((self.work / 'ghost_dir').exists())
+
+    def test_open_store_ignores_non_sticky_writable_cwd_stepped_out_of(self):
+        cwd = self.work / 'open_cwd'
+        cwd.mkdir()
+        cwd.chmod(0o777)
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(cwd)
+        with a2_helpers.open_store(Path('../private_store'), create=True):
+            pass
+        self.assertTrue((self.work / 'private_store').is_dir())
+        with self.assertRaises(ValueError):
+            with a2_helpers.open_store(Path('child'), create=True):
+                pass
+
+    def test_open_store_still_refuses_symlink_components_after_normalizing(self):
+        target = self.work / 'target'
+        (target / 'inner').mkdir(parents=True)
+        link = self.work / 'link'
+        link.symlink_to(target, target_is_directory=True)
+        for store in (link / 'inner', link / '.' / 'inner', self.work / 'x' / '..' / 'link' / 'inner'):
+            with self.subTest(store=store), self.assertRaises((OSError, ValueError)):
+                with a2_helpers.open_store(store):
+                    pass
+
+    def reduce_args(self, store, out=None, *, prune_orphans=False):
+        return SimpleNamespace(master=NARROW, piece_store=Path(store), freeze=self.jobs / 'freeze.json',
+                               out=Path(out or self.out), verify_only=True,
+                               prune_orphans=prune_orphans, min_age_seconds=300, legacy_quiesced=False)
+
+    def test_reduce_uses_one_store_identity_across_symlink_dotdot(self):
+        lexical, physical = self.work / 'store', self.work / 'other' / 'store'
+        for store in (lexical, physical):
+            (store / NARROW.lower()).mkdir(parents=True)
+        (physical.parent / 'child').mkdir()
+        (self.work / 'link').symlink_to(physical.parent / 'child', target_is_directory=True)
+        seen = []
+
+        def observe(store, *_args, **_kwargs):
+            seen.append(('scan', Path(os.path.normpath(store.absolute()))))
+            return {key: [] for key in ('pruned', 'skipped_active', 'skipped_recent_legacy', 'unknown_ownership')}
+
+        def inspect(source, *_args, **_kwargs):
+            seen.append(('inspect', source.parent))
+            return [], [f'{next(iter(self.shards))}.tmp.x']
+
+        with (patch.object(a2_helpers, 'scan_partials', side_effect=observe),
+              patch.object(a2_helpers, 'inspect_pieces', side_effect=inspect),
+              redirect_stderr(StringIO())):
+            a2_helpers.reduce(self.reduce_args(self.work / 'link' / '..' / 'store', prune_orphans=True))
+        self.assertEqual({kind for kind, _ in seen}, {'scan', 'inspect'})
+        self.assertEqual({path for _, path in seen}, {lexical})
+
+    def test_reduce_overlap_check_covers_symlink_alias_of_store(self):
+        alias = self.work / 'alias'
+        alias.symlink_to(self.store, target_is_directory=True)
+        for out in (self.store / 'child', alias / 'child'):
+            with self.subTest(out=out):
+                with self.assertRaisesRegex(release.shard_plan.Refusal, 'must be separate'):
+                    a2_helpers.reduce(self.reduce_args(alias, out))
+
+    def test_refusal_receipt_reports_when_no_safe_parent_exists(self):
+        shared = self.work / 'shared'
+        shared.mkdir()
+        shared.chmod(0o1777)
+        out = shared / 'link'
+        out.symlink_to(self.out, target_is_directory=True)
+        label = release.shard_plan.sha256(os.fsencode(out))[:16]
+        name = f'pipeline-result.{label}.json'
+        reserved = {parent / name for parent in shared.parents}
+        protected_paths = release._protected_paths
+        with patch.object(release, '_protected_paths', side_effect=lambda paths: protected_paths(paths) | reserved):
+            diagnostic = self.command(['run', '--master', NARROW, '--piece-store', self.store,
+                                       '--jobs', self.jobs, '--kit', self.kit, '--out', out], code=2)
+        self.assertIn('cannot write failure receipt: No safe directory', diagnostic)
+        self.assertIn('symbolic links', diagnostic)
+        self.assertEqual(list(shared.iterdir()), [out])
+        self.assertFalse(self.out.exists())
+        self.assertFalse(any(path.exists() for path in reserved))
+
+    def test_refusal_receipt_is_private_and_never_clobbers(self):
+        out = self.store / 'out'
+        _, receipt = self.pipeline(out=out, code=2)
+        self.assertEqual(receipt.parent, self.work)
+        with self.subTest(check='mode'):
+            self.assertEqual(stat.S_IMODE(receipt.stat().st_mode), 0o600)
+        sentinel = self.work / 'sentinel'
+        sentinel.write_bytes(b'keep these bytes')
+        for symlink in (False, True):
+            with self.subTest(symlink=symlink):
+                if symlink:
+                    receipt.unlink()
+                    receipt.symlink_to(sentinel)
+                else:
+                    receipt.write_bytes(sentinel.read_bytes())
+                diagnostic = self.command(['run', '--master', NARROW, '--piece-store', self.store,
+                                           '--jobs', self.jobs, '--kit', self.kit, '--out', out], code=2)
+                self.assertEqual(receipt.is_symlink(), symlink)
+                self.assertEqual(receipt.read_bytes(), b'keep these bytes')
+                self.assertIn('cannot write failure receipt', diagnostic)
+                self.assertIn('must be separate', diagnostic)
+        self.assertFalse(out.exists())
 
     def test_refuses_missing_shard_before_publish(self):
         source, missing = self.narrow_pieces(), next(iter(self.shards))
@@ -365,7 +507,7 @@ class A2Release(unittest.TestCase):
                 return
             raise OSError(errno.EXDEV, 'fixture cross-device link')
 
-        planner = release.sram_a2_plan
+        planner = release._a2_helpers
         with (patch.object(planner.os, 'link', side_effect=cross_device) as link,
               patch.object(planner.shutil, 'copy2') as copy,
               self.assertRaisesRegex(release.shard_plan.Refusal, '--require-same-fs')):
@@ -407,7 +549,7 @@ class A2Release(unittest.TestCase):
         receipt.parent.mkdir(parents=parents)
         receipt.write_bytes(b'piece receipt')
         self.out.mkdir()
-        return release.sram_a2_plan, receipt
+        return release._a2_helpers, receipt
 
     def assert_collection_untouched(self, receipt, copy):
         copy.assert_not_called()
@@ -457,7 +599,7 @@ class A2Release(unittest.TestCase):
     def test_refuses_collection_rewrite_or_missing_reducer_receipt(self):
         self.narrow_pieces()
         order, _ = self.stage_stubs()
-        reduce = release.sram_a2_plan.reduce
+        reduce = release._a2_helpers.reduce
 
         def change_handoff(args):
             self.assertEqual(reduce(args), 0)
@@ -472,7 +614,7 @@ class A2Release(unittest.TestCase):
                  (True, 'reduce-status.json: expected a regular file'))
         for missing, error in cases:
             with (self.subTest(missing=missing),
-                  patch.object(release.sram_a2_plan, 'reduce', side_effect=change_handoff)):
+                  patch.object(release._a2_helpers, 'reduce', side_effect=change_handoff)):
                 order.clear()
                 result, _ = self.pipeline(code=2)
                 self.assertEqual(order, ['reduce'])

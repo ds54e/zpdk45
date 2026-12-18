@@ -27,7 +27,8 @@ from generators.sram.core.schematic import render
 from generators.sram.timing import sweep
 from generators.symbols.generate import all_contracts
 from tests.library_fixture import file_inventory
-from tools import boundary_fuzzer, io_v16_pex_plan
+from tests import boundary_fuzzer
+from tools import io_v16_pex_plan
 from tools import sram_reduction_equivalence as reduction
 
 def read_inventory():
@@ -53,7 +54,8 @@ def build_reduction(root):
     reduction.write_private(path, reduction.canonical(document))
     (job_id, job), = jobs.items()
     trial = dict(offset_ps=None, flat=True, reduced=True)
-    metrics = {f'delay_ps/{pin}': 100.0 for pin in contract.port_bits['DOUT']}
+    metrics = {f'{metric}_ps/{pin}': 100.0 for pin in contract.port_bits['DOUT'] for metric in ('delay', 'slew')}
+    metrics.update(active_energy_fj=30.0, write_energy_fj=10.0, read_energy_fj=20.0)
     observation = dict(case_id=job['case_ids'][0], trials=[trial], flat=metrics, reduced=metrics)
     shard = reduction.shard_payload(document['plan_sha256'], job_id, job, [observation])
     shards = root / 'shards'

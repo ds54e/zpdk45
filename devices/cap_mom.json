@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "name": "cap_mom",
-  "description": "Geometry-only cap_mom; no electrical value or model.",
+  "description": "Metal-oxide-metal capacitor with a predictive SPICE subcircuit in zpdk45_passive.lib and KLayout LVS comparison.",
   "parameters": {
     "bottom": {
       "type": "enum",

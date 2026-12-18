@@ -17,6 +17,7 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+from generators.klayout.release import kit_version
 from generators.pcells import MOSGeometry, cap_mom, dio_np, dio_pn, res_poly, var_nmos
 from test_devices import resolve, tap_layers
 from test_pcell_tapvia import GeometryOracle
@@ -96,6 +97,7 @@ class RuleFailures(list):
 class PassiveOracle(GeometryOracle):
     def __init__(self, root=ROOT):
         super().__init__(root)
+        self.kit_version = kit_version(root / 'tech')
         self.wide_rules = {layer: [r for r in self.rules if r['kind'] == 'wide_space' and layer in r['layers']]
                            for layer in self.layers}
 
@@ -123,11 +125,14 @@ class PassiveOracle(GeometryOracle):
             check(all(type(v) is int and not v%self.grid for v in (r.x1,r.y1,r.x2,r.y2)), 'GRID.1')
             check(r.x2>r.x1 and r.y2>r.y1,'AREA')
         check(set(grouped)=={'poly','polyres','contact','metal1'},'LAYERS')
-        counts = dict(poly=1, polyres=1, contact=2, metal1=2)
-        if any(len(grouped.get(layer, ())) != count for layer, count in counts.items()):
-            return errors + ['COUNT']
-        poly=grouped['poly'][0]
-        marker=grouped['polyres'][0]
+        contacts = 2
+        if self.kit_version >= (6, 0):
+            size = self.lookup('cut_size','contact')
+            enclosure = self.units(self.by_id['CONTACT.5'])
+            pitch = size + self.lookup('space','contact')
+            contacts *= 1 + (Fraction(p['W'])/self.dbu - 2*enclosure - size) // pitch
+        if any(len(grouped.get(k,[]))!=n for k,n in [('poly',1),('polyres',1),('contact',contacts),('metal1',2)]): return errors+['COUNT']
+        poly=grouped['poly'][0]; marker=grouped['polyres'][0]
         body=intersection(poly,marker)
         dimensions = Fraction(p['L'])/self.dbu, Fraction(p['W'])/self.dbu
         check(body is not None and (body.x2-body.x1, body.y2-body.y1) == dimensions, 'BODY')

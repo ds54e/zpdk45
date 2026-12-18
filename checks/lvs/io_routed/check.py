@@ -311,7 +311,7 @@ def select_early_checkout(checkout):
         'version': '1.3', 'selectable_versions': ['1.3', '1.4']}))
 
 
-def release_cases(out, kit):
+def release_cases(out, kit, counts):
     early_kit = out/'early-kit'
     pdk.install_inputs(early_kit, release.Projection(selected=(1, 3)))
     pdk.install_netgen_setups(early_kit, early_kit/'tech')
@@ -332,10 +332,10 @@ def release_cases(out, kit):
             checkout=early_checkout, ordered=True)
     compare(out, 'io_early_kit', out/'body_n_tied.gds', CDL, 'body_n_tied', early_kit, 2)
     compare(out, 'marker_early_kit', out/'body_n_tied.gds', source, inverter['name'], early_kit, 2)
-    core_symmetry(out, early_kit, kit)
+    core_symmetry(out, early_kit, kit, counts)
 
 
-def core_symmetry(out, early_kit, kit):
+def core_symmetry(out, early_kit, kit, counts):
     # Separate internal nodes make the two identical series paths exchangeable.
     hidden = ('LEFT', 'RIGHT')
     stacks = guarded_cases.circuit('CORE_STACKS', [
@@ -348,10 +348,18 @@ def core_symmetry(out, early_kit, kit):
     path, source = out/'core_stacks.gds', out/'core_stacks.cdl'
     guarded_cases.write_layout(stacks, path)
     source.write_text(guarded_cases.spice(stacks))
+    # Return the right stack to OUT instead of VDD in the reference alone.
+    broken = out/'core_stacks_miswired.cdl'
+    stacks['reference']['devices'][-1]['terminals']['S'] = 'OUT'
+    broken.write_text(guarded_cases.spice(stacks))
     for installed in (early_kit, kit):
         version = '_'.join(map(str, release.kit_version(installed/'tech')))
-        compare(out, 'core_symmetry_'+version, path, source, stacks['name'], installed, 2,
-                diagnostic='Invalid netgen comparison report')
+        raw = compare(out, 'core_symmetry_'+version, path, source, stacks['name'], installed)
+        assert re.search(rb'^Netlists match with \d+ symmetries\.$', raw, re.M), version
+        assert b'Final result: Circuits match uniquely.\n' in raw, version
+        counts['core_symmetry_matches'] += 1
+        compare(out, 'core_miswired_'+version, path, broken, stacks['name'], installed, 1)
+        counts['mismatches'] += 1
 
 
 def run(out):
@@ -398,9 +406,9 @@ print(installed_fixtures(out, kit))
         counts['layout_refusals'] += 1
     hand_drawn(out, kit, counts)
     finger_control(out, kit, counts)
-    release_cases(out, kit)
+    release_cases(out, kit, counts)
     tools = validate_manifest()['tools']
-    return dict(counts=dict(counts, cross_release_matches=3, cross_release_refusals=2, core_symmetry_refusals=2),
+    return dict(counts=dict(counts, cross_release_matches=3, cross_release_refusals=2),
                 tool_versions={name: tools[name]['version'] for name in ('klayout', 'netgen')})
 
 

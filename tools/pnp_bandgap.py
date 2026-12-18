@@ -23,6 +23,7 @@ import os
 import re
 import subprocess
 from tempfile import TemporaryDirectory
+import warnings
 
 from checks.common import single_thread_env
 from checks.drc import runtime
@@ -52,6 +53,11 @@ CORNERS = ('low', 'typ', 'high')
 CONTROLS = ('wrong_polarity_feedback', 'unity_area_ratio_1to1', 'uncompensated_ctat_only',
             'disabled_startup_zero_state', 'drc_pnp_fault')
 VDD = 1.8
+# Project startup envelope for a monotonic 1.8 V rail with the 20 kΩ × 10 nF detector.
+SUPPORTED_STARTUP_RAMP_MAX_S = 1.3e-3
+DEFAULT_STARTUP_RAMP_S = 100e-6
+OUTER_EMITTER_FEED_INDEX = 4
+POLY_CORNER_SPREAD_LIMIT = 0.005
 # Matched-poly sizing and auxiliary branches are project values.
 RESISTOR_WIDTH_NM = 100
 PTAT_RES_LENGTH_NM = 32500
@@ -59,11 +65,9 @@ GAIN_RES_SEGMENT_LENGTH_NM = 170000
 BALLAST_LENGTH_NM = 1000
 CTAT_PULLUP_LENGTH_NM = 150000
 
-
 def require(condition, message):
     if not condition:
         raise ValueError(message)
-
 
 class PnpGeometry:
     """Construct the ring, landing, and routing dimensions in integer DBU."""
@@ -184,6 +188,14 @@ class PnpGeometry:
         require(x1 == x2 or y1 == y2, 'Expected a Manhattan strap')
         self.box(cell, metal, min(x1, x2) - half, min(y1, y2) - half, max(x1, x2) + half, max(y1, y2) + half)
 
+    def emitter_routes(self):
+        pitch = self.pitch
+        # The open perimeter leaves room for the center emitter access.
+        center = [(0, 0), (0, pitch // 2), (-pitch - self.pwell_outer, pitch // 2)]
+        outer = [(-pitch, 0), (-pitch, -pitch), (0, -pitch), (pitch, -pitch),
+                 (pitch, 0), (pitch, pitch), (0, pitch), (-pitch, pitch)]
+        return center, outer
+
     def array(self):
         unit = self.unit(labels=False)
         cell = self.layout.create_cell(ARRAY)
@@ -197,26 +209,20 @@ class PnpGeometry:
                 self.square(cell, 'metal2', tap_x, tap_y, self.m2_half)
                 self.square(cell, 'via2', tap_x, tap_y, self.via2 // 2)
 
-        # The open perimeter connects eight emitters and leaves a passage
-        # for the center emitter access. Only the tap buses use metal3.
-        outer = [(-pitch, 0), (-pitch, -pitch), (0, -pitch), (pitch, -pitch),
-                 (pitch, 0), (pitch, pitch), (0, pitch), (-pitch, pitch)]
-        for start, end in zip(outer, outer[1:]):
-            self.wire(cell, 'metal2', start, end, self.m2_half)
-        self.wire(cell, 'metal2', (0, 0), (0, pitch // 2), self.m2_half)
-        self.wire(cell, 'metal2', (0, pitch // 2), (-pitch - self.pwell_outer, pitch // 2), self.m2_half)
-        self.label(cell, 'metal2', 'E1', -pitch - self.pwell_outer, pitch // 2)
-        self.label(cell, 'metal2', 'E2', pitch, 0)
+        center, outer = self.emitter_routes()
+        for route in (outer, center):
+            for start, end in zip(route, route[1:]):
+                self.wire(cell, 'metal2', start, end, self.m2_half)
+        self.label(cell, 'metal2', 'E1', *center[-1])
+        self.label(cell, 'metal2', 'E2', *outer[OUTER_EMITTER_FEED_INDEX])
 
         for pin, offset, side in (('B', self.base_mid, -1), ('C', self.collector_mid, 1)):
             spine = side * (pitch + self.pwell_outer)
             for row in (-pitch, 0, pitch):
-                self.wire(cell, 'metal3', (spine, row + offset), (-side * pitch + offset, row + offset),
-                          self.m3_half)
+                self.wire(cell, 'metal3', (spine, row + offset), (-side * pitch + offset, row + offset), self.m3_half)
             self.wire(cell, 'metal3', (spine, -pitch + offset), (spine, pitch + offset), self.m3_half)
             self.label(cell, 'metal3', pin, spine, offset)
         return cell
-
 
 def build_pnp_unit(*, fault=False):
     """Return a KLayout database with the labelled vertical substrate unit."""
@@ -224,13 +230,11 @@ def build_pnp_unit(*, fault=False):
     geometry.unit(labels=True, fault=fault)
     return geometry.layout
 
-
 def build_pnp_1to8_common_centroid():
     """Return a KLayout database with a wired 3 by 3 array of identical units."""
     geometry = PnpGeometry()
     geometry.array()
     return geometry.layout
-
 
 def check_pnp_layout(layout):
     """Recover emitter areas, centroids, and all terminal connections from shapes."""
@@ -311,7 +315,6 @@ def check_pnp_layout(layout):
             'e1_area_nm2': float(area_nm2), 'e2_area_nm2': float(area_nm2 * ratio),
             'pitch_nm': float(geometry.pitch * geometry.tech.dbu_nm)}
 
-
 def write_round_trip(layout, path):
     """Write timestamp-free GDS and require exact database equality on readback."""
     import klayout.db as db
@@ -327,7 +330,6 @@ def write_round_trip(layout, path):
     require(path.read_bytes() == rewritten.read_bytes(), f'GDS bytes changed on round-trip for {path.name}')
     return restored
 
-
 def live_drc(generated, doc, gds, report):
     identity = runtime.invoke(generated, gds, report)
     report_complete(report, generated, doc)
@@ -337,21 +339,17 @@ def live_drc(generated, doc, gds, report):
             'non_density_errors': sum(count for rule, count in counts.items() if rule not in density),
             'density_warnings': sum(counts[rule] for rule in warnings & density)}
 
-
 def ideal_delta_vbe(temperature_c):
     """Thermal voltage times ln(8), using the exact SI definitions of k and q."""
     return 1.380649e-23 / 1.602176634e-19 * (temperature_c + 273.15) * math.log(8)
 
-
 def poly(name, left, right, length):
     return f'X{name} {left} {right} res_poly W={RESISTOR_WIDTH_NM} L={length}'
-
 
 def gain_resistor(name, left, right):
     tap = f'tap_{name}'
     return '\n'.join((poly(name + 'a', left, tap, GAIN_RES_SEGMENT_LENGTH_NM),
                       poly(name + 'b', tap, right, GAIN_RES_SEGMENT_LENGTH_NM)))
-
 
 def dc_seed(temperature):
     # Project-value starting estimates select the conducting equilibrium.
@@ -365,31 +363,71 @@ def dc_seed(temperature):
              ('sense', sense), ('out1', vout), ('out2', vout)]
     return '.nodeset ' + ' '.join(f'v({name})={voltage:.8g}' for name, voltage in nodes)
 
+def emitter_routing_resistances():
+    """Estimate nominal resistances along the drawn M2 centerlines and VIA1 cuts."""
+    geometry = PnpGeometry()
+    stack = geometry.tech.stack
+    sheet = next(row['sheet_res_ohm_sq']['value'] for row in stack if row.get('layer') == 'metal2')
+    via = next(row['via_res_ohm']['value'] for row in stack if row.get('via_layer') == 'via1')
+    ohms_per_dbu = sheet / (2 * geometry.m2_half)
+    center, outer = geometry.emitter_routes()
 
-def bandgap_deck(corner, supply, control=None, *, transient=False, temperature=27):
+    def links(route):
+        return [ohms_per_dbu * (abs(x2 - x1) + abs(y2 - y1)) for (x1, y1), (x2, y2) in zip(route, route[1:])]
+
+    return dict(center_access_ohm=sum(links(center)) + via, outer_links_ohm=links(outer), outer_via_ohm=via)
+
+def routed_emitters():
+    resistance = emitter_routing_resistances()
+    lines = [f"Rcenter e1 center_emitter {resistance['center_access_ohm']:.12g}",
+             'Q1 0 0 center_emitter zpdk45_pnp_vsub_test m=1']
+    via = resistance['outer_via_ohm']
+    links = resistance['outer_links_ohm']
+    taps = ['e2' if index == OUTER_EMITTER_FEED_INDEX else f'outer_tap{index}' for index in range(len(links) + 1)]
+    for index, tap in enumerate(taps):
+        lines.extend([f'Router_via{index} {tap} outer_emitter{index} {via:g}',
+                      f'Qouter{index} 0 0 outer_emitter{index} zpdk45_pnp_vsub_test m=1'])
+    lines.extend(f'Router_link{index} {left} {right} {ohms:.12g}'
+                 for index, (left, right, ohms) in enumerate(zip(taps, taps[1:], links)))
+    return '\n'.join(lines)
+
+def bandgap_deck(corner, supply, control=None, *, transient=False, temperature=27,
+                 ramp_s=DEFAULT_STARTUP_RAMP_S, include_emitter_routing_r=False):
+    """Build the ideal-wire bench or include the drawn emitter resistance estimate."""
     require(corner in CORNERS and (control is None or control in CONTROLS[:4]), 'Unknown bandgap bench case')
+    require(isinstance(ramp_s, (int, float)) and not isinstance(ramp_s, bool)
+            and math.isfinite(ramp_s) and ramp_s > 0, 'Startup ramp duration must be finite and positive')
+    if ramp_s > SUPPORTED_STARTUP_RAMP_MAX_S:
+        warnings.warn(f'Startup ramp {ramp_s * 1e3:g} ms exceeds the supported '
+                      f'{SUPPORTED_STARTUP_RAMP_MAX_S * 1e3:g} ms maximum at 1.8 V',
+                      RuntimeWarning, stacklevel=2)
+    require(not include_emitter_routing_r or control not in
+            ('unity_area_ratio_1to1', 'uncompensated_ctat_only'),
+            'Drawn emitter resistance requires the 1:8 bandgap topology')
     # Bench sizing, the 60 dB OTA and startup timing are project values.
-    source = f'PWL(0 0 100u {supply})' if transient else str(supply)
+    source = f'PWL(0 0 {ramp_s:.12g} {supply})' if transient else str(supply)
     header = f""".lib "{PASSIVES.name}" {corner}
 {PNP_MODEL}
 .options tnom=27 reltol=1e-7 abstol=1e-13 vntol=1e-9
 Vdd vdd 0 {source}
-Q1 0 0 e1 zpdk45_pnp_vsub_test m=1
 """
+    q1 = 'Q1 0 0 e1 zpdk45_pnp_vsub_test m=1'
     if control == 'uncompensated_ctat_only':
         return f"""Predictive resistor-biased CTAT diode
-{header}* The supply pull-up provides the only emitter current. The output is V_BE1.
+{header}{q1}
+* The supply pull-up provides the only emitter current. The output is V_BE1.
 {poly('r_ctat', 'vdd', 'e1', CTAT_PULLUP_LENGTH_NM)}
 """
 
     ratio = 1 if control == 'unity_area_ratio_1to1' else 8
+    emitters = (routed_emitters() if include_emitter_routing_r else f'{q1}\nQ2 0 0 e2 zpdk45_pnp_vsub_test m={ratio}')
     feedback = 'v(sense)-v(e1)' if control == 'wrong_polarity_feedback' else 'v(e1)-v(sense)'
     startup = ('0' if control == 'disabled_startup_zero_state' else
                '15u*min(max((v(vdd)-1.2)/0.2,0),1)*min(max((v(vdd)-v(timer)-0.25)/0.1,0),1)')
     initial = '.ic v(amp)=0 v(timer)=0' if transient else dc_seed(temperature)
     return f"""Predictive Kuijk bandgap
-{header}Q2 0 0 e2 zpdk45_pnp_vsub_test m={ratio}
-* Matched ballast preserves equal series resistance in the two emitter paths.
+{header}{emitters}
+* Matched ballast adds the same nominal resistance to both branches.
 {poly('ballast1', 'drive', 'out1', BALLAST_LENGTH_NM)}
 {poly('ballast2', 'drive', 'out2', BALLAST_LENGTH_NM)}
 {gain_resistor('r2_left', 'out1', 'e1')}
@@ -406,7 +444,6 @@ Cota amp 0 100p
 Ebuffer drive 0 amp 0 1
 {initial}
 """
-
 
 class Spice:
     def __init__(self, work):
@@ -438,7 +475,6 @@ class Spice:
                 f'Missing or invalid ngspice data for {name}')
         return data
 
-
 def dc_bandgap(spice, name, *, corner='typ', supply=VDD, control=None, sweep=False):
     first = TEMPERATURES[0] if sweep else 27
     action = 'dc temp -40 125 5' if sweep else 'set temp=27\nop'
@@ -457,18 +493,15 @@ def dc_bandgap(spice, name, *, corner='typ', supply=VDD, control=None, sweep=Fal
     return [{'temperature_c': temp, 'v_bg': row[1], 'v_be1': row[2], 'v_be2': row[3],
              'delta_v_be': row[2] - row[3], 'ota_v': row[4]} for temp, row in zip(temperatures, samples, strict=True)]
 
-
 def temperature_sweep(spice, name, *, control=None):
     curve = dc_bandgap(spice, f'{name}_sweep', control=control, sweep=True)
     curve.extend(dc_bandgap(spice, f'{name}_room', control=control))
     return sorted(curve, key=lambda row: row['temperature_c'])
 
-
 def box_tc(samples, nominal_v):
     if nominal_v <= 0:
         return None
     return (max(samples) - min(samples)) / (nominal_v * (TEMPERATURES[-1] - TEMPERATURES[0])) * 1e6
-
 
 def parabolic_peak(curve):
     # Use the adjacent uniform 5 degree samples around the measured maximum.
@@ -483,7 +516,6 @@ def parabolic_peak(curve):
         return None
     return peak['temperature_c'] + (after['temperature_c'] - peak['temperature_c']) * (left - right) / (2 * curvature)
 
-
 def temperature_metrics(curve):
     require(tuple(row['temperature_c'] for row in curve) == TEMPERATURES, 'Incomplete temperature sweep')
     require(all(math.isfinite(row[key]) for row in curve for key in ('v_bg', 'delta_v_be')),
@@ -494,14 +526,11 @@ def temperature_metrics(curve):
             'peak_temperature_c': parabolic_peak(curve), 'max_delta_v_be_relative_error': max(errors),
             'curve': curve}
 
-
 def voltage_passes(voltage):
     return 1.15 <= voltage <= 1.25
 
-
 def temperature_coefficient_passes(tc):
     return tc is not None and 0 <= tc <= 60
-
 
 def temperature_failures(metrics):
     return [label for label, valid in (
@@ -510,7 +539,6 @@ def temperature_failures(metrics):
         ('zero_tc_peak', metrics['peak_temperature_c'] is not None and -10 <= metrics['peak_temperature_c'] <= 60),
         ('delta_v_be', 0 <= metrics['max_delta_v_be_relative_error'] <= 0.03),
     ) if not valid]
-
 
 def line_metrics(supplies, voltages):
     """Record the ideal-buffer DC sweep and its diagnostic slope."""
@@ -524,17 +552,14 @@ def line_metrics(supplies, voltages):
                            'feedthrough below the VDD clamp; only nominal DC operating-point stability '
                            'across supplies is verified.')}
 
-
 def line_operating_point_passes(metrics):
     """Check that the measured outputs across the supply sweep are in the nominal band."""
     points = metrics['points']
     return bool(points) and all(voltage_passes(voltage) for _, voltage in points)
 
-
 def line_passes(metrics):
     return (metrics.get('supply_feedthrough_modeled') is True
             and 0 <= metrics['max_mv_per_v'] <= 5 and line_operating_point_passes(metrics))
-
 
 def startup_metrics(trace, nominal):
     time, supply, voltage = zip(*trace, strict=True)
@@ -551,24 +576,21 @@ def startup_metrics(trace, nominal):
             'final_relative_error': abs(voltage[-1] / nominal - 1),
             'settling_time_s': time[settled] if settled < len(time) else None}
 
-
 def startup_passes(metrics):
     time = metrics['settling_time_s']
     return time is not None and 0 <= time < 0.002 and 0 <= metrics['final_relative_error'] <= 0.01
 
-
-def run_startup(spice, nominal, *, control=None):
+def run_startup(spice, nominal, *, control=None, ramp_s=DEFAULT_STARTUP_RAMP_S):
     name = control or 'startup'
-    circuit = bandgap_deck('typ', VDD, control, transient=True)
-    commands = f'set temp=27\ntran 1u 2m uic\nwrdata {name}.dat v(vdd) v(out1) v(drive) v(kick)'
+    circuit = bandgap_deck('typ', VDD, control, transient=True, ramp_s=ramp_s)
+    stop_s = max(2e-3, ramp_s + 0.5e-3)
+    commands = f'set temp=27\ntran 1u {stop_s:.12g} uic\nwrdata {name}.dat v(vdd) v(out1) v(drive) v(kick)'
     trace = spice.measure(name, circuit, commands, 5)
-    require(all(-1e-9 <= drive <= supply + 1e-9 for _, supply, _, drive, _ in trace),
-            'Transient OTA clamp violation')
+    require(all(-1e-9 <= drive <= supply + 1e-9 for _, supply, _, drive, _ in trace), 'Transient OTA clamp violation')
     metrics = startup_metrics([row[:3] for row in trace], nominal)
     metrics['peak_startup_current_a'] = max(abs(row[4]) for row in trace) / 100000
     metrics['final_startup_current_a'] = abs(trace[-1][4]) / 100000
     return metrics
-
 
 def resistor_tracking(spice, corner):
     """Measure the single-resistor and series-pair geometries used in the Kuijk circuit."""
@@ -599,12 +621,10 @@ wrdata {name}.dat i(vtest1) i(vtest2)"""
 
     return {'points': resistances, 'r1_coefficients': coefficients(1), 'r2_coefficients': coefficients(2)}
 
-
 def run_corners(spice, nominal):
     corners = {corner: resistor_tracking(spice, corner) for corner in CORNERS}
     for corner, measurements in corners.items():
-        measurements['v_bg_27c'] = (nominal if corner == 'typ' else
-                                     dc_bandgap(spice, corner, corner=corner)[0]['v_bg'])
+        measurements['v_bg_27c'] = (nominal if corner == 'typ' else dc_bandgap(spice, corner, corner=corner)[0]['v_bg'])
     voltages = [value['v_bg_27c'] for value in corners.values()]
     shift = (max(voltages) - min(voltages)) / nominal
     reference = corners['typ']['points'][1]
@@ -612,7 +632,8 @@ def run_corners(spice, nominal):
     ratio_error = max(abs(point['ratio'] / reference['ratio'] - 1)
                       for value in corners.values() for point in value['points'])
     # Numerical comparison margins for measured resistor ratios are project values.
-    require(shift < 0.005 and all(map(voltage_passes, voltages)), 'Poly corner voltage cancellation failed')
+    require(shift < POLY_CORNER_SPREAD_LIMIT and all(map(voltage_passes, voltages)),
+            'Poly corner voltage cancellation failed')
     require(ratio_error <= 1e-8 and all(coefficients.values()), 'Poly temperature ratio cancellation failed')
     for corner, scale in (('low', 0.9), ('typ', 1.0), ('high', 1.1)):
         value = corners[corner]
@@ -624,6 +645,19 @@ def run_corners(spice, nominal):
                         for key, coefficient in coefficients.items()), f'Unmatched res_poly tc1/tc2 in {corner}')
     return {'max_v_bg_relative_shift': shift, 'max_resistor_ratio_relative_error': ratio_error, 'corners': corners}
 
+def emitter_routing_sensitivity(spice, ideal_wire_shift):
+    """Compare poly corner spreads with and without the drawn emitter access."""
+    voltages = {}
+    for corner in CORNERS:
+        name = f'routed_{corner}'
+        circuit = bandgap_deck(corner, VDD, include_emitter_routing_r=True)
+        command = f'set temp=27\nop\nwrdata {name}.dat v(out1)'
+        voltages[corner] = spice.measure(name, circuit, command, 2, 1)[0][1]
+    require(all(map(voltage_passes, voltages.values())), 'Drawn-emitter sensitivity DC voltage invalid')
+    drawn_shift = (max(voltages.values()) - min(voltages.values())) / voltages['typ']
+    return dict(ideal_wire_relative_shift=ideal_wire_shift, drawn_emitter_relative_shift=drawn_shift,
+                drawn_emitter_v_bg_27c=voltages, poly_corner_spread_limit=POLY_CORNER_SPREAD_LIMIT,
+                drawn_emitter_passes=drawn_shift < POLY_CORNER_SPREAD_LIMIT)
 
 def spice_negative_controls(spice, nominal):
     wrong = CONTROLS[0]
@@ -666,7 +700,6 @@ def spice_negative_controls(spice, nominal):
     results[disabled] = {'status': 'REFUSED', **startup}
     return results
 
-
 def publish(out, work, receipt):
     """Publish a complete bundle in a single rename into an empty or new directory."""
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -692,7 +725,6 @@ def publish(out, work, receipt):
             os.fsync(parent)
         finally:
             os.close(parent)
-
 
 def verify(out):
     """Publish both checked GDS layouts and the receipt for the live checks.
@@ -724,6 +756,7 @@ def verify(out):
         require(not failures, f'Bandgap temperature checks failed: {", ".join(failures)}')
         nominal = temperature['v_bg_27c']
         corners = run_corners(spice, nominal)
+        routing = emitter_routing_sensitivity(spice, corners['max_v_bg_relative_shift'])
         line = line_metrics(SUPPLIES, [dc_bandgap(spice, f'line_{index}', supply=supply)[0]['v_bg']
                                        for index, supply in enumerate(SUPPLIES)])
         require(line_operating_point_passes(line),
@@ -736,11 +769,11 @@ def verify(out):
         controls['drc_pnp_fault'] = {'status': 'REFUSED', 'drc': fault_drc}
         receipt = {'schema_version': 1, 'status': 'PASS', 'ngspice_version': spice.version,
                    'pnp_model_provenance': 'project value', 'layouts': layouts, 'temperature': temperature,
-                   'resistor_corners': corners, 'line_regulation': line, 'startup': startup,
+                   'resistor_corners': corners, 'emitter_routing_sensitivity': routing,
+                   'line_regulation': line, 'startup': startup,
                    'negative_controls': controls}
         publish(out, work, receipt)
         return out / RECEIPT
-
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)

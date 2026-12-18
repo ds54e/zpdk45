@@ -5,6 +5,7 @@ from functools import partial, reduce
 from hashlib import sha256
 from itertools import product
 from pathlib import Path
+from random import Random
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -138,11 +139,11 @@ class ProofTests(unittest.TestCase):
                 self.assertEqual(evaluate(sealed(incomplete), expected_seed_count=count)['verdict'], 'UNSUPPORTED')
         # The leave-one-out signature builder agrees with the loader's when no seed is left out.
         matrix = refill(calibration(3), 0, 5, 6, 7)
-        profiles, _, opposing = ms.zprobe._read_calibration(canonical_json(matrix))
+        profiles, _, opposing = ms.zprobe._read_calibration(canonical_json(matrix), limit=LIMIT)
         for row in matrix['rows']:
             points = [ms.zprobe._sample(item, row['corner']) for item in row['samples']]
-            self.assertEqual(ms._profile(points), (profiles[row['corner']][row['fault_id']],
-                                                   opposing[row['corner']][row['fault_id']]))
+            self.assertEqual(ms._profile(points, limit=LIMIT), (profiles[row['corner']][row['fault_id']],
+                                                               opposing[row['corner']][row['fault_id']]))
         result = evaluate(calibration(1), expected_seed_count=1)
         self.assertEqual((result['verdict'], result['evaluation_mode'], result['seed_completeness_verified']),
                          ('PASS', 'calibration-interval-replay', True))
@@ -157,6 +158,132 @@ class ProofTests(unittest.TestCase):
             self.assertEqual(pick(result, 'distinct_fault_signatures', 'indistinguishable_fault_pairs'),
                              ('INCONCLUSIVE', 1, 190))
             self.assertEqual(len(result['indistinguishable_candidates']), 20)
+
+    def test_continuous_loso_extrema_confusion_and_outlier(self):
+        random = Random(2026)
+        matrix = calibration(36)
+        for row in matrix['rows']:
+            fault, corner = int(row['fault_id']), row['corner']
+            # Two overlapping groups of seven and four signatures yield 21 + 6 indistinguishable pairs.
+            signature = 0 if fault < 7 else 7 if fault < 11 else fault
+            row['samples'] = [
+                sample(fault, corner, seed, (8 + 2 * signature + random.uniform(-0.2, 0.2), 0, 0))
+                for seed in range(36)
+            ]
+            self.assertEqual(len({point['runs']['active']['masks']['111'] for point in row['samples']}), 36)
+        evaluate = partial(ms.robustness_card, limit_v=LIMIT, sar_rtl_verification=ICARUS)
+        result = validate_receipt(evaluate(sealed(matrix)))
+        self.assertEqual(pick(result, 'held_out_above_limit_outside_range', 'above_limit_trials',
+                              'unsupported_trials', 'missed_above_limit_trials', 'false_alarm_rate',
+                              'detection_rate', 'indistinguishable_fault_pairs'),
+                         ('INCONCLUSIVE', 240, 4320, 0, 0, 0.0, 1.0, 27))
+        self.assertEqual(result['next_best_probe']['probe_id'], 'separate_faults')
+        self.assertTrue(all(control['passed'] for control in result['negative_controls']))
+
+        matrix['rows'][0]['samples'][0] = sample(0, f0.CORNERS[0], 0, (200, 0, 0))
+        outlier = evaluate(sealed(matrix))
+        self.assertEqual(pick(outlier, 'unsupported_trials', 'missed_above_limit_trials', 'false_alarm_rate'),
+                         ('UNSUPPORTED', 1, 0, 0.0))
+        self.assertIn('0/tt/0', outlier['levers'][0])
+
+        near_limit = refill(matrix, 0, 4.02, *(3.9 + index/400 for index in range(35)))
+        self.assertEqual(pick(evaluate(near_limit), 'unsupported_trials', 'missed_above_limit_trials'),
+                         ('FAIL', 0, 1))
+        clean_overlap = refill(matrix, 0, 0, *([1] * 35))
+        self.assertEqual(pick(evaluate(clean_overlap), 'false_alarm_rate'), ('INCONCLUSIVE', 0.0))
+        row = matrix['rows'][0]
+        row['samples'] = [sample(0, row['corner'], seed, (8 + int(seed > 0), -8, 0)) for seed in range(36)]
+        self.assertEqual(pick(evaluate(sealed(matrix)), 'false_alarm_rate'), ('FAIL', 1/6))
+
+    def test_prediction_overlap_and_fold_excludes_the_observed_seed(self):
+        matrix = calibration(4)
+        for row in matrix['rows']:
+            fault, corner = int(row['fault_id']), row['corner']
+            start = 8 + fault / 4 if fault < 2 else 8 + 3 * fault  # Only faults 0 and 1 have overlapping bands.
+            row['samples'] = [
+                sample(fault, corner, seed, (0, size, 0) if fault < 2 and seed % 2 else (size, 0, 0))
+                for seed, size in enumerate(start + index / 16 for index in range(4))
+            ]
+        evaluate = partial(ms.robustness_card, limit_v=LIMIT, expected_seed_count=4, sar_rtl_verification=ICARUS)
+        predict = ms.zprobe.prediction_interval
+        classify = ms.zprobe._classify
+        with patch.object(ms.zprobe, 'prediction_interval', wraps=predict) as intervals:
+            with patch.object(ms.zprobe, '_classify', wraps=classify) as scored:
+                result = validate_receipt(evaluate(sealed(matrix)))
+        self.assertEqual(pick(result, 'indistinguishable_fault_pairs', 'false_alarm_rate', 'missed_above_limit_trials'),
+                         ('INCONCLUSIVE', 1, 0.0, 0))
+        self.assertEqual(result['indistinguishable_candidates'], ['fault:0', 'fault:1'])
+        self.assertEqual(intervals.call_count, 120 + 480)
+        self.assertTrue(all(call.kwargs == {'limit': LIMIT} for call in intervals.call_args_list))
+
+        full, _, _ = ms.zprobe._read_calibration(canonical_json(sealed(matrix)), limit=LIMIT)
+        for (corner, rows), call in zip(full.items(), scored.call_args_list[-6:], strict=True):
+            left, right = ([ms.zprobe._sample(point, corner)['disturbance_v'] for point in row['samples']]
+                           for row in matrix['rows'] if row['corner'] == corner and row['fault_id'] in ('0', '1'))
+            self.assertLess(max(left), min(right))
+            self.assertGreater(rows['0']['disturbance_v']['upper'], rows['1']['disturbance_v']['lower'])
+            self.assertEqual(call.args[1], rows)
+            self.assertEqual(call.args[3:5], (0.0, LIMIT / 4))
+
+        original_fold = scored.call_args_list[0].args[1]
+        self.assertEqual(original_fold['0']['disturbance_v'],
+                         predict([size / 1024 for size in (8.0625, 8.125, 8.1875)], limit=LIMIT))
+        self.assertEqual({fault: band for fault, band in original_fold.items() if fault != '0'},
+                         {fault: band for fault, band in full['tt'].items() if fault != '0'})
+        matrix['rows'][0]['samples'][0] = sample(0, 'tt', 0, (200, 0, 0))
+        with patch.object(ms.zprobe, '_classify', wraps=classify) as changed:
+            outlier = evaluate(sealed(matrix))
+        self.assertEqual(pick(outlier, 'unsupported_trials'), ('UNSUPPORTED', 1))
+        self.assertEqual(changed.call_args_list[0].args[1], original_fold)
+        self.assertNotEqual(changed.call_args_list[-6].args[1]['0'], full['tt']['0'])
+
+    def test_package_only_overlap_requires_a_disturbance_gap(self):
+        matrix = calibration(36)
+        for row in matrix['rows']:
+            fault = int(row['fault_id'])
+            base_uv = 8072 if fault == 1 else 8000 + 2000 * fault
+            row['samples'] = [sample(fault, row['corner'], seed, ((base_uv + 2 * seed) * 1024 / 1e6, 0, 0))
+                              for seed in range(36)]
+        evaluate = partial(ms.robustness_card, limit_v=0.004, sar_rtl_verification=ICARUS)
+        result = evaluate(sealed(matrix))
+        self.assertEqual(pick(result, 'indistinguishable_fault_pairs', 'above_limit_trials'),
+                         ('INCONCLUSIVE', 1, 4320))
+        self.assertEqual(result['indistinguishable_candidates'], ['fault:0', 'fault:1'])
+
+        # A disturbance gap in one corner is enough, even with overlap in all other corners.
+        separated = ((9000 + 2 * seed) * 1024 / 1e6 for seed in range(36))
+        result = evaluate(refill(matrix, len(f0.CORNERS), *separated))
+        self.assertEqual(pick(result, 'indistinguishable_fault_pairs'), ('PASS', 0))
+
+    def test_loso_prediction_keeps_the_clean_probe_clear(self):
+        matrix = calibration(36)
+        for row in matrix['rows']:
+            fault, corner = int(row['fault_id']), row['corner']
+            sign = -1 if f0.CORNERS.index(corner) % 2 else 1
+            for seed in range(36):
+                half = sign * (4.25 + seed / 4) / 2
+                terms = (half, half, 0) if fault == 0 else (18 + 2 * fault + seed / 128, 0, 0)
+                row['samples'][seed] = sample(fault, corner, seed, terms)
+
+        classify = ms.zprobe._classify
+        replays = []
+
+        def replay(receipt, profiles, opposing, lo, hi, limit):
+            classify(receipt, profiles, opposing, lo, hi, limit)
+            if lo == hi and limit < abs(lo) < 18/1024:  # Every held-out trial for fault 0.
+                clean = dict(verdict='PASS', metrics={})
+                classify(clean, profiles, opposing, 0.0, limit / 4, limit)
+                band = profiles['0']['disturbance_v']
+                inward = band['lower'] if lo > 0 else -band['upper']
+                replays.append((clean['verdict'], inward))
+
+        with patch.object(ms.zprobe, '_classify', side_effect=replay):
+            result = ms.robustness_card(sealed(matrix), limit_v=LIMIT, sar_rtl_verification=ICARUS)
+        self.assertEqual(len(replays), 216)
+        self.assertEqual({verdict for verdict, _ in replays}, {'PASS'})
+        self.assertEqual({bound for _, bound in replays}, {LIMIT})
+        self.assertEqual(pick(result, 'above_limit_trials', 'ambiguous_cells', 'false_alarm_rate', 'detection_rate'),
+                         ('INCONCLUSIVE', 4320, 6, 0.0, 1.0))
 
     def test_pass_requires_icarus_verification(self):
         evaluate = partial(ms.robustness_card, calibration(), limit_v=LIMIT, expected_seed_count=2)
@@ -220,6 +347,10 @@ class ProofTests(unittest.TestCase):
         path.write_bytes(underflow)
         self.assertRaisesRegex(ValueError, 'floating-point range', evaluate, path)
         self.assertRaisesRegex(ValueError, 'harvest directory', evaluate, matrix, negative_controls=[CONTROL])
+        swapped = calibration()
+        first, second = swapped['rows'][:2]
+        first['corner'], second['corner'] = second['corner'], first['corner']
+        self.assertRegex(evaluate(sealed(swapped))['summary'], 'Calibration verification failed.*corner')
         matrix['rows'][0]['samples'][0]['fault_id'] = '7'
         self.assertRegex(evaluate(sealed(matrix))['summary'], 'Calibration verification failed.*fault_id differs')
 

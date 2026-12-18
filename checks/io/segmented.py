@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 The ZPDK45 contributors
 # SPDX-License-Identifier: Apache-2.0
 """Read back the passive ring's emitted views and check the drawn connections."""
-from collections import defaultdict
+from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 import re
@@ -13,11 +13,13 @@ from checks.io.segmented_fixture import (CORE, IO, NETS, REFERENCE, TOP, end_str
                                          plan, seams, terminal_probes)
 from checks.io.views import (compare_geometry, compare_obstructions, expected_geometry, gds_geometry,
                              metal_components, openroad_geometry, read_gds, shapes)
+from generators.digital.stdcells.lef import box
 from generators.io.cells import Cell, Pin, Port
 from generators.io.frame import CORE_METAL, PAD_METAL, RAIL_METAL, SUPPLIES, Frame
 from generators.io.resistance import SUPPLY_PATH_LIMIT_OHM
 from generators.io.segmented import LIBRARY, catalog, emit, pin_uses
-from generators.io.views import write_gds
+from generators.io.views import wide_spacing_tiers, write_gds
+from generators.klayout import release
 from generators.klayout.netlist_ref import subcircuits
 from generators.pcells.tapvia import Rectangle
 
@@ -29,9 +31,12 @@ CDL_CLAMPS = [
 
 def read_masters(library, frame):
     cells, pins, blocked = {}, {}, {}
+    selected = release.kit_version(frame.inputs.root / 'tech')
     for name in catalog():
         path = library/'gds'/f'{name}.gds'
-        size, pin_boxes, obstructions = gds_geometry(path, name, frame)
+        size, pin_boxes, obstructions = gds_geometry(path, name, frame, selected=selected)
+        # Reconstruct physical terminals from pin-purpose shapes before LEF promotion.
+        raw = gds_geometry(path, name, frame, selected=(5, 5))[1] if selected >= (6, 0) else pin_boxes
         source, top = read_gds(path, name, frame)
         geometry = []
         for layer in frame.inputs.layers:
@@ -47,8 +52,8 @@ def read_masters(library, frame):
             info = frame.inputs.layers[layer]
             return Port(layer, Rectangle(info['gds_layer'], info['purposes']['pin'], *bounds))
 
-        terminals = tuple(Pin(pin, tuple(port(layer, bounds) for layer, *bounds in rectangles))
-                          for pin, rectangles in pin_boxes.items())
+        terminals = tuple(Pin(pin, tuple(port(layer, bounds) for layer, *bounds in rectangles.elements()))
+                          for pin, rectangles in raw.items())
         labels = tuple((info['gds_layer'], info['purposes']['label'], s.text.string, s.text.x, s.text.y)
                        for layer, info in frame.inputs.layers.items() if 'label' in info['purposes']
                        for s in shapes(source, top, frame, layer, 'label'))
@@ -58,8 +63,32 @@ def read_masters(library, frame):
     return cells, pins, blocked
 
 
+def check_core_access(cell, net, boxes, frame, tiers):
+    """Compare core access with the raw pin and any containing strap requiring wider spacing."""
+    def spacing(bounds):
+        x1, y1, x2, y2 = bounds
+        width, run = sorted((x2-x1, y2-y1))
+        return max((gap for w, length, gap in tiers if width > w and run > length), default=0)
+
+    raw = [box(p.shape) for pin in cell.terminals if pin.name == net
+           for p in pin.ports if p.layer == CORE_METAL]
+    assert raw and all((b[1], b[3]) == (0, frame.pin_depth) for b in raw), (
+        f'{cell.name}/{net}: raw metal1 access')
+    expected = set()
+    for pin in raw:
+        straps = {box(r) for r in drawn(cell, CORE_METAL, frame)
+                  if r.x1 <= pin[0] and r.y1 <= pin[1] and r.x2 >= pin[2] and r.y2 >= pin[3]
+                  and spacing(box(r)) > spacing(pin)}
+        expected.update(straps or [pin])
+    access = Counter(bounds[1:] for bounds in boxes.elements() if bounds[0] == CORE_METAL)
+    assert access == Counter(expected) and all(b[1] == 0 and b[3] >= frame.pin_depth for b in access), (
+        f'{cell.name}/{net}: metal1 access')
+
+
 def check_views(out, library, frame, cells, geometry, blocked, tech):
     _, slots = plan(frame.pitch)
+    selected = release.kit_version(frame.inputs.root / 'tech')
+    tiers = wide_spacing_tiers(frame.inputs).get(CORE_METAL, ()) if selected >= (6, 0) else ()
     combined, ignored = subcircuits((library/'cdl'/f'{LIBRARY}.cdl').read_text())
     assert not ignored and combined.keys() == {n.lower() for n in cells}, 'CDL inventory mismatch'
     specs = catalog()
@@ -87,9 +116,9 @@ def check_views(out, library, frame, cells, geometry, blocked, tech):
             if net == slot.plate:
                 want.update((CORE_METAL, PAD_METAL))
             assert layers == want, f'{name}/{net}: unexpected GDS pin layers {layers}'
+            if CORE_METAL in layers:
+                check_core_access(cell, net, boxes, frame, tiers)
             for layer, *bounds in boxes:
-                if layer == CORE_METAL:
-                    assert (bounds[1], bounds[3]) == (0, frame.pin_depth), f'{name}/{net}: metal1 access'
                 if layer == PAD_METAL:
                     assert tuple(bounds) == frame.plate_box, f'{name}/{net}: plate bounds'
         openings = drawn(cell, 'pad', frame)

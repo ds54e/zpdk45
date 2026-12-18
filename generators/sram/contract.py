@@ -72,8 +72,19 @@ def _ports(data):
         'primary_ground': ('inout', 1),
     }
     bit_format = data['scalar_bit_format']
+    if bit_format == '':
+        bit_format = '%s%d'
     if not _matches(bit_format, r'%s[._\[\]<>():-]*%d[._\[\]<>():-]*'):
         raise ValueError(f'Invalid scalar bit format {bit_format!r}')
+    closing = {'[': ']', '<': '>', '(': ')'}
+    expected = []
+    for char in bit_format:
+        if char in closing:
+            expected.append(closing[char])
+        elif char in closing.values() and (not expected or char != expected.pop()):
+            raise ValueError(f'Unbalanced brackets in scalar bit format {bit_format!r}')
+    if expected:
+        raise ValueError(f'Unbalanced brackets in scalar bit format {bit_format!r}')
 
     by_role, port_bits = {}, {}
     for port in _array(data['ports_in_order'], 'ports_in_order'):
@@ -178,7 +189,7 @@ def _modes(data, ports, controls):
     if data['initial'] != {'words': 'unknown', output: 'unknown'}:
         raise ValueError('Initial SRAM words and output must be unknown')
 
-    modes, selected = set(), {}
+    modes, selected = {}, {}
     for mode in _array(data['modes'], 'modes'):
         _fields(mode, 'Mode', f'name when storage {output}')
         name = mode['name']
@@ -186,12 +197,12 @@ def _modes(data, ports, controls):
             raise ValueError(f'Invalid or duplicate SRAM mode {name!r}')
         if (mode['storage'], mode[output]) != actions[name]:
             raise ValueError(f'Mode {name}: invalid storage or output action')
-        modes.add(name)
-        for state in _condition_states(mode['when'], controls):
+        modes[name] = _condition_states(mode['when'], controls)
+        for state in modes[name]:
             if state in selected:
                 raise ValueError(f'Modes {selected[state]} and {name} overlap for {controls}={state}')
             selected[state] = name
-    if modes != actions.keys() or selected.keys() != set(_CONTROL_STATES):
+    if modes.keys() != actions.keys() or selected.keys() != set(_CONTROL_STATES):
         raise ValueError('Incomplete SRAM modes: idle, read and write must cover all control inputs')
     for state, name in selected.items():
         select, write_enable = state
@@ -257,20 +268,26 @@ def _timing(data, ports, port_bits, controls, modes):
 
     inputs = tuple(port for role, port in ports.items()
                    if port['direction'] == 'input' and role != 'clock')
-    covered.clear()
+    checked_states = {}
     for check in _array(timing['input_checks'], 'Input checks'):
         _fields(check, 'Input check', 'pin', 'modes when')
         if ('modes' in check) == ('when' in check):
             raise ValueError('An input check needs exactly one of modes or when')
-        covered.update(_endpoint_bits(check['pin'], inputs, port_bits))
+        bits = _endpoint_bits(check['pin'], inputs, port_bits)
         if 'modes' in check:
             names = _array(check['modes'], 'Input check modes')
             if (not names or any(not isinstance(name, str) or name not in modes for name in names)
                     or len(names) != len(set(names))):
                 raise ValueError(f'Unresolvable input check modes {names!r}')
+            states = set().union(*(modes[name] for name in names))
         else:
-            _condition_states(check['when'], controls)
-    if covered != {bit for port in inputs for bit in port_bits[port['name']]}:
+            states = _condition_states(check['when'], controls)
+        for bit in bits:
+            previous = checked_states.setdefault(bit, set())
+            if previous.intersection(states):
+                raise ValueError(f'Duplicate or conflicting input check for {bit}')
+            previous.update(states)
+    if checked_states.keys() != {bit for port in inputs for bit in port_bits[port['name']]}:
         raise ValueError('Input checks must cover every data and control input bit')
 
 

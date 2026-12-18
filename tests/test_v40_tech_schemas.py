@@ -3,13 +3,18 @@
 """Compatibility and negative controls for the v4.0 technology bundle."""
 
 from hashlib import sha256
+from itertools import product
 import json
 import os
 from pathlib import Path
 import stat
 import tempfile
 import unittest
+from unittest.mock import Mock, patch
 
+import numpy as np
+
+from models.fit import gm_id_lut as lut, v40_pipeline as fit
 from tech.schemas_v40 import bundle_digest, load_bundle, load_schema
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -178,3 +183,43 @@ class TechSchemas(unittest.TestCase):
             self.tech.parent.chmod(mode)
             with self.subTest(mode=oct(mode)):
                 self.assertEqual(load_bundle(self.tech), self.data)
+
+    def test_inclusion_refuses_unqualified_and_empty_samples(self):
+        path, grid = self.tech.parent / "table.npz", ([1e-6, 1.1e-6], [2e-7], [.8, .95], [.4, .5])
+        op = dict.fromkeys(("id", "gm", "gds", "vdsat", "vth", "cgg_terminal"), np.ones(16))
+        with patch.object(lut, "measure_points", return_value=op):
+            for card, temp in ((lut.SealedCard("nfet_hvt", corner="ss"), 85), (lut.SealedCard("nfet_hvt"), 27)):
+                lut.generate_lut(path, card, *grid, vbs=[-.2, 0], temperature_c=temp)
+                table = lut.Table(path)
+                if temp == 85:
+                    self.assertRaisesRegex(ValueError, "ANA-HVT-PVT", lut.verify_inclusion, table, card, samples=16)
+            self.assertEqual(table.query("gm_id", 1e-6, 2e-7, .9, .45, -.2)["limit_id"], "ANA-BIAS-DOMAIN")
+            with patch.object(table, "query", return_value={"status": "UNSUPPORTED"}):
+                self.assertRaisesRegex(ValueError, "no valid inclusion", lut.verify_inclusion, table, card, samples=16)
+
+    def test_dc_alter_keeps_each_junction_geometry(self):
+        points = [fit.Bias(1.05e-6, 1.8e-7, .8, .5, ad=area, source_area=2e-13, pd=2e-6, ps=perimeter)
+                  for area, perimeter in ((1e-13, 3e-6), (4e-13, 5e-6))]
+        found = lut.measure_points(fit.BatchEvaluator(), fit.Card("nfet_core", {}), points,
+                                   vectors=("ad", "as", "pd", "ps"), batch_mode="dc_alter")
+        np.testing.assert_array_almost_equal_nulp(np.column_stack(list(found.values())[:4]),
+                                                 [p.junction_geometry for p in points])
+
+    def test_cv_simple_loop_and_quadrature_junctions(self):
+        corners = [fit.Bias(1e-6, 2e-7, vg, vd, -vd, 1e-13, 2e-13, 3e-6, 4e-6)
+                   for vg, vd in product((.7, .8), (.1, .2))]
+        evaluator = Mock()
+        caps = dict(zip(fit.CAPACITANCES, np.tile((4 * np.eye(4) - 1).ravel()[:, None], (1, 33))))
+        zeros = dict.fromkeys((*fit.CHARGES, "csg_terminal", "cdg_terminal"), np.zeros(33))
+        evaluator.measure.return_value = dict(caps, **zeros, cgg_terminal=np.ones(33))
+        card, equilibrium = fit.Card("nfet_core", {}), [fit.Bias(1e-6, 2e-7, .7, 0)]
+        self.assertRaisesRegex(ValueError, "self-intersect", fit.qualify_cv, evaluator, card, [corners], equilibrium)
+        fit.qualify_cv(evaluator, card, [[corners[i] for i in (0, 1, 3, 2)]], equilibrium)
+        self.assertEqual([p.junction_geometry for p in evaluator.measure.call_args.args[1][1:]],
+                         [corners[0].junction_geometry] * 32)
+
+    def test_all_fixed_stages_are_evaluated(self):
+        fixed = {name: low for name, (low, _, _) in fit.parameter_bounds("nfet_core").items()}
+        result = fit.fit_stages("nfet_core", {}, [lambda _: [.25]] * 5, fixed=fixed)
+        self.assertEqual((result.training_max_abs_residual, [a.parameter_count for a in result.jacobians]),
+                         ((.25,) * 5, [0] * 5))

@@ -18,9 +18,9 @@ import tempfile
 from checks.common import single_thread_env
 from checks.evidence_schema import validate_receipt
 from checks.liberty import validation
-from generators.digital.stdcells import scan_attr
+from generators.digital.stdcells import euler_v2, scan_attr
 from generators.digital.liberty.config import corner_cdl, switch_value
-from generators.digital.liberty.parse import numbers, parse
+from generators.digital.liberty.parse import numbers, parse, unquote
 from generators.digital.stdcells.generate import build, cdl, topology
 from generators.digital.stdcells.scan import SCAN_CELL, scan_selection
 from generators.klayout.manifest import executable
@@ -129,24 +129,93 @@ def sensitising(target, pins=(DATA, SERIAL, ENABLE)):
     return {' & '.join(('' if bit == '1' else '!')+p for p, bit in zip(others, cube) if bit != '-') for cube in cubes}
 
 
-def _miswired(group, wire):
-    if wire == 'broken_scan_wire':
-        return group.replace('test_scan_in', '@').replace('test_scan_enable', 'test_scan_in').replace('@', 'test_scan_enable')
-    if wire == 'open_si_wire':
-        return re.sub(rf'      pin \({SERIAL}\) .*\n', '', group)
-    return group
-
-
 def _faults():
-    """Liberty-only faults of the shipped text; each must be rejected by the Liberty layer alone."""
+    """Change one real attribute of the outer flip-flop or the selected timing arc."""
+    def fault(attribute, old, new, pin=None, timing=None):
+        target = (('pin', (pin,)), ('timing', ())) if pin else (('ff', ('IQ', 'IQN')),)
+
+        def mutate(text):
+            for path, _, attrs in scan_attr._groups(text):
+                if path[1:] != (('cell', (SCAN_CELL,)), *target):
+                    continue
+                values = {key: unquote(token[0]) for key, token in attrs.items()}
+                if values.get('timing_type') == timing and values.get(attribute) == old:
+                    token = attrs[attribute]
+                    return text[:token.start()] + f'"{new}"' + text[token.end():]
+            raise ValueError(f'Missing Liberty control target: {attribute}')
+
+        return mutate
+
     return {
-        'liberty_next_state_ignores_si': lambda text: validation.change_cell(text, SCAN_CELL, lambda cell: cell.replace(
-            'next_state : "(!SE & D) | (SE & SI)";', f'next_state : "{DATA}";', 1)),
-        'liberty_setup_arc_from_si': lambda text: validation.change_cell(text, SCAN_CELL, lambda cell: cell.replace(
-            'related_pin : "CLK";', f'related_pin : "{SERIAL}";', 1)),
-        'liberty_clock_to_q_mode': lambda text: validation.change_condition(
-            text, SCAN_CELL, 'Q', 'rising_edge', ENABLE, '!' + ENABLE),
+        'liberty_next_state_ignores_si': fault('next_state', '(!SE & D) | (SE & SI)', DATA),
+        'liberty_setup_arc_from_si': fault('related_pin', 'CLK', SERIAL, DATA, 'setup_rising'),
+        'liberty_clock_to_q_mode': fault('when', ENABLE, '!' + ENABLE, 'Q', 'rising_edge'),
     }
+
+
+def _liberty_boolean(expression, pins):
+    """Evaluate a Liberty expression with AND, XOR and OR in decreasing precedence."""
+    if not isinstance(expression, str):
+        raise ValueError('Expected a Liberty boolean expression')
+    tokens = []
+    end = 0
+    for match in re.finditer(r'\w+|\S', expression):
+        tokens.append((match.start() > end, match.group()))
+        end = match.end()
+    tokens.append((False, ''))
+    atoms = {'0': 0, '1': 1, **pins}
+    index = 0
+
+    def primary():
+        nonlocal index
+        invert = 0
+        while tokens[index][1] == '!':
+            invert ^= 1
+            index += 1
+        token = tokens[index][1]
+        index += 1
+        if token == '(':
+            value = parse_or()
+            if tokens[index][1] != ')':
+                raise ValueError('Expected closing parenthesis')
+            index += 1
+        elif token in atoms:
+            value = atoms[token]
+        else:
+            raise ValueError('Expected a Liberty boolean operand')
+        return value ^ invert
+
+    def parse_and():
+        nonlocal index
+        value = primary()
+        while True:
+            spaced, token = tokens[index]
+            if token in ('*', '&'):
+                index += 1
+            elif not (spaced and (token in atoms or token in ('(', '!'))):
+                return value
+            value &= primary()
+
+    def parse_xor():
+        nonlocal index
+        value = parse_and()
+        while tokens[index][1] == '^':
+            index += 1
+            value ^= parse_and()
+        return value
+
+    def parse_or():
+        nonlocal index
+        value = parse_xor()
+        while tokens[index][1] in ('+', '|'):
+            index += 1
+            value |= parse_xor()
+        return value
+
+    value = parse_or()
+    if tokens[index][1]:
+        raise ValueError('Unexpected token in Liberty boolean expression')
+    return value
 
 
 def _state_mismatches(cell):
@@ -155,15 +224,11 @@ def _state_mismatches(cell):
     if len(states) != 1 or 'next_state' not in states[0].attrs:
         return ['liberty outer ff has no single next_state']
     expression = states[0].attrs['next_state']
-    if not re.fullmatch(r'[A-Za-z_0-9!&|() ]+', expression) or set(re.findall(r'[A-Za-z_]\w*', expression)) - {
-            DATA, SERIAL, ENABLE}:
-        return [f'liberty next_state {expression!r} is not a function of D, SI and SE']
-    code = expression.replace('!', ' not ').replace('&', ' and ').replace('|', ' or ')
     bad = []
     for se, d, si in VECTORS:
         try:
-            value = int(bool(eval(code, {'__builtins__': {}}, {ENABLE: se, DATA: d, SERIAL: si})))  # noqa: S307
-        except SyntaxError:
+            value = _liberty_boolean(expression, {ENABLE: se, DATA: d, SERIAL: si})
+        except (ValueError, RecursionError):
             return [f'liberty next_state {expression!r} cannot be evaluated']
         if value != expected(se, d, si):
             bad.append(f'liberty next_state SE={se} D={d} SI={si}: got {value}')
@@ -209,23 +274,41 @@ def _table_ok(group, dims):
         return False
 
 
+def _views(text):
+    """Return measured and annotated views, accepting only canonical existing groups."""
+    try:
+        return text, scan_attr.inject(text)
+    except ValueError:
+        return scan_attr.strip(text), text
+
+
 def liberty(wire, text=None):
     """Mismatches in the injected Liberty text; measured bytes outside the group must stay."""
-    text = SHIPPED.read_text() if text is None else text
-    clean = scan_attr.inject(text)
-    bad = [] if scan_attr.strip(clean) == text else ['measured Liberty bytes changed by injection']
-    group = scan_attr.test_cell()
-    lib = parse(clean.replace(group, _miswired(group, wire), 1))
-    try:  # Test cell, pin and supply inventory, and every sequential state and timing arc of the library.
-        validation.scan_structure(lib, cdl(build(SCAN_CELL)))
-    except ValueError as error:
-        bad.append(f'liberty structure: {error}')
+    source = SHIPPED.read_bytes().decode() if text is None else text
+    plain, clean = _views(source)
+    restored = scan_attr.strip(clean) if source == plain else scan_attr.inject(plain)
+    bad = [] if restored == source else ['measured Liberty bytes changed by injection']
+    lib = parse(clean)
     cells = [c for c in lib.children('cell') if c.args == (SCAN_CELL,)]
     if len(cells) != 1:
         return bad + [f'liberty has {len(cells)} {SCAN_CELL} cells, expected one']
     cell, = cells
-    bad += _state_mismatches(cell) + _table_problems(lib, cell)
     test, = cell.children('test_cell')
+    for pin in test.children('pin'):
+        if wire == 'open_si_wire' and pin.args == (SERIAL,):
+            test.groups.remove(pin)
+        elif wire == 'broken_scan_wire' and pin.args in ((SERIAL,), (ENABLE,)):
+            pin.attrs['signal_type'] = 'test_scan_enable' if pin.args == (SERIAL,) else 'test_scan_in'
+    netlist = cdl(build(SCAN_CELL))
+    reset = scan_attr.RESET_SCAN_CELL
+    if any(c.args == (reset,) for c in lib.children('cell')):
+        placed = euler_v2.place(reset)
+        netlist += euler_v2.cdl_text(reset, placed.columns, placed.centers)
+    try:  # Test cell, pin and supply inventory, and every sequential state and timing arc of the library.
+        validation.scan_structure(lib, netlist)
+    except ValueError as error:
+        bad.append(f'liberty structure: {error}')
+    bad += _state_mismatches(cell) + _table_problems(lib, cell)
     want = {DATA: None, SERIAL: 'test_scan_in', ENABLE: 'test_scan_enable', 'CLK': None, 'Q': 'test_scan_out'}
     have = {pin.args[0]: pin.attrs.get('signal_type') for pin in test.children('pin')}
     if have != want:
@@ -241,9 +324,9 @@ def liberty(wire, text=None):
     return bad
 
 
-def evaluate(wire=None):
+def evaluate(wire=None, text=None):
     """Mismatches of every layer for the given wiring: none is the pass condition."""
-    return switch_level(wire) + spice(wire) + liberty(wire)
+    return switch_level(wire) + spice(wire) + liberty(wire, text)
 
 
 def _control(name, mismatches):
@@ -265,13 +348,13 @@ def run(wire=None):
     controls = []
     if wire is None:
         controls = [_control(name, evaluate(name)) for name in BROKEN]
+        shipped, clean = _views(SHIPPED.read_bytes().decode())
         try:
-            scan_attr.inject(scan_attr.inject(SHIPPED.read_text()))
+            scan_attr.inject(clean)
             twice = []
         except ValueError:
             twice = ['a second injection raised ValueError']
         controls.append(_control('duplicate_test_cell', twice))
-        shipped = SHIPPED.read_text()
         controls += [_liberty_control(name, fault, shipped) for name, fault in _faults().items()]
         mismatches += [f'negative control {c["control_id"]} escaped' for c in controls if not c['passed']]
     verdict = 'FAIL' if mismatches else 'PASS'

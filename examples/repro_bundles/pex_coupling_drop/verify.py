@@ -13,7 +13,16 @@ from pathlib import Path
 import re
 import sys
 
+if __name__ == '__main__':
+    if sys.version_info[:2] < (3, 12):
+        found = '.'.join(str(part) for part in sys.version_info[:3])
+        sys.stderr.write(f'Python {found} was found; Python 3.12 or later is required; '
+                         'select the pinned interpreter with TOOLS_PREFIX.\n')
+        raise SystemExit(2)
+
 HERE = Path(__file__).resolve().parent
+SPICE_TO_FF = {'f': 1., 'p': 1e3, 'n': 1e6, 'u': 1e9, 'm': 1e12, '': 1e15,
+               'k': 1e18, 'meg': 1e21, 'g': 1e24, 't': 1e27}
 
 
 class Refused(Exception):
@@ -86,30 +95,116 @@ def read_spef(text):
 
 
 def read_spice(text):
-    ground = coupling = 0.0
-    for words in map(str.split, text.splitlines()):
-        if words and words[0][0] in 'rR':
-            num(words[3])  # a resistor is not part of the capacitance sums, but it must still be a finite number
-        elif words and words[0][0] in 'cC':
-            value = num(words[3].lower().removesuffix('f'))
-            if words[2] == '0':
-                ground += value
-            else:
-                coupling += value
-    return ground, coupling
+    """Sum ground and non-ground capacitance in fF for a SPICE excerpt."""
+    _, grounded, _, coupling = parse_spice(text)
+    return sum((value for _, _, value in grounded), 0.0), coupling
+
+
+def parse_spice(text):
+    coupling = 0.0
+    resistors, grounded, mutual = [], [], []
+    seen = set()
+    ended = False
+    for line in text.splitlines():
+        if line.lstrip().startswith('*#'):
+            raise Refused('executable ngspice *# command lines are unsupported')
+        words = re.split(r';|//|[ \t]\$', line, maxsplit=1)[0].split()
+        if not words or words[0].startswith('*'):
+            continue
+        name = words[0].lower()
+        kind = name[0]
+        if ended:
+            raise Refused('SPICE card after .end')
+        if kind == '.':
+            if name != '.end' or len(words) != 1:
+                raise Refused(f'unsupported SPICE directive {name}')
+            ended = True
+            continue
+        if kind == '+':
+            raise Refused('SPICE continuation lines are unsupported')
+        if kind not in ('r', 'c'):
+            raise Refused(f'unsupported SPICE device {name}')
+        if name in seen:
+            raise Refused(f'duplicate SPICE device name {name}')
+        seen.add(name)
+        if len(words) != 4:
+            device = 'resistor' if kind == 'r' else 'capacitor'
+            raise Refused(f'a SPICE {device} needs two nodes and a value')
+        label, n1, n2, token = words
+        if any(not re.fullmatch(r'[A-Za-z0-9_]+', node) for node in (n1, n2)):
+            raise Refused(f'invalid SPICE node name on {label}')
+        n1, n2 = n1.lower(), n2.lower()
+        if 'gnd' in (n1, n2):
+            raise Refused(f'reserved SPICE ground alias gnd on {label}')
+        if kind == 'r':
+            num(token)  # a resistor value must be finite even though it does not enter the sums
+            resistors.append((n1, n2))
+            continue
+        match = re.fullmatch(r'([-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[-+]?\d+)?)(meg|[fpnumkgt]?)', token.lower())
+        if match is None:
+            raise Refused(f'unreadable number {token!r}')
+        value = num(match[1]) * SPICE_TO_FF[match[2]]
+        if not finite(value):
+            raise Refused(f'{token!r} is not finite in fF')
+        if n1 != n2 and '0' in (n1, n2):
+            node = n2 if n1 == '0' else n1
+            grounded.append((label, node, value))
+        else:
+            coupling += value
+            mutual.append((label, n1, n2))
+    return resistors, grounded, mutual, coupling
+
+
+def ground_capacitance_by_wire(resistors, grounded, mutual):
+    """Find the wires by resistor connectivity and account for each capacitor."""
+    neighbors = {}
+    for n1, n2 in resistors:
+        neighbors.setdefault(n1, set()).add(n2)
+        neighbors.setdefault(n2, set()).add(n1)
+
+    wire = {}
+    # The SPEF ports A:0 and B:0 are a0 and b0 in the SPICE deck.
+    for net, root in (('A', 'a0'), ('B', 'b0')):
+        if root not in neighbors or root in wire:
+            raise Refused('the SPICE resistor network must form two separate wires')
+        wire[root] = net
+        pending = [root]
+        while pending:
+            for node in neighbors[pending.pop()]:
+                if node not in wire:
+                    wire[node] = net
+                    pending.append(node)
+
+    if len(wire) != len(neighbors) or '0' in wire:
+        raise Refused('the SPICE resistor network must form two separate wires')
+    for name, n1, n2 in mutual:
+        if n1 not in wire or n2 not in wire or wire[n1] == wire[n2]:
+            raise Refused(f'{name} must connect the two SPICE wires')
+    ground = {'A': 0.0, 'B': 0.0}
+    for name, node, value in grounded:
+        if node not in wire:
+            raise Refused(f'{name} must connect a SPICE wire to ground')
+        ground[wire[node]] += value
+    return ground
 
 
 def measure(files, scale, add):
     """Coupling and total capacitance of the first wire, with the control's change applied."""
     nets = read_spef(files['coupon.spef'])
-    spice_ground, spice_coupling = read_spice(files['rc.spice'])
+    spice = files['rc.spice']
+    if not spice.startswith('*'):
+        raise Refused('the SPICE deck must start with a * comment title')
+    resistors, grounded, mutual, spice_coupling = parse_spice(spice)
+    spice_ground = ground_capacitance_by_wire(resistors, grounded, mutual)
     wire = nets['A']
     cc = wire['coupling'] * scale + add
-    if not all(map(finite, (cc, wire['ground'], wire['total'], spice_ground, spice_coupling))):
+    if not all(map(finite, (cc, wire['ground'], nets['B']['ground'], wire['total'],
+                            *spice_ground.values(), spice_coupling))):
         raise Refused('a capacitance sum is not finite')
+    ground_gap = max(abs(value - nets[net]['ground']) for net, value in spice_ground.items())
     return dict(cc_fF=cc, total_fF=wire['ground'] + cc, mutual_gap_fF=abs(nets['B']['coupling'] - wire['coupling']),
                 net_gap_fF=abs(wire['total'] - wire['ground'] - wire['coupling']),
-                spice_gap_fF=abs(spice_coupling * scale + add - cc) + abs(spice_ground / 2 - wire['ground']))
+                spice_gap_fF=abs(spice_coupling * scale + add - cc) + ground_gap)
 
 
 def judge(got, golden, tolerance):
@@ -201,4 +296,5 @@ def main():
     return 1 if problems else 0
 
 
-sys.exit(main())
+if __name__ == '__main__':
+    sys.exit(main())

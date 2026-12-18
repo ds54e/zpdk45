@@ -38,6 +38,13 @@ class Routing:
             if a != b:
                 low, high = sorted((int(a[5:]), int(b[5:])))
                 for layer, (x1, y1, x2, y2) in self.stack(low, high, via_cuts):
+                    # Preserve the pin track width beside a tight M2 dogleg.
+                    # Via1 needs opposite enclosures, supplied along Y.
+                    if (layer == 'metal2' and (low, high, via_cuts) == (1, 2, 1)
+                            and ((x, y) == points[-1] and ends[1] == layer and points[-2][0] == x
+                                 or (x, y) == points[0] and ends[0] == layer and points[1][0] == x)):
+                        x2 = int(self.inputs.value('width', layer)) // 2
+                        x1 = -x2
                     self.add(net, layer, (x+x1, y+y1, x+x2, y+y2))
 
     def _centered_landing(self, metal, boxes):

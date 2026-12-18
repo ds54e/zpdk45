@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: 2026 The ZPDK45 contributors
 # SPDX-License-Identifier: Apache-2.0
 """Exercise staging, relocation and Tcl loading of the selected SRAM family."""
+from collections import Counter
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -12,15 +13,16 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from checks.sram.timing.check import _release_kit, fixture
+from checks.sram.timing.check import _check_load_calls, _lef_calls, _liberty_calls, _loader_faults, _release_kit, fixture
 from generators.digital.liberty.characterize.identity import json_bytes
 from generators.digital.liberty.config import CORNERS
 from generators.digital.library import LIBERTY_PATH, read
 from generators.sram import install
 from generators.sram.contract import resolve_member
 from generators.sram.core import schematic
-from generators.sram.liberty_release import SYNTHETIC, regenerate_release, release_record
+from generators.sram.liberty_release import SYNTHETIC, read_release_pairs, regenerate_release, release_record
 from generators.sram.timing.liberty import library_name
+from generators.sram.timing.view_guard import REFUSAL
 
 ROOT = Path(__file__).resolve().parents[1]
 MASTER_4X2 = 'ZPDK45_SRAM_4X2'
@@ -148,15 +150,29 @@ if {[catch {zpdk45::load_sram {*}[lrange $argv 1 end]} reason]} {
                 self.assertEqual((library / 'liberty' / source.name).read_bytes(), source.read_bytes())
 
     def test_legacy_install_bytes_and_loader_match_baseline(self):
-        files = snapshot(self.legacy)
         # Recorded from the unmodified installer using the pinned KLayout module.
-        self.assertEqual(len(files), 15)
-        self.assertEqual(sha256(json.dumps(files, sort_keys=True).encode('ascii')).hexdigest(),
-                         '8e360bf49b3070b23fa779c5fb36f04fac6156414566e73b86250394e60b3645')
-        self.assertEqual(install.verify_views(self.legacy)[0].data['master'], MASTER_4X2)
+        baselines = {
+            '4.5': '8e360bf49b3070b23fa779c5fb36f04fac6156414566e73b86250394e60b3645',
+            '5.5': '37cf086a69ef2c700707ad57508d079a7c14d1c725d0b7133a5da5e28de95626',
+        }
+        for version, digest in baselines.items():
+            with self.subTest(version=version):
+                legacy = self.case / f'legacy snapshot {version}'
+                _release_kit(legacy)
+                marker = legacy / 'tech/kit.json'
+                release = json.loads(marker.read_bytes())
+                release['version'] = version
+                marker.write_bytes(json_bytes(release))
+                install.install_views(legacy)
+                files = snapshot(legacy)
+                self.assertEqual(len(files), 15)
+                self.assertEqual(sha256(json.dumps(files, sort_keys=True).encode('ascii')).hexdigest(), digest)
+                self.assertEqual(install.verify_views(legacy)[0].data['master'], MASTER_4X2)
+                for corner in CORNERS:
+                    with self.subTest(corner=corner):
+                        self.assert_loads(legacy, corner, legacy=True)
         for corner in CORNERS:
             with self.subTest(corner=corner):
-                self.assert_loads(self.legacy, corner, legacy=True)
                 self.assert_loads(self.kit, corner)
 
     def test_copied_and_moved_family(self):
@@ -202,6 +218,112 @@ if {[catch {zpdk45::load_sram {*}[lrange $argv 1 end]} reason]} {
         self.assertFalse((self.kit / LIBRARIES[MASTER_8X4]).exists())
         self.assert_loads(self.kit, 'ff', (MASTER_8X2,))
         self.assert_refuses_loads(f'Unknown SRAM master: {MASTER_4X2}', None)
+
+    def test_member_install_keeps_other_masters_and_prunes_generations(self):
+        member = install.install_member_views(self.kit, MASTER_8X2, self.sources[MASTER_8X2], provenance=SYNTHETIC)
+        self.assertEqual(member, self.kit / LIBRARIES[MASTER_8X2])
+        for master in LIBRARIES:
+            self.assertFalse((self.kit / LIBRARIES[master]).is_symlink())
+        for master in PROVENANCE:
+            contract, _ = install.verify_member_views(self.kit, master, provenance=SYNTHETIC)
+            self.assertEqual(contract.data['master'], master)
+        self.assertEqual(install.verify_views(self.kit)[0].data['master'], MASTER_4X2)
+        self.assert_loads(self.kit, 'tt', legacy=True)
+        self.assertFalse((self.kit / 'libs.ref/.sram-generations').exists())
+
+    def test_member_install_removes_family_loader_when_default_is_absent(self):
+        install.install_family(self.kit, {MASTER_8X2: self.sources[MASTER_8X2]},
+                               provenance={MASTER_8X2: SYNTHETIC})
+        install.install_member_views(self.kit, MASTER_8X2, self.sources[MASTER_8X2], provenance=SYNTHETIC)
+        self.assertFalse((self.kit / LOADER).exists())
+        self.assertFalse((self.kit / 'libs.ref/.sram-generations').exists())
+        install.verify_member_views(self.kit, MASTER_8X2, provenance=SYNTHETIC)
+
+    def test_legacy_install_prunes_current_and_old_family_generations(self):
+        install.install_family(self.kit, self.sources, provenance=PROVENANCE)
+        generations = self.kit / 'libs.ref/.sram-generations'
+        self.assertEqual(len(list(generations.iterdir())), 2)
+
+        install.install_views(self.kit)
+
+        self.assertFalse(generations.exists())
+        for master in PROVENANCE:
+            path = self.kit / LIBRARIES[master]
+            self.assertFalse(path.exists() or path.is_symlink())
+        self.assertEqual(snapshot(self.kit), snapshot(self.legacy))
+        install.verify_views(self.kit)
+        self.assert_loads(self.kit, 'tt', legacy=True)
+
+    def test_member_transition_rolls_back_after_generation_move_failure(self):
+        before = snapshot(self.kit)
+        generations = self.kit / 'libs.ref/.sram-generations'
+        original_generations = list(generations.iterdir())
+        rename = Path.rename
+
+        def fail_prune(source, destination):
+            result = rename(source, destination)
+            if source == generations:
+                raise OSError('injected generation move failure')
+            return result
+
+        with patch.object(Path, 'rename', autospec=True, side_effect=fail_prune):
+            with self.assertRaisesRegex(OSError, 'injected generation move failure'):
+                install.install_member_views(self.kit, MASTER_8X2, self.sources[MASTER_8X2], provenance=SYNTHETIC)
+        self.assertEqual(list(generations.iterdir()), original_generations)
+        self.assertEqual(snapshot(self.kit), before)
+        self.assert_verified(self.kit, LIBRARIES)
+        self.assert_loads(self.kit, 'tt', tuple(LIBRARIES))
+
+    def test_family_tcl_guard_refuses_rebound_power_only_liberty(self):
+        masters = (MASTER_4X2, MASTER_8X2)
+        self.assert_loads(self.kit, 'tt', masters)
+        target = liberty(self.kit, MASTER_8X2, 'tt', 'min')
+        original_sha = sha256(target.read_bytes()).hexdigest()
+        # A self-holding state group still identifies a power view after its header is stripped.
+        power_only = b'library (fixture) { cell (stub) { ff (IQ, IQN) { next_state : "IQ"; } } }\n'
+        target.write_bytes(power_only)
+        loader = self.kit / LOADER
+        text = loader.read_text(encoding='ascii')
+        self.assertIn(REFUSAL, text)
+        self.assertIn(original_sha, text)
+        loader.write_text(text.replace(original_sha, sha256(power_only).hexdigest(), 1), encoding='ascii')
+        self.assert_refuses_loads(REFUSAL, masters)
+
+    def test_timing_expected_paths_and_faults_follow_the_family_generation(self):
+        install.install_family(self.kit, {MASTER_4X2: self.sources[MASTER_4X2]})
+        contract, _ = install.verify_views(self.kit)
+        macro = read_release_pairs(self.kit / LIBRARIES[MASTER_4X2] / 'liberty', contract)
+        expected = _liberty_calls(read(self.kit / LIBERTY_PATH), macro)
+
+        def traces(calls, kind, corner):
+            return [(corner, *call[1:], '0') for call in calls if call[0] == kind]
+
+        for corner in CORNERS:
+            with self.subTest(corner=corner):
+                result, calls = self.load(self.kit, corner)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(Counter(traces(calls, 'liberty', corner)), expected[corner])
+                self.assertEqual(traces(calls, 'lef', corner), _lef_calls(self.kit, corner, contract))
+
+        loader = self.kit / LOADER
+        faults = _loader_faults(loader, macro['tt'])
+        loader.write_text(faults['swapped-pair'], encoding='ascii')
+        result, calls = self.load(self.kit, 'tt')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        with self.assertRaisesRegex(AssertionError, 'Liberty loads differ'):
+            _check_load_calls('swapped-pair', expected['tt'], Counter(traces(calls, 'liberty', 'tt')))
+        self.assertEqual(traces(calls, 'liberty', 'tt')[-2:], [
+            ('tt', '-min', str(macro['tt'][1].resolve()), '0'),
+            ('tt', '-max', str(macro['tt'][0].resolve()), '0'),
+        ])
+        loader.write_text(faults['missing-view'], encoding='ascii')
+        self.assert_refuses_loads(f'Missing SRAM Liberty corner: {MASTER_4X2} tt', None)
+
+        early = macro['tt'][0].resolve()
+        early.unlink()
+        early.symlink_to(macro['tt'][1].resolve().name)
+        with self.assertRaisesRegex(ValueError, 'SRAM view does not resolve to its generation path'):
+            _liberty_calls(read(self.kit / LIBERTY_PATH), macro)
 
     def test_verify_relocated_selections_in_fresh_process_without_checkout_contract(self):
         code = self.case / 'verifier code'

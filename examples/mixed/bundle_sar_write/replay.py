@@ -32,7 +32,15 @@ Rgatedrive drive gate 20
 .ends bootstrap_drive
 '''
 BOOTSTRAP_ELEMENTS = {tuple(line.lower().split()) for line in BOOTSTRAP.splitlines()[2:4]}
-BRANCH_REFERENCE = re.compile(r'(?<!\w)(?:[vi]\s*\(|time(?!\w))')
+BOOTSTRAP_HEADER = BOOTSTRAP.splitlines()[1].split()[1:]
+CONTROL_COMMANDS = ('set', 'op', 'print', 'tran', 'ac', 'let', 'linearize', 'meas', 'quit')
+SUBCIRCUIT_ELEMENTS = 'rcldmqjx'  # Passive, device and instance cards; no sources or coupled elements.
+BRANCH_REFERENCE = re.compile(r'(?<!\w)(?:[vi]\s*\(|(?:time|temper|hertz)(?!\w))', re.I)
+SAFE_DIRECTIVES = {
+    '.model', '.subckt', '.ends', '.control', '.endc', '.end', '.param', '.options',
+    '.temp', '.ic', '.nodeset', '.save', '.tran', '.op', '.ac', '.meas', '.global',
+    '.if', '.endif',  # Installed model parameter guards.
+}
 BEHAVIORAL_BOUNDARIES = {
     'bootstrap_drive': 'Ideal sample-gate boost from the track phase and input, with a 20 ohm gate resistor.',
     'sar_control_logic': 'Independent voltage sources supply preset codes and clock phases.',
@@ -47,7 +55,7 @@ BEHAVIORAL_BOUNDARIES = {
     'noise_and_variation': 'Single typical corner, noiseless and zero mismatch. The 10 uV detection floor is '
                            'for noiseless simulation and is below the 349 uV rms kT/C noise estimate.',
     'charge_prediction': 'The checkout charge prediction omits comparator-gate and reset-switch junction '
-                         'capacitance on the two floating nodes, accounting for about 8.4% nominal step '
+                         'capacitance on the two floating nodes, accounting for about 8.0% nominal step '
                          'disagreement. The project requires the same sign and an error at most '
                          f'{PREDICTION_REL_TOL:.0%} of the absolute prediction.',
 }
@@ -61,29 +69,37 @@ def check_boundaries(deck):
     """Track SPICE scopes and check the elements in the declared boundaries."""
     if any(ord(c) < 32 and c not in '\n\t' for c in deck):
         raise BoundaryError('unsupported control character in netlist')
-    active, seen, control, ended = None, set(), False, False
+    active, seen, control, ended, boot = None, set(), False, False, []
     for raw in deck.split('\n')[1:]:  # SPICE title line
         line = raw.strip().lower()
-        if not line or line.startswith('* ') or line == '*':
-            continue
-        if line.startswith(('+', '*', '#')):
+        # ngspice executes *# lines as commands.
+        if line.startswith(('+', '*#', '#')):
             raise BoundaryError('unsupported continuation or comment form')
+        if not line or line.startswith('*'):
+            continue
         tag, *words = line.split()
-        if ended or tag in ('.inc', '.include', '.lib', '.splice'):
+        if ended or (tag.startswith('.') and tag not in SAFE_DIRECTIVES):
             raise BoundaryError(f'unscanned netlist input {tag}')
         if tag == '.ends':
             if not active or words not in ([], [active]):
                 raise BoundaryError('invalid subcircuit close')
+            if active == 'bootstrap_drive' and sorted(boot) != sorted(BOOTSTRAP_ELEMENTS):
+                raise BoundaryError('bootstrap_drive must contain each declared element exactly once')
             active = None
         elif active == 'bootstrap_drive':
             if (tag, *words) not in BOOTSTRAP_ELEMENTS:
                 raise BoundaryError(f'unauthorized element {tag} in {active}')
+            boot.append((tag, *words))
         elif active == 'sar_control_logic':
             if tag[0] != 'v' or BRANCH_REFERENCE.search(line):
                 raise BoundaryError(f'unauthorized element {tag} in {active}')
         elif tag == '.subckt':
             if active or control or not words or words[0] in seen:
                 raise BoundaryError('invalid subcircuit declaration')
+            if BRANCH_REFERENCE.search(line.partition('=')[2]):
+                raise BoundaryError(f'ideal element {tag} outside a declared boundary')
+            if words[0] == 'bootstrap_drive' and words != BOOTSTRAP_HEADER:
+                raise BoundaryError('bootstrap_drive must declare ports vin track gate in order')
             active = words[0]
             seen.add(active)
         elif tag == '.control':
@@ -97,9 +113,12 @@ def check_boundaries(deck):
         elif tag == '.end':
             ended = True
         elif control:
-            if tag not in ('set', 'op', 'print', 'tran', 'ac', 'let', 'linearize', 'meas', 'quit'):
+            if tag not in CONTROL_COMMANDS or any(c in line for c in ';`$<>'):
                 raise BoundaryError(f'unscanned simulator command {tag}')
-        elif (tag[0] != '.' and tag[0] in 'asbegfhntw') or BRANCH_REFERENCE.search(line):
+        elif active:
+            if (tag[0] != '.' and tag[0] not in SUBCIRCUIT_ELEMENTS) or BRANCH_REFERENCE.search(line):
+                raise BoundaryError(f'ideal element {tag} inside subcircuit {active}')
+        elif (tag[0] != '.' and tag[0] in 'asbegfhntwkopuy') or BRANCH_REFERENCE.search(line):
             raise BoundaryError(f'ideal element {tag} outside a declared boundary')
     if active or control or not ended:
         raise BoundaryError('incomplete netlist')
@@ -115,15 +134,19 @@ def libraries(directory):
         body, end, _ = rest.partition(f'.endl {section}\n')
         if not (start and end):
             raise ValueError(f'{path}: missing or incomplete SPICE library section {section}')
-        sections += [line for line in body.splitlines() if not line.lstrip().startswith('*')]
-    # Model parameter continuations come from the installed libraries only.
-    cards = []
-    for line in sections:
-        if line.lstrip().startswith('+'):
-            cards[-1] += ' ' + line.lstrip()[1:]
-        else:
-            cards.append(line)
-    return '\n'.join(cards), names
+        # Model parameter continuations belong to the preceding card in this section.
+        cards = []
+        for line in map(str.strip, body.splitlines()):
+            if not line or line.startswith('*'):
+                continue
+            if line.startswith('+'):
+                if not cards:
+                    raise ValueError(f'{path}: model continuation without a preceding card')
+                cards[-1] += ' ' + line[1:].lstrip()
+            else:
+                cards.append(line)
+        sections.extend(cards)
+    return '\n'.join(sections), names
 
 
 def spice(tool, lib, circuit, commands):
@@ -274,6 +297,10 @@ def canonical(value):
     return json.dumps(value, sort_keys=True, separators=(',', ':'), allow_nan=False)+'\n'
 
 
+def reject_constant(token):
+    raise ValueError(f'non-standard JSON constant {token}')
+
+
 def deck_from_fixture(cards, caps):
     stamps = [f'Cpex{i} {a} {b} {value:.17g}' for i, ((a, b), value) in enumerate(sorted(caps.items()))]
     return '\n'.join([*cards[:-1], *stamps, cards[-1]])
@@ -285,7 +312,8 @@ def replay_fixture(pdk, ngspice):
     else:
         from fixture import CASE, DIGEST
 
-    data = json.loads(CASE)
+    data = json.loads(CASE, parse_constant=reject_constant)
+    # Canonical encoding also rejects duplicate keys and numbers that overflow.
     if CASE != canonical(data) or sha256(CASE.encode()).hexdigest() != DIGEST:
         raise ValueError('extracted case digest mismatch')
     lib, hashes = libraries(pdk/'libs.tech/ngspice')

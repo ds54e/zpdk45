@@ -13,6 +13,8 @@ from generators.pex import closed_form, corners, rules
 
 
 CORNER_SOURCE = f'tech/{corners.FILENAME}'
+FROZEN_COMPLETE_RECORD = rules.ROOT/'generators/pex/v55_complete_qualification.json.gz'
+FROZEN_COMPLETE_SHA256 = '3f969f97804bf4d1f1b41e71eb665fff8de456dc28d873672d291693f5c18cc0'
 
 
 def install_corners(out, *, selected, owner, source=rules.ROOT/CORNER_SOURCE):
@@ -47,8 +49,8 @@ def install_layout_rc(out, *, selected):
         target.parent.mkdir(parents=True, exist_ok=True)
         if name == source and selected >= (4, 0):
             target.write_bytes(release.installed_text(name, selected).encode())
-        elif name == 'checks/pex/layout_rc/check.py' and (4, 0) <= selected < (5, 5):
-            target.write_bytes(_shipped_layout_check(name, selected))
+        elif name == 'checks/pex/layout_rc/check.py':
+            target.write_bytes(layout_rc_check_bytes(name, selected))
         else:
             shutil.copyfile(rules.ROOT/name, target)
 
@@ -74,7 +76,25 @@ def _shipped_layout_check(name, selected):
             "    assert (kit/'generators/pex/layout_ports.py').read_bytes() == layout_ports_bytes()",
             '    inputs = Inputs(kit)\n', ''),
     }
-    return _project_bytes(name, selected, (checkout_import[name], comparison[name]))
+    fragments = [dict(path=name, start=start, end=end, replacement=original)
+                 for start, end, original in (checkout_import[name], comparison[name])]
+    omitted = [*release.later_components(selected), {'fragments': fragments}]
+    return release.installed_text(name, selected, omitted=omitted).encode()
+
+
+def layout_rc_check_bytes(name, selected):
+    if selected < (4, 0):
+        return (rules.ROOT/name).read_bytes()
+    if selected < (5, 5):
+        return _shipped_layout_check(name, selected)
+    return release.installed_text(name, selected).encode()
+
+
+_EARLIER_LAYOUT_PORTS_LVS = (
+    '            try:\n                _require_lvs(snapshot,',
+    '    except OSError as exc:\n',
+    '            _require_lvs(snapshot, schematic.reference, report, application, timeout=timeout)\n',
+)
 
 
 def shipped_layout_ports(source, selected, *, root=rules.ROOT):
@@ -114,6 +134,7 @@ def shipped_layout_ports(source, selected, *, root=rules.ROOT):
         ('        w, length = placement.tap_size', '        body = _validate_template(',
          '        tap_geometry = tap(kind=tap_kind, W=TAP_SIZE_NM, L=TAP_SIZE_NM, root=inputs.root)\n'),
         ("        tap_active, = body['active']\n", '        well_name = ', ''),
+        _EARLIER_LAYOUT_PORTS_LVS,
     )
     data = _project_bytes(source, selected, edits, root=root)
     if sha256(data).hexdigest() != 'ce5ba9b6dc626791d1fc22cc17a234c5c42b90dca9c6f06eabe5a068cbd57230':
@@ -126,9 +147,11 @@ def layout_ports_bytes(selected=None, *, root=rules.ROOT):
     source = 'generators/pex/layout_ports.py'
     if selected is None:
         selected = release.kit_version(root/'tech')
-    if (4, 0) <= selected < (5, 5):
+    if selected < (4, 0) or selected >= (6, 0):
+        return (root/source).read_bytes()
+    if selected < (5, 5):
         return shipped_layout_ports(source, selected, root=root)
-    return (root/source).read_bytes()
+    return _project_bytes(source, selected, (_EARLIER_LAYOUT_PORTS_LVS,), root=root)
 
 
 def install_layout_ports(out, *, selected):
@@ -178,20 +201,30 @@ def install_thkox(out, *, selected):
         shutil.copyfile(rules.ROOT/name, target)
 
 
-def install_complete(target):
+def install_complete(target, *, selected=None):
     """Publish the validated snapshot, or remove any earlier opt-in installation."""
     from checks.pex import complete_record as record
+
+    if selected is None:
+        selected = release.kit_version()
+    frozen = selected < (6, 0)
+    source = FROZEN_COMPLETE_RECORD if frozen else record.RECORD
     destination = target/record.RECORD.name
     notice = target/'complete-unavailable.txt'
     with tempfile.TemporaryDirectory(dir=target) as folder:
         snapshot = Path(folder)/destination.name
         try:
-            snapshot.write_bytes(record.RECORD.read_bytes())
-            record.load_record(snapshot)
-        except FileNotFoundError:
-            reason = f'Complete wire qualification unavailable: missing record. Regenerate with {record.COMMAND}'
-        except PermissionError:
-            reason = f'Complete wire qualification unavailable: unreadable record. Regenerate with {record.COMMAND}'
+            data = source.read_bytes()
+            # The published bytes bind the earlier qualification to its original inputs.
+            if frozen and sha256(data).hexdigest() != FROZEN_COMPLETE_SHA256:
+                raise ValueError('Complete wire qualification unavailable: frozen record digest differs')
+            snapshot.write_bytes(data)
+            if not frozen:
+                record.load_record(snapshot)
+        except (FileNotFoundError, PermissionError) as exc:
+            issue = 'missing record' if isinstance(exc, FileNotFoundError) else 'unreadable record'
+            recovery = 'Restore the published archive' if frozen else f'Regenerate with {record.COMMAND}'
+            reason = f'Complete wire qualification unavailable: {issue}. {recovery}'
         except ValueError as exc:
             reason = str(exc)
         else:
@@ -201,6 +234,21 @@ def install_complete(target):
         notice.write_text(reason+'\n')
         destination.unlink(missing_ok=True)
         print(f'Complete wire model not installed: {reason}',file=sys.stderr)
+
+
+def project_checks(out, *, selected):
+    """Apply shared-source projections after the kit's check files are copied."""
+    omitted = release.later_components(selected)
+    paths = {edit['path'] for group in omitted for edit in group.get('fragments', ())
+             if edit['path'].startswith('checks/pex/')}
+    for name in sorted(paths):
+        target = out/name
+        if target.is_file():
+            if name == 'checks/pex/layout_rc/check.py':
+                data = layout_rc_check_bytes(name, selected)
+            else:
+                data = release.installed_text(name, omitted=omitted).encode('utf-8')
+            target.write_bytes(data)
 
 
 def install(out, *, selected=None):
@@ -217,11 +265,12 @@ def install(out, *, selected=None):
     from checks.pex.qualification import load_record, RECORD
     load_record()
     (target/RECORD.name).write_bytes(RECORD.read_bytes())
-    install_complete(target)
+    install_complete(target, selected=selected)
     stack = rules.load_stack()
     documents = {'rules': rules.build_rule_table(stack),
                  'coupons': rules.build_coupons(stack),
                  'cap_coupons': closed_form.build_coupons(stack)}
     for name, data in documents.items():
         (target/(name+'.json')).write_text(json.dumps(data, indent=2, allow_nan=False)+'\n')
+    project_checks(Path(out), selected=selected)
     return target

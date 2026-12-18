@@ -111,6 +111,26 @@ class ProbeTests(unittest.TestCase):
         self.assertEqual(report['missing_nets'], [dropped])
         self.assertEqual(len(report['missing_pins']), 2)
 
+    def test_uniform_pi_load_has_the_midpoint_first_moment(self):
+        design = probe.synthetic(1, self.corner)
+        a, b = (segment.net for segment in design.segments[:2])
+        cap = 4e-15
+        term = (cap, cap, cap)
+        rows = [(0, ((probe.SUBSTRATE, term), (1, term))), (1, ((probe.SUBSTRATE, term),))]
+        with patch.object(probe, 'scan_field', return_value=(rows, 0)):
+            network, _ = probe.compute(design, self.corner)
+        midpoint = replace(network, nets={
+            **network.nets,
+            a: replace(network.nets[a], ground=(spef.Ground(2, cap),)),
+            b: replace(network.nets[b], ground=(spef.Ground(2, cap),)),
+        }, mutual=(spef.Mutual((a, 2), (b, 2), cap),))
+        pi, centered = (read_spef(spef.serialize(net, design.inventory)) for net in (network, midpoint))
+        for name in (a, b):
+            expected = 2 * cap * network.nets[name].resistors[0].ohms
+            for decoded in (pi, centered):
+                delay = probe.elmore_delays(decoded.wires[name])[f'{name}_out']
+                self.assertAlmostEqual(delay / expected, 1)
+
     def test_compare_exact_temperature(self):
         def run_exact(pdk, flow, corner, out, *, macro_manifest):
             out.mkdir()

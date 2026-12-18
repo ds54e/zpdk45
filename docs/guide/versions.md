@@ -70,6 +70,11 @@ with minimum and maximum timing files. Use `make kit-version VERSION=4.5` or
 See the [5.0 release notes](../release-notes.md#50) and the
 [4.5 release notes](../release-notes.md#45).
 
+If the version field reads `6.0`, the kit includes all six commands listed
+in the [release 6.0 notes](../release-notes.md#60). Run
+`make kit-version VERSION=6.0` and then `make pdk` to build this release.
+Run `"$PDK_ROOT/$PDK/bin/zprobe" --help` to list the installed commands.
+
 If the version field reads `5.5`, the kit also installs the Z-Probe command
 and the measured records in `models/lib/v55_receipts/`. It checks that the
 [SRAM timing views](sram-views.md) report the same area as the LEF.

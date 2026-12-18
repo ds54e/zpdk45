@@ -13,8 +13,10 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from checks.cells import oracle
 from generators.digital.stdcells import generate as cells
 from generators.digital.stdcells import gds
+from generators.digital.stdcells import lef
 
 ROOT = Path(__file__).resolve().parents[1]
 DBU_NM = Fraction(str(json.loads((ROOT/'tech/layers.json').read_text())['database_unit_nm']['value']))
@@ -184,6 +186,62 @@ class StdcellGDS(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'rectangle'):
             gds.encode(replace(cell, rectangles=(replace(r,x2=r.x1),)))
         self.assertRaisesRegex(ValueError, 'record', lambda: geometry(gds.encode(cell)[:-1]))
+
+class StdcellLEF(unittest.TestCase):
+    def test_generated_standard_cell_lef(self):
+        library = oracle.parse_lef(lef.generate([cells.build('INV_X1')]))
+        self.assertEqual(library['site']['name'], 'zpdk45_core')
+        self.assertEqual(set(library['macros']), {'INV_X1'})
+        self.assertTrue(library['macros']['INV_X1']['pins']['Y']['PORT']['rects'])
+
+    def test_rejects_ambiguous_or_nonfinite_architecture_json(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        path = root/'generators/digital/stdcells/architecture.json'
+        path.parent.mkdir(parents=True)
+        for data, reason in (
+            ('{"site_pitch_nm": 190, "site_pitch_nm": 190}', 'duplicate key'),
+            ('{"site_pitch_nm": Infinity}', 'non-finite number'),
+            ('{"site_pitch_nm": 1e999}', 'non-finite number'),
+        ):
+            with self.subTest(data=data), patch.object(oracle, 'ROOT', root):
+                path.write_text(data)
+                with self.assertRaisesRegex(ValueError, reason):
+                    oracle.check_lef('END LIBRARY\n', [])
+
+    def test_rejects_misplaced_blocks_and_statements(self):
+        for body in (
+            'MACRO A\nUNITS\nEND UNITS\nEND A',
+            'MACRO A\nMACRO B\nEND B\nEND A',
+            'MACRO A\nSITE B\nEND B\nEND A',
+            'PIN A\nEND A',
+            'OBS\nEND',
+            'MACRO A\nPIN P\nOBS\nEND\nEND P\nEND A',
+            'MACRO A\nPORT\nEND\nEND A',
+            'MACRO A\nLAYER metal1 ;\nRECT 0 0 1 1 ;\nEND A',
+            'RECT 0 0 1 1 ;',
+            'DATABASE MICRONS 1000 ;',
+            'MACRO A\nVERSION 5.8 ;\nEND A',
+            'MACRO LIBRARY\nEND LIBRARY',
+            'UNITS\nEND UNITS\nUNITS\nEND UNITS',
+            'MACRO A\nPIN P\nPORT\nLAYER metal1 ;\nEND\nEND P\nEND A',
+        ):
+            with self.subTest(body=body), self.assertRaises((AssertionError, ValueError)):
+                oracle.parse_lef(f'{body}\nEND LIBRARY\n')
+
+    def test_rejects_invalid_geometry_numbers(self):
+        controls = [
+            'RECT NaN Infinity -Infinity 0 ;', 'RECT 1 0 0 1 ;', 'RECT 0 0 1 0 ;',
+            'RECT 0 0 invalid 1 ;', 'SIZE -1.0 BY 0.0 ;', 'SIZE 1 by 1 ;',
+            'SIZE 1 BY ;', 'ORIGIN 0 ;',
+        ]
+        for special in ('NaN', 'sNaN', 'Infinity', '-Infinity'):
+            controls.extend((f'RECT 0 0 {special} 1 ;', f'SIZE 1 BY {special} ;', f'ORIGIN {special} 0 ;'))
+        for statement in controls:
+            with self.subTest(statement=statement), self.assertRaises((AssertionError, ValueError)):
+                if statement.startswith('RECT'):
+                    statement = f'OBS\nLAYER metal1 ;\n{statement}\nEND'
+                oracle.parse_lef(f'MACRO A\n{statement}\nEND A\nEND LIBRARY\n')
+
 
 class C6StdcellGDS(unittest.TestCase):
     check_geometry = StdcellGDS.check_geometry

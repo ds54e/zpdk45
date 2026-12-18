@@ -23,7 +23,7 @@ from checks.io.active_electrical import pad_points
 from checks.io import shifter_dc
 from checks.models.thkox import bench
 from checks.pex import netlist_oracle
-from checks.pex.io.oracle import reachable
+from checks.pex.io.oracle import reachable, reject_constant
 from env.lock import load_lock
 from generators.io import active
 from generators.io.catalog import BANKS, Bank
@@ -34,6 +34,7 @@ from generators.klayout.manifest import executable, validate_manifest
 from generators.pcells import via_stack
 from generators.pex import extract, thkox
 from generators.symbols.generate import all_contracts
+from tools.zpdk45_lvs import POLYRES_NOTICE
 
 
 KIT = ROOT/'build/pdk'
@@ -99,7 +100,13 @@ def run_pex(gds, cdl, name, output, selector, store, *, prototype=True, status=0
     if status != 0:
         assert not output.exists(), 'A refusal published a deck'
         return None
-    report = json.loads(result.stderr)
+    stderr = result.stderr
+    notice = POLYRES_NOTICE + '\n'
+    while stderr.startswith(notice):
+        stderr = stderr[len(notice):]
+    report = json.loads(stderr, parse_constant=reject_constant)
+    if not isinstance(report, dict):
+        raise ValueError('Expected a JSON object in the PEX report')
     assert report['rc_corner'] == selector and report['stack_corner'] == {
         'min': 'low', 'typ': 'typ', 'max': 'high'}[selector]
     assert report['layout_sha256'] == thkox.digest(gds) and report['reference_sha256'] == thkox.digest(cdl)

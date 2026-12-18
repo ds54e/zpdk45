@@ -13,7 +13,10 @@ import re
 import subprocess
 
 from generators.digital.liberty.config import CORNERS, GRIDS, corner_conditions
-from generators.sram.timing.stimulus import Point, SETTLED_LOW, Waveform, _spice_nodes, ports_by_role
+from generators.sram.timing.standby_convergence import standby_drift
+from generators.sram.timing.stimulus import (
+    Point, SETTLED_HIGH, SETTLED_LOW, Waveform, _spice_nodes, ports_by_role,
+)
 from generators.sram.timing.view_guard import POWER_MARKER, POWER_NAME_SUFFIX
 
 
@@ -90,7 +93,10 @@ def supply_fj(amp_ps, voltage):
 def decompose(gross_fj, switching, leakage):
     if not all(map(isfinite, (gross_fj, switching, leakage))) or min(gross_fj, switching, leakage) < 0:
         raise ValueError('Expected finite nonnegative gross, switching and leakage energy')
-    return Energy(fsum((gross_fj, -switching, -leakage)), switching, leakage)
+    internal = fsum((gross_fj, -switching, -leakage))
+    if internal < 0:
+        raise ValueError('Expected nonnegative internal energy after subtracting switching and leakage')
+    return Energy(internal, switching, leakage)
 
 
 def fit_limit_fj(measured_gross_fj):
@@ -369,6 +375,44 @@ class PowerInputs:
     tool_binary_sha256: str
 
 
+def _parse_strict_json(raw: bytes, label: str):
+    """Parse strict JSON without the source-tree tools in a relocated verifier."""
+    def unique_fields(pairs):
+        fields = {}
+        for key, value in pairs:
+            if key in fields:
+                raise ValueError(f'duplicate key {key!r}')
+            fields[key] = value
+        return fields
+
+    def reject_constant(token):
+        raise ValueError(f'non-standard constant {token}')
+
+    def finite_float(token):
+        value = float(token)
+        if not isfinite(value):
+            raise ValueError(f'non-finite number {token}')
+        return value
+
+    try:
+        value = json.loads(raw, object_pairs_hook=unique_fields, parse_constant=reject_constant,
+                           parse_float=finite_float)
+        # The decoder's recursion limit differs across Python versions.
+        max_depth = 999
+        stack = [(value, 1)]
+        while stack:
+            container, depth = stack.pop()
+            if not isinstance(container, (dict, list)):
+                continue
+            if depth > max_depth:
+                raise ValueError(f'nesting exceeds {max_depth} levels')
+            children = container.values() if isinstance(container, dict) else container
+            stack.extend((child, depth + 1) for child in children if isinstance(child, (dict, list)))
+    except (ValueError, RecursionError) as error:
+        raise ValueError(f'{label}: invalid JSON ({error})') from error
+    return value
+
+
 def _power_input_keys(contract, inputs):
     from env.lock import load_lock
     from generators.sram.timing.sweep import require_binary_sha256, tool_identity
@@ -381,10 +425,7 @@ def _power_input_keys(contract, inputs):
     if len(headers) != 1 or tuple(headers[0][2:]) != contract.terminals:
         raise ValueError('Routed circuit master or terminal order mismatch')
     circuit_sha256 = sha256(inputs.circuit).hexdigest()
-    try:
-        rc = json.loads(inputs.rc)
-    except ValueError as error:
-        raise ValueError('Invalid power RC manifest JSON') from error
+    rc = _parse_strict_json(inputs.rc, 'Power RC manifest')
     if not isinstance(rc, dict) or rc.get('master', master) != master:
         raise ValueError('Power RC manifest master mismatch')
     # The routed-core manifest identifies the member through the contract
@@ -514,7 +555,7 @@ def record_power_run(contract, case, inputs, key, waveform_path):
     data = waveform_path.read_bytes()
     _scheduled_power_waveform(contract, plan, signals, expected['pvt']['voltage'], data)
     try:
-        receipt = json.loads(waveform_path.with_name(_RUN_RECEIPT_FILE).read_bytes())
+        receipt = _parse_strict_json(waveform_path.with_name(_RUN_RECEIPT_FILE).read_bytes(), 'Power run receipt')
     except (FileNotFoundError, ValueError) as error:
         raise ValueError('Missing or invalid receipt from a power piece launch') from error
     if waveform_path.name != _WAVEFORM_FILE or receipt != dict(
@@ -564,6 +605,31 @@ def _scheduled_power_waveform(contract, plan, signals, voltage, data):
                    for time, value in raw.window(signal, start, stop)):
                 label = 'clock edge schedule' if pin == clock else f'driven pin {pin}'
                 raise ValueError(f'Power waveform {label} does not match the piece schedule')
+
+    read_data = ports_by_role(contract)['read_data']['name']
+    outputs = contract.port_bits[read_data][::-1]
+    period = plan.point.period_ps
+    # Skip the initial write and verification pass over all rows. The train
+    # includes both warm-up reads and every read in the measurement window.
+    train_reads = tuple(((time // period + 1) * period, row, plan.initial_words[row])
+                        for time, (mode, row, _) in plan.commands[2 * len(plan.initial_words):]
+                        if mode == 'read' and time < plan.window_ps[1])
+    # Use the routed check's settled window at the end of each cycle.
+    for stop, row, word in (*plan.readbacks, *train_reads):
+        for bit, pin in enumerate(outputs):
+            low, high = raw.bounds(f'v({nodes[pin]})', stop - period / 20, stop)
+            if (low < voltage * SETTLED_HIGH if word & (1 << bit) else high > voltage * SETTLED_LOW):
+                raise ValueError(f'Power waveform {pin} failed settled readback for row {row} at {stop:g} ps')
+
+    half_supply = voltage / 2
+    for pin, expected in zip(outputs, plan.dout_activity, strict=True):
+        levels = (value >= half_supply for _, value in raw.window(f'v({nodes[pin]})', *plan.window_ps))
+        rises = falls = 0
+        for before, after in pairwise(levels):
+            rises += not before and after
+            falls += before and not after
+        if (rises, falls) != (expected.rise, expected.fall):
+            raise ValueError(f'Power waveform {pin} transitions differ from the piece schedule')
     return raw
 
 
@@ -588,6 +654,7 @@ def integrate_power_piece(contract, case, inputs, key, waveform_path, *, receipt
         raise ValueError('Wrong VDD source integral sign')
     result = dict(piece_id=piece_id, window_ps=plan.window_ps, supply_fj=drawn)
     if plan.prior_leakage_window_ps is not None:
+        standby_drift(lambda a, b: -integral(raw.window(_VDD_CURRENT, a, b)) / (b - a), stop)
         prior_start, prior_stop = plan.prior_leakage_window_ps
         prior = supply_fj(integral(raw.window(_VDD_CURRENT, prior_start, prior_stop)), voltage)
         if prior <= 0:

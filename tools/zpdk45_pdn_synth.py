@@ -381,7 +381,7 @@ def synthesize(spec, *, root=ROOT):
         return _rail(widths, length, tech, min_columns)
 
     def valid_arrays(rail):
-        return all(min(a.values()) >= 1 and a['rows']*a['columns'] >= 2
+        return all(min(a.values()) >= 1
                    for ends in rail['via_arrays'].values() for a in ends.values())
 
     def fit(tracks, min_columns):
@@ -396,6 +396,18 @@ def synthesize(spec, *, root=ROOT):
                     or not math.isfinite(em_fraction) or em_fraction > 1):
                 return None
         return rails
+
+    def tighten(lo, hi, candidate, best):
+        # EM loading can jump at via-count steps. Keep the actual feasible
+        # layout for the upper bound throughout each search.
+        while lo < hi:
+            mid = (lo+hi)//2
+            trial = candidate(mid)
+            if trial is None:
+                lo = mid+1
+            else:
+                hi, best = mid, trial
+        return hi, best
 
     return_current = math.fsum(currents)
     # Each ladder step adds at most five rounding errors to its resistance.
@@ -430,6 +442,8 @@ def synthesize(spec, *, root=ROOT):
     def find_columns(tracks):
         if fit(tracks, 2) is not None:
             return 2
+        if fit(tracks, 1) is not None:
+            return 1
         lo = 3
         hi = max(via.max_count(length/2) for via in tech.vias.values())
         if hi < lo:
@@ -450,28 +464,24 @@ def synthesize(spec, *, root=ROOT):
                 hi = mid
         return lo
 
-    # Keep successful uniform-width solutions. Widen each layer up to its
-    # own clearance limit if the uniform layout cannot meet the budget.
     for maximum in sorted({min(maxima.values()), max(maxima.values())}):
         tracks = [maximum]*len(RAILS)
         columns = find_columns(tracks)
         if columns is not None:
+            rails = fit(tracks, columns)
             break
     else:
         raise ValueError('Available metal area cannot satisfy the high-corner IR/EM budgets')
-    # Shrink each supply and then the return, retaining a verified upper
-    # bound. Branch EM loading can change discontinuously at via-count steps.
-    for i in range(len(tracks)):
-        lo, hi = 1, tracks[i]
-        while lo < hi:
-            mid = (lo+hi)//2
-            tracks[i] = mid
-            if fit(tracks, columns) is None:
-                lo = mid+1
-            else:
-                hi = mid
-        tracks[i] = lo
-    rails = fit(tracks, columns)
+
+    # Reduce supply and return widths together before allocating the
+    # remaining IR margin, starting the individual passes with shared VSS.
+    common, rails = tighten(1, maximum, lambda count: fit([count]*len(RAILS), columns), rails)
+    tracks = [common]*len(RAILS)
+    for i in reversed(range(len(tracks))):
+        def candidate(count):
+            return fit(tracks[:i] + [count] + tracks[i+1:], columns)
+
+        tracks[i], rails = tighten(1, tracks[i], candidate, rails)
     return {'schema_version': 1, 'budget': budget, 'rails': rails, **_verify(budget, rails, tech)}
 
 

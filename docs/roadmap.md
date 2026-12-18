@@ -25,7 +25,7 @@ SPDX-License-Identifier: Apache-2.0
 | 4.5 | Installed simulation benches for a 10-bit split-DAC SAR converter, a banked SRAM core and substrate isolation, with their sealed results | [4.5 circuit bench limits](limits.md#release-45-circuit-benches) · [4.5 release notes](release-notes.md#45) |
 | 5.0 | Compact standard cells with one timing library per corner, and a routed timing comparison on 20 paths | [5.0 limits](limits.md#release-50-compact-standard-cells) · [5.0 release notes](release-notes.md#50) |
 | 5.5 | Measured analog layout, mixed-signal fault and timing table records | [5.5 release notes](release-notes.md#55) · [5.5 limits](limits.md#release-55-evidence-cards) |
-| 6.0 (planned) | Fix the leave-one-seed-out tolerance and remeasure with a stimulus that distinguishes the 27 unresolved mixed-signal fault pairs | [Mixed-signal results](limits.md#release-55-evidence-cards) |
+| 6.0 | Six portable `zprobe` commands, parasitic extraction comparisons and placement-only SRAM | [6.0 release notes](release-notes.md#60) |
 | 7.0 (planned) | Add a dedicated, version-gated silicide-blocked sheet resistance for `res_poly` and preserve the shipped 4.5–5.5 models. | Use the dedicated sheet resistance when selecting 7.0 |
 
 Rows marked `(planned)` describe directional targets rather than commitments; each

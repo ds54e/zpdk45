@@ -67,11 +67,15 @@ def timing(**sources):
 
 
 def records():
+    robustness = sealed(ms_robustness_card.robustness_card({}, limit_v=0.01))
+    robustness['metrics'].update(held_out_above_limit_outside_range=0, above_limit_trials=1,
+                                 above_limit_cells=1, unsupported_trials=0, missed_above_limit_trials=0,
+                                 false_alarm_rate=0, detection_rate=1, indistinguishable_fault_pairs=0)
     return {
         'matching.json': sealed(matching_card.matching_card(None, W=1000, L=50, corner='none')),
         'mirror.json': sealed(pcell_pair_card.mirror_pair_card(None, W=-1, L=50)),
         'cascode.json': sealed(pcell_pair_card.cascode_pair_card(None, W=-1, L=50)),
-        'robustness.json': sealed(ms_robustness_card.robustness_card({}, limit_v=0.01)) | {
+        'robustness.json': robustness | {
             'sar_rtl_verification': dict(verified_by='icarus-verilog', passed=True, codes_verified=1024)},
         'timing.json': timing(lvf=LVF, si=SI4),
     }
@@ -195,6 +199,21 @@ class EvidenceCardLines(unittest.TestCase):
         misplaced = self.changed('matching.json', negative_controls=controls, source_sha256=si['source_sha256'],
                                  source_case_id=si['source_case_id'])
         self.refused('missing si_table result', misplaced | {'timing.json': lvf})
+
+    def test_renamed_robustness_record_requires_rtl_and_disclosure_metrics(self):
+        record = self.records.pop('robustness.json')
+        name = 'renamed.json'
+        renamed = self.records | {name: record}
+        self.write(renamed)
+        self.assertIn('zero-margin leave-one-seed-out', '\n'.join(limits.v55_lines(self.root)))
+        self.refused(f'{name}: invalid SAR RTL verification',
+                     renamed | {name: {k: v for k, v in record.items() if k != 'sar_rtl_verification'}})
+        for metric in ('detection_rate', 'held_out_above_limit_outside_range', 'above_limit_trials',
+                       'above_limit_cells', 'unsupported_trials', 'missed_above_limit_trials',
+                       'false_alarm_rate', 'indistinguishable_fault_pairs'):
+            with self.subTest(metric=metric):
+                metrics = {k: v for k, v in record['metrics'].items() if k != metric}
+                self.refused(f'{name}: missing robustness metrics.*{metric}', renamed | {name: record | {'metrics': metrics}})
 
     def test_exact_zero_and_classifying_fields(self):
         text = json.dumps(self.records['matching.json'])

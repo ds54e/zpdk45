@@ -1,100 +1,134 @@
 # SPDX-FileCopyrightText: 2026 The ZPDK45 contributors
 # SPDX-License-Identifier: Apache-2.0
-"""Liberty ``test_cell`` group of the scan flip-flop, added without touching measured tables."""
+"""Liberty ``test_cell`` groups of scan flip-flops, added without touching measured tables."""
 from generators.digital.stdcells.scan import SCAN_CELL, scan_selection
 from generators.digital.liberty import writer
 from generators.digital.liberty.parse import LEX, unquote
 
+RESET_SCAN_CELL = 'SDFFR_X1'
 
-def test_cell():
+
+def test_cell(cell_name=SCAN_CELL):
     """The group text, with pin roles taken from the scan topology of the cell."""
+    if cell_name not in (SCAN_CELL, RESET_SCAN_CELL):
+        raise ValueError(f'Unsupported scan cell: {cell_name}')
+    clear = ' clear : "!RN";' if cell_name == RESET_SCAN_CELL else ''
+    reset_pin = '      pin (RN) { direction : input; }\n' if clear else ''
     _, data, serial, enable = scan_selection(SCAN_CELL)
     return (
         '    test_cell () {\n'
-        f'      ff (IQ, IQN) {{ clocked_on : "CLK"; next_state : "{data}"; }}\n'
+        f'      ff (IQ, IQN) {{ clocked_on : "CLK"; next_state : "{data}";{clear} }}\n'
         f'      pin ({data}) {{ direction : input; }}\n'
         f'      pin ({serial}) {{ direction : input; signal_type : test_scan_in; }}\n'
         f'      pin ({enable}) {{ direction : input; signal_type : test_scan_enable; }}\n'
         '      pin (CLK) { direction : input; clock : true; }\n'
+        f'{reset_pin}'
         '      pin (Q) { direction : output; function : "IQ"; signal_type : test_scan_out; }\n'
         '    }\n'
     )
 
 
 def _groups(text):
-    """Every group of the text as (name, args, name offset, open-brace end, close-brace end, depth).
-
-    Comments and quoted strings are skipped, so only real groups count, wherever they
-    sit on a line.
-    """
-    tokens = [(m.group(), m.start(), m.end()) for m in LEX.finditer(text)
-              if not m.group().startswith(('/*', '//', '\\'))]
-    stack, found = [], []
-    for index, (token, _, end) in enumerate(tokens):
-        if token == '{':
-            if index < 2 or tokens[index-1][0] != ')':
-                stack.append(None)
-                continue
-            open_at = next((k for k in range(index-1, -1, -1) if tokens[k][0] == '('), None)
-            if open_at is None or open_at == 0:
-                stack.append(None)
-                continue
-            args = tuple(unquote(t) for t, _, _ in tokens[open_at+1:index-1] if t != ',')
-            stack.append([tokens[open_at-1][0], args, tokens[open_at-1][1], end, None, len(stack)])
-            found.append(stack[-1])
-        elif token == '}':
+    """Yield each closed group's path, opening brace end and single-token attribute values."""
+    stack, statement = [], []
+    for token in LEX.finditer(text):
+        value = token[0]
+        if value.startswith(('/*', '//', '\\')):
+            continue
+        if value == '{':
+            if len(statement) < 3 or statement[1][0] != '(' or statement[-1][0] != ')':
+                raise ValueError('Invalid Liberty group header')
+            kind = statement[0][0]
+            args, parts = [], []
+            for part in statement[2:]:
+                if part[0] in (',', ')'):
+                    if parts:
+                        args.append(unquote(''.join(parts)))
+                        parts.clear()
+                    elif part[0] == ',':
+                        raise ValueError('Empty Liberty argument')
+                else:
+                    parts.append(part[0])
+            if kind == 'cell' and (len(args) != 1 or not args[0]):
+                raise ValueError('Expected one Liberty cell name')
+            stack.append(((kind, tuple(args)), token.end(), {}))
+        elif value == '}':
             if not stack:
                 raise ValueError('Unbalanced Liberty braces')
-            group = stack.pop()
-            if group is not None:
-                group[4] = end
+            _, body, attrs = stack[-1]
+            yield tuple(group for group, _, _ in stack), body, attrs
+            stack.pop()
+        elif value == ';':
+            if stack and len(statement) == 3 and statement[1][0] == ':':
+                stack[-1][2][statement[0][0]] = statement[2]
+        else:
+            # A complex attribute can end at ')' without a semicolon.
+            if statement and statement[-1][0] == ')':
+                statement.clear()
+            statement.append(token)
+            continue
+        statement.clear()
     if stack:
         raise ValueError('Unbalanced Liberty braces')
-    return [tuple(g) for g in found]
 
 
 def _locate(text):
-    """The scan cell group and every test cell group of the library."""
-    groups = _groups(text)
-    cells = [g for g in groups if g[0] == 'cell' and g[1] == (SCAN_CELL,) and g[5] == 1]
-    return cells, [g for g in groups if g[0] == 'test_cell']
+    """Index scan headers and their test groups in source order."""
+    cells, tests = {}, set()
+    have_cell = False
+    for path, body, _ in _groups(text):
+        kind, args = path[-1]
+        if kind == 'cell' and len(path) == 2:
+            have_cell = True
+            name, = args
+            if name in (SCAN_CELL, RESET_SCAN_CELL):
+                if name in cells:
+                    raise ValueError(f'Expected exactly one {name} cell group')
+                cells[name] = body
+        elif kind == 'test_cell':
+            if len(path) < 3 or path[1][0] != 'cell':
+                raise ValueError('Unexpected test_cell outside a cell')
+            owner, = path[1][1]
+            if owner not in (SCAN_CELL, RESET_SCAN_CELL) or len(path) != 3:
+                raise ValueError(f'Unexpected test_cell: {owner} already has a test cell in an invalid scope')
+            if owner in tests:
+                raise ValueError(f'{owner} already has a test cell group')
+            tests.add(owner)
+    if not have_cell:
+        raise ValueError(f'Expected exactly one {SCAN_CELL} cell group')
+    return cells, tests
+
+
+def _edit(text, remove):
+    cells, tests = _locate(text)
+    for name, at in reversed(cells.items()):
+        if not remove and name in tests:
+            raise ValueError(f'{name} already has a test cell group')
+        # Inline bodies stay in place. Use the previous line ending at EOF.
+        end = text.find('\n', at)
+        lf = end if end >= 0 else text.rfind('\n', 0, at)
+        newline = '\r\n' if lf > 0 and text[lf-1] == '\r' else '\n'
+        # Legacy LF views advance only past an immediate LF. Keep padded CRLF intact.
+        if end == at or (end >= 0 and newline == '\r\n' and not text[at:end].strip()):
+            at = end + 1
+        group = test_cell(name).replace('\n', newline)
+        if remove:
+            if name not in tests or not text.startswith(group, at):
+                raise ValueError(f'Expected one canonical {name} test cell group')
+            text = text[:at] + text[at+len(group):]
+        else:
+            text = text[:at] + group + text[at:]
+    return text
 
 
 def inject(text):
-    """Return the Liberty text with one test cell group opening the scan cell.
-
-    Every other byte is preserved. A library without any scan cell is returned unchanged.
-    A second call, any text that already holds a test cell group at any position, or more
-    than one scan cell raises ValueError instead of doubling the group.
-    """
-    cells, tests = _locate(text)
-    if len(cells) > 1:
-        raise ValueError(f'Expected exactly one {SCAN_CELL} cell group')
-    if tests:
-        raise ValueError(f'{SCAN_CELL} already has a test cell group')
-    if not cells:
-        if not any(g[0] == 'cell' for g in _groups(text)):
-            raise ValueError(f'Expected exactly one {SCAN_CELL} cell group')
-        return text
-    at = cells[0][3]
-    if text[at:at+1] == '\n':  # The canonical writer layout: the group opens the line after the header.
-        at += 1
-    return text[:at] + test_cell() + text[at:]
+    """Insert one test group per scan cell, rejecting any existing group."""
+    return _edit(text, remove=False)
 
 
 def strip(text):
-    """Inverse of inject: remove the one canonical group, or nothing from a library without scan cell."""
-    cells, tests = _locate(text)
-    if not cells and not tests and any(g[0] == 'cell' for g in _groups(text)):
-        return text
-    if len(cells) != 1 or len(tests) != 1:
-        raise ValueError('Expected one canonical test cell group')
-    _, _, name_at, _, end, depth = tests[0]
-    start = name_at - 4
-    after_header = start == cells[0][3] or text.startswith('\n', start-1)
-    if depth != 2 or not cells[0][3] < name_at < cells[0][4] or not after_header or text[start:end+1] != test_cell():
-        raise ValueError('Expected one canonical test cell group')
-    return text[:start] + text[end+1:]
+    """Remove only complete canonical groups immediately after each scan header."""
+    return _edit(text, remove=True)
 
 
 def emit(data, **options):

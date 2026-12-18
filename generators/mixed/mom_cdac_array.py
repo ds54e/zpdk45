@@ -62,7 +62,11 @@ def build(gds, cdl, *, fault=None, root=None):
         metals = (f'metal{low}', f'metal{high}')
         return [inp.rectangle(name, cut), *(inp.rectangle(m, inp.landing(m, [(name, cut)])) for m in metals)]
 
-    m13, m14, m34, m45, m56 = (via(*pair) for pair in ((1, 3), (1, 4), (3, 4), (4, 5), (5, 6)))
+    # The MOM bus already encloses via2 along its length and has its own via1.
+    # Add only the via2 cut and its metal3 landing.
+    m2 = inp.layers['metal2']['gds_layer']
+    m23 = [r for r in via(2, 3) if r.layer != m2]
+    m14, m34, m45, m56 = (via(*pair) for pair in ((1, 4), (3, 4), (4, 5), (5, 6)))
 
     def access(x, y, net):
         put(m14, x, y)
@@ -85,7 +89,7 @@ def build(gds, cdl, *, fault=None, root=None):
             for ends, net, terminal in zip(contacts, (a, b), ('A', 'B'), strict=True):
                 pad, = part.terminals[terminal]
                 px, py = x+int(pad.x1)+95, y+int(pad.y1)+(60 if terminal == 'A' else 70)
-                put(m13, px, py)
+                put(m23, px, py)
                 ends.append((net, px, py))
         for ends in contacts:
             for net, group in groupby(ends, key=lambda end: end[0]):
@@ -93,8 +97,9 @@ def build(gds, cdl, *, fault=None, root=None):
                 buses.append((sites[0][1], sites[-1][1], sites[0][2], net))
 
     # Keep upper routing off the MOM recognition masks. Three risers fit
-    # in each column gap, and adjacent local buses stop on opposite sides.
-    gaps = [1700 + 4200*col + dx for col in range(9) for dx in (-1920, -1270, -620)]
+    # in each column gap at a 680 DBU pitch, and adjacent local buses stop on
+    # opposite sides.
+    gaps = [1700 + 4200*col + dx for col in range(9) for dx in (-1950, -1270, -590)]
     used = set()
     for left, right, y, net in sorted(buses, key=lambda bus: bus[1]-bus[0]):
         sites = [x for x in gaps if max(500, left-1050) <= x <= min(38900, right+3150) and x not in used]
@@ -164,7 +169,8 @@ def build(gds, cdl, *, fault=None, root=None):
 
     def resistor(name, a, b, length):
         x = 53000 + 14000*(first_resistor-64) + 25000*(len(devices)-first_resistor)
-        part = res_poly(W=300, L=length, root=root)
+        # Use the release 6.0 contact layout in both checkout and installed captures.
+        part = res_poly(W=300, L=length, root=root, kit_version=(6, 0))
         put(part.rectangles, x, 0)
         for end, net in zip(('A', 'B'), (a, b), strict=True):
             pad, = part.terminals[end]
@@ -180,12 +186,14 @@ def build(gds, cdl, *, fault=None, root=None):
     resistor('wire', 'wr', 'vss', 5000)
 
     actual = sorted({net for _, _, net in risers})
-    tracks = {net: -2000-1000*i for i, net in enumerate(actual)}
+    # The 600 DBU rail width leaves 600 DBU of wide-metal spacing.
+    tracks = {net: -2000-1200*i for i, net in enumerate(actual)}
     extents = {net: [] for net in actual}
     for x, y, net in risers:
         rail = tracks[net]
         put(m45, x, rail)
-        rect('metal4', x-105, rail-105, x+265, y+265)
+        # Cover both via landings and leave 295 DBU between adjacent risers.
+        rect('metal4', x-105, rail-105, x+280, y+280)
         extents[net].append(x)
     for net, xs in extents.items():
         y = tracks[net]

@@ -38,19 +38,21 @@ MASKS = tuple(f'{mask:03b}' for mask in range(8))
 VICTIM_NODES = ('sample', 'vin', 'boot', 'track', 'vfeed', 'vpin', 'vdd', 'vsub',
                 'bp0', 'bp1', 'bp2', 'bp3', 'drive0', 'code0',
                 'ref', 'cmpclk', 'outp', 'outn', 'xp', 'xn', 'tail')
-CAPACITANCES = ('sample_f', 'vdd_f', 'vsub_f', 'bp0_f', 'bp1_f', 'bp2_f', 'bp3_f',
-                'outp_f', 'outn_f', 'sample_ac_f')
+CAPACITANCES = ('sample_f', 'vdd_f', 'vsub_f', 'bp0_f', 'bp1_f', 'bp2_f', 'bp3_f', 'outp_f', 'outn_f', 'sample_ac_f')
 TRACES = ('sample_v', 'outp_v', 'outn_v', 'bus_v', 'sram_before_v', 'sram_v', 'sram_bar_v')
 READ_NS = 4.16
 STEP_PS = 5
 GUARD_OHM = 35
+CORE_TERMINAL_LIMIT_V = 1.1
 UNIT_F = 60e-15
+# Conservative project bound of 10 fF/µm for channel, overlap and junction
+# capacitance on the 800 nm sampler drain and 400 nm comparator gate.
+SAMPLE_MOS_CAP_LIMIT_F = (0.8 + 0.4) * 10e-15
 BOTTOM_FRACTION = 0.12
 LSB_V = 1 / 16
 INPUT_GRID = tuple(i / 20 for i in range(4, 17))
 LIMITS = dict(dc_delta_v=1e-9, capacitance_delta_rel=1e-9, conservation_lsb=1e-12,
               bootstrap_inl_lsb=0.002, isolation_min_ratio=2.0, isolation_max_share_spill=0.05)
-
 
 @dataclass(frozen=True)
 class Experiment:
@@ -71,7 +73,6 @@ class Experiment:
     def transistors(self):
         return 12 + self.banks * 4 * 128 + 4 * (6 * 24 + 4 * 48)
 
-
 @dataclass(frozen=True)
 class Edge:
     element: str
@@ -81,6 +82,8 @@ class Edge:
     def record(self):
         return dict(element=self.element, nodes=list(self.nodes), owner=self.owner)
 
+def physical_key(element, nodes):
+    return element[0].upper(), frozenset(node.casefold() for node in nodes)
 
 @dataclass(frozen=True)
 class ParasiticOwnershipLedger:
@@ -88,12 +91,52 @@ class ParasiticOwnershipLedger:
 
     def record(self):
         names = {edge.element.casefold() for edge in self.edges}
-        physical = {(edge.element[0].upper(), frozenset(map(str.casefold, edge.nodes)))
-                    for edge in self.edges}
+        physical = {physical_key(edge.element, edge.nodes) for edge in self.edges}
         if len(names) != len(self.edges) or len(physical) != len(self.edges):
             raise ValueError('Double-counted parasitic edge')
-        return dict(schema_version=1, edges=[edge.record() for edge in self.edges],
-                    double_counted_edges=0)
+        return dict(schema_version=1, edges=[edge.record() for edge in self.edges], double_counted_edges=0)
+
+    def audit(self, circuit, *, isolated):
+        """Check each owned stamp against the top-level deck actually simulated."""
+        actual = {}
+        in_subcircuit = False
+        for raw in circuit.splitlines()[1:]:
+            line = raw.lstrip()
+            directive = line.split(maxsplit=1)[0].casefold() if line else ''
+            if directive == '.subckt':
+                in_subcircuit = True
+            elif directive == '.ends':
+                in_subcircuit = False
+            elif not in_subcircuit and line[:1].upper() in {'R', 'L', 'C', 'G', 'E'}:
+                element, first, second, *_ = line.split()
+                name = element.casefold()
+                if name in actual:
+                    raise ValueError(f'Double-counted parasitic stamp {element}')
+                actual[name] = (element, first, second)
+        # Cload0 is the digital fanout load. Cwire_src represents a distinct
+        # interconnect parasitic on the same pair of terminals.
+        functional = {'coutp': ('outp', '0'), 'coutn': ('outn', '0'),
+                      'rhold': ('sample', 'vin'), 'rbit0': ('drive0', 'bp0'),
+                      **{f'ebit{bit}': (f'bp{bit}', '0') for bit in (1, 2, 3)},
+                      **{f'cload{lane}': (bus_node(lane), '0')
+                         for lane in range(len(bank_gates(circuit)))}}
+        for name, terminals in functional.items():
+            if actual.pop(name, (None, None, None))[1:] != terminals:
+                raise ValueError(f'Missing or changed functional stamp {name}')
+        physical = {physical_key(element, (first, second)) for element, first, second in actual.values()}
+        if len(physical) != len(actual):
+            raise ValueError('Double-counted parasitic edge')
+        edges = []
+        for edge in self.edges:
+            if not isolated and edge.element == 'Rguard':
+                continue
+            element, first, second = actual.pop(edge.element.casefold(), (None, None, None))
+            if (first, second) != edge.nodes:
+                raise ValueError(f'Missing or changed parasitic stamp {edge.element}')
+            edges.append(Edge(element, (first, second), edge.owner))
+        if actual:
+            raise ValueError(f'Unowned parasitic stamp {min(actual)}')
+        return ParasiticOwnershipLedger(tuple(edges)).record()
 
 
 # These circuit values, dimensions and model abstractions are project values.
@@ -110,18 +153,18 @@ FABRIC = (
     (Edge('Cvictim', ('vdd', '0'), 'P'), '15p'),
     (Edge('Cpdn', ('pdn_drive', 'pdn_ac'), 'P'), '2p'),
     (Edge('Rpdn', ('pdn_ac', '0'), 'P'), '1k'),
-    (Edge('Gpdn', ('avdd', 'vdd'), 'P'), ''),
+    (Edge('Gpdn', ('vdd', '0'), 'P'), ''),
     (Edge('Csubkick', ('subdrive', 'asub'), 'S'), '300f'),
     (Edge('Rbulk', ('asub', '0'), 'S'), '1k'),
     (Edge('Rasub_spread', ('asub', 'a_spread'), 'S'), '1k'),
     (Edge('Rguard', ('asub', 'guard'), 'S'), ''),
     (Edge('Rsub', ('vsub', '0'), 'S'), '250'),
     (Edge('Rvsub_spread', ('vsub', 'v_spread'), 'S'), '1k'),
-    (Edge('Gsubstrate', ('asub', 'vsub'), 'S'), ''),
+    (Edge('Gsubstrate', ('0', 'vsub'), 'S'), ''),
     (Edge('Csample_bulk', ('sample', 'vsub'), 'S'), '25f'),
     (Edge('Cwire_src', ('bus', '0'), 'W'), '8f'),
     (Edge('Cwire', ('sample', 'wire_plate'), 'W'), '8f'),
-    (Edge('Ewire', ('bus', 'wire_plate'), 'W'), ''),
+    (Edge('Ewire', ('wire_plate', '0'), 'W'), ''),
 )
 CDAC = tuple((Edge(f'Cmom{bit}', ('sample', f'bp{bit}'), 'victim_cdac'),
               Edge(f'Cbottom{bit}', (f'bp{bit}', 'vsub'), 'victim_cdac'))
@@ -170,10 +213,8 @@ DECK_HEADER = """ZPDK45 predictive F0
 Vtrack track 0 PWL(0 0 .25n 0 .27n 1 4n 1 4.02n 0)
 """
 
-
 def capacitor(edge, value):
     return f'{edge.element} {" ".join(edge.nodes)} {value:.17g}'
-
 
 def cdac(sample='sample', bottom='bp', sub='vsub', tag=''):
     # Each MOM element has a top, bottom and substrate terminal. The
@@ -182,9 +223,7 @@ def cdac(sample='sample', bottom='bp', sub='vsub', tag=''):
         cap = UNIT_F * (1 << bit)
         plate = f'{bottom}{bit}'
         yield capacitor(Edge(mom.element + tag, (sample, plate), mom.owner), cap)
-        yield capacitor(Edge(parasitic.element + tag, (plate, sub), parasitic.owner),
-                        cap * BOTTOM_FRACTION)
-
+        yield capacitor(Edge(parasitic.element + tag, (plate, sub), parasitic.owner), cap * BOTTOM_FRACTION)
 
 def sampler(sample, source, body, gate, tag):
     return f"""Bboot{tag} {gate} 0 V=v(track)*(1+v({source}))
@@ -192,17 +231,15 @@ Msample{tag} {sample} {gate} {source} {body} nfet_core l=60n w=800n
 Rhold{tag} {sample} {source} 1T
 """
 
-
 def aggressor_lines(experiment, schedule, jitter):
     offset = 0 if schedule == 'active' else 4
     for lane, delay in enumerate(jitter[:experiment.banks]):
         # Start high at the bus and switch low just after the aperture closes.
         start = 4.048 + delay + offset
-        bus = 'bus' if lane == 0 else f'bus{lane}'
         yield f'Vlogic{lane} logic{lane} 0 PULSE(1 0 {start:.9f}n 25p 25p .65n 30n)'
         yield f'Xfirst{lane} logic{lane} mid{lane} avdd inv copies=128'
-        yield f'Xsecond{lane} mid{lane} {bus} avdd inv copies=128'
-        yield f'Cload{lane} {bus} 0 210f'
+        yield f'Xsecond{lane} mid{lane} {bus_node(lane)} avdd inv copies=128'
+        yield f'Cload{lane} {bus_node(lane)} 0 210f'
     for lane, delay in enumerate(jitter[experiment.banks:]):
         start = 4.071 + delay + offset
         yield f'Vdata{lane} data{lane} 0 PWL(0 0 {start:.9f}n 0 {start+.03:.9f}n 1)'
@@ -211,6 +248,8 @@ def aggressor_lines(experiment, schedule, jitter):
         yield f'Xslice{lane} data{lane} wl{lane} q{lane} qb{lane} avdd slice'
         yield f'.nodeset v(q{lane})=0 v(qb{lane})=1'
 
+def bus_node(lane):
+    return f'bus{lane}' if lane else 'bus'
 
 def dac_drivers(track_code=4, hold_code=5):
     for bit in range(4):
@@ -222,12 +261,17 @@ def dac_drivers(track_code=4, hold_code=5):
             yield f'Bbit{bit} drive{bit} 0 V=v(code{bit})*v(vdd)'
             yield f'Rbit{bit} drive{bit} bp{bit} 5'
 
-
 def die_circuit(experiment, mask, *, aggressor='active', isolated=True):
     """Emit the same circuit and stimulus for each mask, with three changed gains."""
     if mask not in MASKS or aggressor not in ('active', 'quiet_schedule') or type(isolated) is not bool:
         raise ValueError('Invalid mask, aggressor schedule or isolation state')
     vin, jitter = experiment.draws()
+    # Sum the switching voltages of every bank and the falling write
+    # bitline of every SRAM slice. One buffer keeps the substrate self
+    # capacitance fixed and prevents reverse loading of the aggressors.
+    substrate_sources = [*(bus_node(lane) for lane in range(experiment.banks)),
+                         *(f'xslice{lane}.blb' for lane, _ in enumerate(jitter[experiment.banks:]))]
+    substrate_drive = '+'.join(f'v({node})' for node in substrate_sources)
     lines = [DECK_HEADER, INVERTER, SRAM, COMPARATOR, sampler('sample', 'vin', 'vsub', 'boot', ''),
              'Vagg afeed 0 1', 'Vvictim vfeed 0 1', 'Vguard guard 0 0',
              'Vaspread a_spread 0 0', 'Vvspread v_spread 0 0',
@@ -237,7 +281,7 @@ def die_circuit(experiment, mask, *, aggressor='active', isolated=True):
              # Mirror the AC part of the aggressor load into the victim's
              # package RLC. Local self impedances stay present for all masks.
              'Vpdn_sense apdn avdd 0', 'Hpdn_drive pdn_drive 0 Vpdn_sense 1',
-             'Esubdrive subdrive 0 bus 0 1']
+             f'Bsubdrive subdrive 0 V={substrate_drive}']
     lines += [f'{edge.element} {" ".join(edge.nodes)} {value}' for edge, value in FABRIC if value]
     if isolated:
         lines.append(f'Rguard asub guard {GUARD_OHM}')
@@ -245,7 +289,6 @@ def die_circuit(experiment, mask, *, aggressor='active', isolated=True):
               for bit, (stamp, gain) in zip(mask, TRANSFERS.values(), strict=True)]
     lines += aggressor_lines(experiment, aggressor, jitter)
     return '\n'.join(lines)
-
 
 def switch_circuit():
     lines = [DECK_HEADER]
@@ -259,7 +302,6 @@ def switch_circuit():
                   *cdac(sample, f'b{i}_', '0', tag), f'Cload{i} {sample} 0 33f']
         lines += [f'Vplate{i}_{bit} b{i}_{bit} 0 0' for bit in range(4)]
     return '\n'.join(lines)
-
 
 class Spice:
     def __init__(self, work, deadline):
@@ -291,7 +333,6 @@ class Spice:
         (self.work / 'die.cir').write_text('\n'.join(deck), encoding='ascii')
         return self.run('-n', '-Dno_spinit', '-b', 'die.cir')
 
-
 def measure_values(log, keys):
     result = {}
     for key in keys:
@@ -300,7 +341,6 @@ def measure_values(log, keys):
             raise ValueError(f'Missing or invalid ngspice result {key}')
         result[key] = value
     return result
-
 
 def capacitance_inventory(circuit):
     """Read the fixed lumped capacitance diagonals from the simulated deck."""
@@ -316,16 +356,28 @@ def capacitance_inventory(circuit):
                     result[key] += value
     return result
 
-
-def transient_measurements(stop_ns, probes):
+def transient_measurements(stop_ns, probes, *, peaks=()):
     """Sample the simulator's uniform 5 ps grid at fixed measurement times."""
     yield f'tran {STEP_PS}p {stop_ns:g}n 0 {STEP_PS}p'
+    if peaks:
+        # Measure extrema on the native transient grid before interpolation.
+        for key, expression in peaks:
+            yield f'let {key}=vecmax(abs({expression}))'
+        yield 'print ' + ' '.join(key for key, _ in peaks)
     yield 'linearize'
     for key, expression, time_ns in probes:
         index = round(time_ns * 1000 / STEP_PS)
         yield f'let {key}={expression}[{index}]'
     yield 'print ' + ' '.join(key for key, _, _ in probes)
 
+def bank_gates(circuit):
+    return re.findall(r'^[ \t]*Xsecond\d+[ \t]+(mid\d+)[ \t]', circuit, flags=re.M)
+
+def core_terminal_envelope(second_pmos_vgs):
+    peak = max(second_pmos_vgs)
+    return dict(banks=len(second_pmos_vgs), limit_v=CORE_TERMINAL_LIMIT_V,
+                second_pmos_vgs_v=second_pmos_vgs, max_vgs_v=peak,
+                within_core_envelope=peak <= CORE_TERMINAL_LIMIT_V)
 
 def measure_die(spice, circuit, *, aggressor='active'):
     op = [f'dc_{node}' for node in VICTIM_NODES]
@@ -334,49 +386,45 @@ def measure_die(spice, circuit, *, aggressor='active'):
               ('bus_v', 'bus', READ_NS), ('sram_before_v', 'q0', 3.9),
               ('sram_v', 'q0', post_write_ns), ('sram_bar_v', 'qb0', post_write_ns)]
     probes = [(key, f'v({node})', time_ns) for key, node, time_ns in probes]
+    gates = bank_gates(circuit)
+    peaks = [(f'peak_{gate}', f'v(avdd)-v({gate})') for gate in gates]
+    peak_keys = [key for key, _ in peaks]
     log = spice.simulate(circuit, [
+        'save all v(avdd) ' + ' '.join(f'v({gate})' for gate in gates),
         'op', *(f'let {key}=v({node})' for key, node in zip(op, VICTIM_NODES)),
         'print ' + ' '.join(op),
         'ac lin 1 1meg 1meg', 'let sample_ac_f=imag(1/v(sample))/(2*3.141592653589793*1e6)',
         'print sample_ac_f',
-        *transient_measurements(post_write_ns + .05, probes),
+        *transient_measurements(post_write_ns + .05, probes, peaks=peaks),
     ])
-    values = measure_values(log, (*op, 'sample_ac_f', *TRACES))
+    values = measure_values(log, (*op, 'sample_ac_f', *TRACES, *peak_keys))
     return dict(dc_v={node: values[f'dc_{node}'] for node in VICTIM_NODES},
                 diagonal_f={**capacitance_inventory(circuit), 'sample_ac_f': values['sample_ac_f']},
+                core_terminal_peaks_v=core_terminal_envelope([values[key] for key in peak_keys]),
                 **{name: values[name] for name in TRACES})
-
 
 def measure_switch(spice):
     holds = [(f'hold{i}', f'v(sh{i})', READ_NS) for i in range(len(INPUT_GRID))]
     gates = [(f'gate{i}', f'v(gate{i})', 2) for i in range(len(INPUT_GRID))]
-    log = spice.simulate(switch_circuit(), [
-        *transient_measurements(4.25, holds + gates),
-    ])
+    log = spice.simulate(switch_circuit(), [*transient_measurements(4.25, holds + gates)])
     return [dict(input_v=voltage, hold_v=hold, track_vgs_v=gate - voltage)
             for voltage, hold, gate in zip(
                 INPUT_GRID, measure_values(log, [key for key, _, _ in holds]).values(),
                 measure_values(log, [key for key, _, _ in gates]).values(), strict=True)]
 
-
 def digest(raw):
     return sha256(raw).hexdigest()
-
 
 def require(condition, message):
     if not condition:
         raise ValueError(message)
 
-
 def require_fields(record, fields, label):
-    require(isinstance(record, dict) and record.keys() == set(fields),
-            f'Invalid {label} fields')
-
+    require(isinstance(record, dict) and record.keys() == set(fields), f'Invalid {label} fields')
 
 def finite_numbers(values, label):
     require(all(type(value) in (float, int) and math.isfinite(value) for value in values),
             f'Invalid numbers in {label}')
-
 
 def pinned_ngspice():
     return next(item for item in load_lock(LOCK) if item['name'] == 'ngspice')
@@ -391,11 +439,9 @@ DECLARED_DEFAULTS = {
 }
 MODEL_NAMES = {'p': 'pfet_core.1', 'n': 'nfet_core.1'}
 
-
 def explicit_fields(model):
     return {MODEL_NAMES[polarity]: sorted(parameters)
             for polarity, parameters in parse_library(model.decode('ascii')).items()}
-
 
 def model_defaults(spice, circuit):
     log = spice.simulate(circuit, ['op', 'showmod'])
@@ -410,8 +456,7 @@ def model_defaults(spice, circuit):
     tables = {name: {} for name in names}
     for line in sections[1].splitlines():
         parameter, *values = line.split()
-        require(parameter not in tables[names[0]] and len(values) == len(names),
-                'Unexpected BSIM4 parameter row')
+        require(parameter not in tables[names[0]] and len(values) == len(names), 'Unexpected BSIM4 parameter row')
         for name, value in zip(names, values, strict=True):
             tables[name][parameter] = float(value)
     explicit = explicit_fields(spice.model)
@@ -426,10 +471,8 @@ def model_defaults(spice, circuit):
     return dict(explicit_fields=explicit, inherited_fields=inherited,
                 undeclared_bsim4_default_pct=100.0 * (total - covered) / total)
 
-
 def validate_defaults(audit, model):
-    require_fields(audit, ('explicit_fields', 'inherited_fields', 'undeclared_bsim4_default_pct'),
-                   'BSIM4 audit')
+    require_fields(audit, ('explicit_fields', 'inherited_fields', 'undeclared_bsim4_default_pct'), 'BSIM4 audit')
     require(type(audit['undeclared_bsim4_default_pct']) is float
             and audit['undeclared_bsim4_default_pct'] == 0.0, 'Undeclared BSIM4 defaults')
     require(audit['explicit_fields'] == explicit_fields(model), 'Invalid explicit BSIM4 field declaration')
@@ -438,7 +481,6 @@ def validate_defaults(audit, model):
     for name, expected in DECLARED_DEFAULTS.items():
         require(isinstance(inherited[name], dict) and digest(canonical(inherited[name])) == expected,
                 f'Undeclared or changed BSIM4 defaults for {name}')
-
 
 def mask_decks(experiment, *, isolated):
     decks = {mask: die_circuit(experiment, mask, isolated=isolated) for mask in MASKS}
@@ -454,7 +496,6 @@ def mask_decks(experiment, *, isolated):
         require(lines == reference, f'Mask {mask} changes more than the mutual transfer gains')
     return decks
 
-
 def invariance(cases):
     dc, cap = 0.0, 0.0
     for node in VICTIM_NODES:
@@ -468,29 +509,36 @@ def invariance(cases):
     require(cap <= LIMITS['capacitance_delta_rel'], f'Victim capacitance invariance failed ({cap:.3g} relative)')
     return dict(dc_delta_v=dc, capacitance_delta_rel=cap)
 
-
 def case_record(spice, circuit, *, aggressor='active'):
-    return {**measure_die(spice, circuit, aggressor=aggressor),
-            'netlist_sha256': digest(circuit.encode('ascii'))}
-
+    return {**measure_die(spice, circuit, aggressor=aggressor), 'netlist_sha256': digest(circuit.encode('ascii'))}
 
 def validate_case(case, circuit, *, quiet=False):
-    require_fields(case, (*TRACES, 'dc_v', 'diagonal_f', 'netlist_sha256'), 'measurement')
+    require_fields(case, (*TRACES, 'dc_v', 'diagonal_f', 'netlist_sha256', 'core_terminal_peaks_v'), 'measurement')
     require_fields(case['dc_v'], VICTIM_NODES, 'DC operating point')
     require_fields(case['diagonal_f'], CAPACITANCES, 'diagonal capacitances')
     finite_numbers((*case['dc_v'].values(), *case['diagonal_f'].values(),
                     *(case[key] for key in TRACES)), 'measurement')
     require(case['netlist_sha256'] == digest(circuit.encode('ascii')), 'Netlist digest mismatch')
+    envelope = case['core_terminal_peaks_v']
+    require(isinstance(envelope, dict), 'Invalid core terminal peaks')
+    peaks = envelope.get('second_pmos_vgs_v')
+    require(isinstance(peaks, list) and len(peaks) == len(bank_gates(circuit)) and peaks,
+            'Expected one core terminal peak per bank')
+    finite_numbers(peaks, 'core terminal peaks')
+    require(min(peaks) >= 0 and canonical(envelope) == canonical(core_terminal_envelope(peaks)),
+            'Invalid core terminal envelope')
     inventory = capacitance_inventory(circuit)
     require(all(case['diagonal_f'][name] == value for name, value in inventory.items()),
             'Capacitance inventory differs from the netlist')
+    sample_ac = case['diagonal_f']['sample_ac_f']
+    require(inventory['sample_f'] < sample_ac <= inventory['sample_f'] + SAMPLE_MOS_CAP_LIMIT_F,
+            'sample_ac_f outside the physical sample capacitance envelope')
     require(0 < case['sample_v'] < 1 and case['outn_v'] > .7 and abs(case['outp_v']) < .2,
             'Victim sample or differential comparator outside its operating envelope')
     require(abs(case['sram_before_v']) < .2 and case['sram_v'] > .7
             and abs(case['sram_bar_v']) < .2, 'SRAM mini-slice did not switch')
     require(case['bus_v'] > .7 if quiet else abs(case['bus_v']) < .2,
             'Aggressor bus disagrees with its switching schedule')
-
 
 def decompose(errors):
     """Signed errors and interactions are in LSB, with the empty-mask value as baseline."""
@@ -510,13 +558,11 @@ def decompose(errors):
     residual = abs(math.fsum(shares.values()) - errors['111'])
     require(residual <= LIMITS['conservation_lsb'], 'Shapley conservation failed')
     for mask, label in enumerate(MASKS):
-        reconstructed = math.fsum(interactions[key] for subset, key in enumerate(MASKS)
-                                  if subset & mask == subset)
+        reconstructed = math.fsum(interactions[key] for subset, key in enumerate(MASKS) if subset & mask == subset)
         require(abs(reconstructed - errors[label]) <= LIMITS['conservation_lsb'],
                 f'Möbius reconstruction failed for {label}')
     return dict(mask_errors_lsb=errors, mobius_interactions_lsb=interactions,
                 shapley_lsb=shares, conservation_residual_lsb=residual)
-
 
 def analyze_cases(experiment, cases, *, isolated, quiet=None):
     require_fields(cases, MASKS, 'mask measurements')
@@ -530,7 +576,6 @@ def analyze_cases(experiment, cases, *, isolated, quiet=None):
     result = decompose({mask: (case['sample_v'] - reference) / LSB_V for mask, case in cases.items()})
     return dict(**result, invariance=preserved)
 
-
 def analyze_isolation(isolated, removed):
     before, after = isolated['shapley_lsb'], removed['shapley_lsb']
     ratio = abs(after['S']) / abs(before['S']) if before['S'] else 0
@@ -538,9 +583,7 @@ def analyze_isolation(isolated, removed):
     spill = max(abs(after[path] - before[path]) for path in ('P', 'W'))
     require(ratio > LIMITS['isolation_min_ratio'] and spill <= delta * LIMITS['isolation_max_share_spill'],
             'Guard removal did not selectively worsen the substrate share')
-    return dict(substrate_magnitude_ratio=ratio, substrate_magnitude_delta_lsb=delta,
-                max_other_share_delta_lsb=spill)
-
+    return dict(substrate_magnitude_ratio=ratio, substrate_magnitude_delta_lsb=delta, max_other_share_delta_lsb=spill)
 
 def analyze_bootstrap(points):
     require(isinstance(points, list) and len(points) == len(INPUT_GRID), 'Invalid bootstrap grid')
@@ -563,18 +606,20 @@ ARTIFACTS = ('causal_receipt.json', 'assumption_sensitivity.json', 'ecf_and_limi
 MANIFEST = 'manifest.json'
 BUILD = ROOT / 'build'
 
+def ownership_record(guarded, unguarded):
+    return {**LEDGER.audit(guarded, isolated=True), 'unguarded_edges': LEDGER.audit(unguarded, isolated=False)['edges']}
 
 def provenance(model):
     pin = pinned_ngspice()
     return dict(model_sha256=digest(model), ngspice_version=pin['version'],
                 ngspice_archive_sha256=pin['sha256'], omp_thread_limit=1)
 
-
 def assemble(experiment, active, quiet, unguarded, switch, defaults, simulator, ledger):
     if quiet is None:
         raise ValueError('Missing quiet-schedule measurement')
     validate_defaults(defaults, MODEL.read_bytes())
-    require(canonical(ledger) == canonical(LEDGER.record()), 'Invalid or double-counted parasitic ledger')
+    expected_ledger = ownership_record(die_circuit(experiment, '000'), die_circuit(experiment, '000', isolated=False))
+    require(canonical(ledger) == canonical(expected_ledger), 'Invalid or double-counted parasitic ledger')
     active_results = analyze_cases(experiment, active, isolated=True, quiet=quiet)
     removed_results = analyze_cases(experiment, unguarded, isolated=False)
     isolation = analyze_isolation(active_results, removed_results)
@@ -587,6 +632,7 @@ def assemble(experiment, active, quiet, unguarded, switch, defaults, simulator, 
     causal = dict(schema_version=1, experiment=asdict(experiment), simulator=simulator,
                   input_v=vin, switching_jitter_ns=jitter, effective_mosfets=experiment.transistors,
                   active=active, quiet_schedule=quiet, **active_results,
+                  core_terminal_peaks_v=active['111']['core_terminal_peaks_v'],
                   quiet_error_lsb=quiet_error, quiet_recovery_delta_lsb=recovery,
                   quiet_recovery_ratio=recovery / active_error)
     sensitivity = dict(schema_version=1, **defaults, guarded_ohm=GUARD_OHM,
@@ -602,20 +648,17 @@ def assemble(experiment, active, quiet, unguarded, switch, defaults, simulator, 
                     ])
     return dict(zip(ARTIFACTS, (causal, sensitivity, evidence, ledger), strict=True))
 
-
 def simulate(experiment, spice):
     active_decks = mask_decks(experiment, isolated=True)
     unguarded_decks = mask_decks(experiment, isolated=False)
-    ledger = LEDGER.record()
+    ledger = ownership_record(active_decks['000'], unguarded_decks['000'])
     defaults = model_defaults(spice, active_decks['000'])
     validate_defaults(defaults, spice.model)
     active = {mask: case_record(spice, deck) for mask, deck in active_decks.items()}
-    quiet = case_record(spice, die_circuit(experiment, '111', aggressor='quiet_schedule'),
-                        aggressor='quiet_schedule')
+    quiet = case_record(spice, die_circuit(experiment, '111', aggressor='quiet_schedule'), aggressor='quiet_schedule')
     removed = {mask: case_record(spice, deck) for mask, deck in unguarded_decks.items()}
     return assemble(experiment, active, quiet, removed, measure_switch(spice), defaults,
                     provenance(spice.model), ledger)
-
 
 def run_experiment(experiment, out, *, wall_limit_s=60):
     deadline = monotonic() + wall_limit_s
@@ -634,10 +677,8 @@ def run_experiment(experiment, out, *, wall_limit_s=60):
         require(monotonic() < deadline, 'F0 exceeded its wall-time limit')
     return records
 
-
 def manifest(encoded):
     return dict(schema_version=1, sha256={name: digest(raw) for name, raw in encoded.items()})
-
 
 def verify_receipt(path):
     with receipt_directory(path) as directory:
@@ -660,7 +701,6 @@ def verify_receipt(path):
     require(all(encoded[name] == canonical(expected[name]) for name in ARTIFACTS),
             'Receipt schema or derived values are inconsistent')
     return expected
-
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)

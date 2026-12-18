@@ -67,7 +67,9 @@ def analyze_assumptions(nominal, assumptions, defaults, evaluate, *, inventory):
     The circuit evaluator receives the nominal map with one coordinate
     perturbed. S is the signed peak fractional change relative to the magnitude
     of the nominal circuit metric. Variances use equally spaced samples with
-    uniform weight. The fractions omit interactions between parameters.
+    uniform weight. If every sampled band has zero variance for a metric
+    with a nominal offset, include the nominal response once in each band
+    for that metric. The fractions omit interactions between parameters.
     """
     for group in (nominal, assumptions, defaults):
         if not isinstance(group, Mapping) or not all(map(_is_name, group)):
@@ -98,16 +100,38 @@ def analyze_assumptions(nominal, assumptions, defaults, evaluate, *, inventory):
         raise ValueError('nominal circuit metrics must be finite nonzero scalars')
 
     parameters = sorted(bands)
+    magnitude = np.abs(base)
     sensitivities, variances = [], []
     for parameter in parameters:
         samples = np.array([
             _metric_values(evaluate({**nominal, parameter: float(value)}), metrics)
             for value in np.linspace(*bands[parameter], BAND_SAMPLES)
         ])
-        changes = (samples - base) / np.abs(base)
+        with np.errstate(over='ignore'):
+            deltas = samples - base
+            changes = deltas / magnitude
+            # Opposite-sign finite responses can overflow the subtraction
+            # even when the fractional change is representable.
+            overflowed = ~np.isfinite(deltas)
+            np.divide(samples, magnitude, out=changes, where=overflowed)
+            np.subtract(changes, np.sign(base), out=changes, where=overflowed)
         peak = np.argmax(np.abs(changes), axis=0)
         sensitivities.append(changes[peak, np.arange(len(metrics))])
-        variances.append(changes.var(axis=0))
+        varying = np.any(samples != samples[0], axis=0)
+        variance = np.zeros(len(metrics))
+        variance[varying] = changes[:, varying].var(axis=0)
+        variances.append(variance)
+    sensitivities = np.asarray(sensitivities)
+    variances = np.asarray(variances)
+    if not np.isfinite(sensitivities).all():
+        raise ValueError('nonfinite sensitivity')
+    for index in np.flatnonzero(~np.any(variances, axis=0)):
+        offsets = sensitivities[:, index]
+        scale = np.max(np.abs(offsets))
+        if scale:
+            # Adding one nominal response gives each squared offset the
+            # same variance multiplier, which cancels during normalization.
+            variances[:, index] = (offsets / scale) ** 2
     total = [fsum(column) for column in zip(*variances, strict=True)]
     if not np.isfinite(total).all():
         raise ValueError('nonfinite sensitivity variance')

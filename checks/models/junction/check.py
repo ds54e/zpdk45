@@ -19,6 +19,7 @@ ROOT = Path(__file__).resolve().parents[3]
 from checks.common import main, write_json, single_thread_env
 from checks.mixed.execution import timed_run
 from checks.models.junction.layout import measure
+from generators.klayout import release
 from models.fit.junction_geometry import dimensions, instance_terms
 from models.fit.run import parse_library
 
@@ -48,8 +49,8 @@ def error(actual, reference):
     return {t: 1-actual[t]/reference[t] for t in ('S', 'D')}
 
 
-def agrees(actual, reference):
-    return max(abs(v) for v in error(actual, reference).values()) <= ALLOWANCE
+def agrees(actual, reference, *, allowance=ALLOWANCE):
+    return max(abs(v) for v in error(actual, reference).values()) <= allowance
 
 
 def agrees_zero(actual, reference):
@@ -195,6 +196,55 @@ def sample(executable, work, row, form, tag='normal', section='tt', multiplier=1
     return {'S': (vs0-vs1)/angular_frequency*1e15, 'D': (vd0-vd1)/angular_frequency*1e15}
 
 
+def sample_hvt(executable, work, direct, checked):
+    """Read BSIM4 junction capacitances in farads at zero bias and 27 C."""
+    work.mkdir(parents=True, exist_ok=True)
+    lines = ['* HVT zero-bias junction measurement', f'.lib "{direct.resolve()}" tt',
+             f'.lib "{checked.resolve()}" tt', '.temp 27', 'Vzero z 0 0']
+    vectors = {}
+    for polarity in 'np':
+        name = polarity+'fet_hvt'
+        lines += [f'm{polarity} z z z z {name} w=1u l=50n',
+                  f'x{polarity} z z z z {name}_x w=1u l=50n']
+        for model, device in ((name, f'm{polarity}'), (name+'_x', f'm.x{polarity}.m1')):
+            vectors[model] = {terminal: f'@{device}[capb{terminal.lower()}]' for terminal in ('D', 'S')}
+    probes = ' '.join(vector for terminals in vectors.values() for vector in terminals.values())
+    lines += ['.control', 'set numdgt=17', 'op', 'print '+probes, 'quit', '.endc', '.end', '']
+    (work/'probe.cir').write_text('\n'.join(lines), encoding='ascii')
+    log = work/'ngspice.log'
+    run = timed_run([executable, '-n', '-Dno_spinit', '-b', 'probe.cir'], log, mode='op',
+                    timeout=60, cwd=work, capture_output=True, text=True, env=single_thread_env())
+    log.write_text(run.stdout+run.stderr)
+    values = dict(re.findall(r'(?m)^(@\S+) = (\S+)$', run.stdout))
+    if (run.returncode or re.search(r'error|fatal|unknown|aborted', run.stdout+run.stderr, re.I)
+            or values.keys() != set(probes.split())):
+        raise ValueError('HVT junction simulation failed; see '+work.name+'/ngspice.log')
+    return {model: {terminal: float(values[vector]) for terminal, vector in terminals.items()}
+            for model, terminals in vectors.items()}
+
+
+def hvt_cases(executable, work, kit_version):
+    from models.fit.hvt import library
+
+    work.mkdir(parents=True, exist_ok=True)
+    text = library.render(ROOT, kit_version=kit_version)[library.DIRECT]
+    assert_distances(text)
+    direct = work/library.DIRECT
+    direct.write_text(text, encoding='ascii')
+    shipped = ROOT/'models/lib'
+    legacy = shipped/library.DIRECT
+    checked = shipped/library.GUARDED
+    projected = sample_hvt(executable, work/'projected', direct, checked)
+    old = sample_hvt(executable, work/'legacy', legacy, checked)
+    controls = {'hvt-missing-distances': not distance_matches(legacy.read_text())}
+    for name in ('nfet_hvt', 'pfet_hvt'):
+        reference = projected[name+'_x']
+        assert agrees(projected[name], reference, allowance=1e-6), name+' junction capacitance differs'
+        controls[name+'-legacy-capacitance'] = not agrees(old[name], reference, allowance=1e-6)
+    write_json(work/'measurements.json', dict(projected=projected, legacy=old))
+    return controls
+
+
 def explicit_cases(executable, work, cards):
     """Independent totals and gate-edge accounting in every checked section."""
     from checks.models.libraries import LIBRARIES
@@ -326,6 +376,11 @@ def run(work):
                 assert agrees(value,{t:3*v for t,v in expected(extra,cards[p]).items()}), 'corner/count geometry'
     explicit, ignored = explicit_cases(executable, work, cards)
     controls.update(ignored)
+    hvt_counts = {}
+    selected = release.kit_version(ROOT/'tech')
+    if selected >= (6, 0):
+        controls.update(hvt_cases(executable, work/'hvt', selected))
+        hvt_counts['hvt_terminal_comparisons'] = 4
     write_json(work/'controls.json', controls)
     assert all(controls.values()), 'undetected control'
     from checks.models.junction import dc, cells
@@ -333,7 +388,7 @@ def run(work):
     dc_cases = dc.run(executable, work/'dc')
     return dict(counts=dict(dc_cases=dc_cases, layout_cases=len(rows), terminal_comparisons=4*len(rows),
                             explicit_cases=len(explicit), explicit_terminal_comparisons=2*len(explicit),
-                            negative_controls=len(controls)), tool_versions=dict(ngspice=version))
+                            negative_controls=len(controls), **hvt_counts), tool_versions=dict(ngspice=version))
 
 
 if __name__ == '__main__':

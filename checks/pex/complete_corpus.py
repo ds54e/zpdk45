@@ -3,6 +3,7 @@
 """Read the design study's frozen reference data without executing its programs."""
 from hashlib import sha256
 import json
+import math
 
 
 def dense_block():
@@ -96,7 +97,11 @@ def input_case(case, dbu):
     residues = {edge % dbu for _, a, b in wires for edge in (a, b)}
     path = 'GDS' if len(residues) == 1 else 'request path only'
     offset = next(iter(residues)) if path == 'GDS' else 0
+    # The reference is a 2-D section: keep the coupon at least 1000 widths long
+    # (as the preservation coupons do) so end faces do not bias a wide plane.
+    widest = max(b-a for _, a, b in wires)
     return dict(name=case['name'], path=path, translation_nm=-offset,
+                length_nm=max(100000, math.ceil(1000*widest/dbu)*dbu),
                 wires=[(layer, a-offset, b-offset) for layer, a, b in wires])
 
 
@@ -148,7 +153,7 @@ def replay(pilot, work, jobs):
         results = native(inputs, work/f'batch-{start}', work/'store', jobs=1)
         observations = []
         for case, layout, result in zip(group, inputs, results, strict=True):
-            actual = emitted(case, result)
+            actual = emitted(layout, result)
             rows, near, missed = assess(case, actual)
             row = dict(name=case['name'], family=case['family'], path=layout['path'],
                        translation_nm=layout['translation_nm'], wires=case['wires'],

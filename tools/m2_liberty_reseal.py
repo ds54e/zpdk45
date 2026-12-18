@@ -21,7 +21,7 @@ import stat
 import subprocess
 from tempfile import TemporaryDirectory, mkdtemp
 import threading
-from contextlib import contextmanager, suppress
+from contextlib import ExitStack, contextmanager, suppress
 from decimal import Decimal
 from hashlib import sha256
 from itertools import pairwise
@@ -35,6 +35,7 @@ from generators.digital.power import bench as power_bench, inventory
 from generators.digital.power.liberty import tables as power_tables
 from generators.digital.stdcells import euler_v2 as euler, generate as stdcells
 from generators.klayout.manifest import executable
+from generators.klayout.release import kit_version
 from tools import strict_io
 from tools._receipt_io import read_file, stage_output, write_private_file
 from tools.release_closure import output_lock
@@ -109,11 +110,12 @@ def handoff_model(path):
     return model
 
 
-def corner_bytes(path, variation_path):
-    return render_corners(handoff_model(path), read(variation_path))
+def corner_bytes(path, variation_path, *, selected=None):
+    return render_corners(handoff_model(path), read(variation_path), selected=selected)
 
 
-def render_corners(model, variation):
+def render_corners(model, variation, *, selected=None):
+    selected = kit_version() if selected is None else selected
     settings = parse_input(variation, 'variation')['global']
     sigma = Decimal(str(settings['vt_magnitude_v_per_sigma']))
     match = re.fullmatch(r'\*[^\n]*\n\.lib tt\n(.*)\.endl tt\n?', model.decode('ascii'), re.S)
@@ -122,11 +124,22 @@ def render_corners(model, variation):
     body = match[1]
     result = ['* Required zpdk45_v40.lib SHA-256: ' + digest(model),
               '* Required tech/variation.json SHA-256: ' + digest(variation)]
-    cards = re.compile(r'^\.model \S+ ([np])mos \(\n(?:^\+[^\n]*\n)+', re.M)
+    cards = re.compile(r'^\.model (\S+) ([np])mos \(\n(?:^\+[^\n]*\n)+', re.M)
+    # Inverse of the threshold response to a symmetric vth0 perturbation in
+    # ngspice 44.2, including poly depletion. Use W/L = 1 um/50 nm,
+    # |Vds| = 1 V, 27 C and the 100 nA * W/L source-current threshold.
+    scale = {'nfet_core': '0.920', 'pfet_core': '0.888',
+             'nfet_hvt': '0.947', 'pfet_hvt': '0.946'}
     for corner in ('tt', 'ss', 'ff', 'sf', 'fs'):
         def shift(card):
-            polarity = card[1]
+            name, polarity = card[1].split('.')[0], card[2]
             delta = sigma * Decimal(str(settings['corner_shifts_sigma'][corner][polarity]))
+            if selected >= (6, 0):
+                if name.startswith(('nfet_thkox', 'pfet_thkox')) or not delta:
+                    return card[0]
+                if name not in scale:
+                    raise ValueError(f'No threshold calibration for {name}')
+                delta *= Decimal(scale[name])
 
             def threshold(match):
                 value = Decimal(match[1]) + (delta if polarity == 'n' else -delta)
@@ -161,20 +174,23 @@ def write_new(path, raw):
 
 def generate_corners(v40_lib_path, variation_path, out_path, *, overwrite=False):
     out_path = reseal_path(out_path, allow_missing=True)
-    data = corner_bytes(v40_lib_path, variation_path)
+    selected = kit_version()
+    if selected >= (6, 0) and out_path in (LIB, CORNER_LIB):
+        raise ValueError('Choose an output path outside the frozen model libraries')
+    data = corner_bytes(v40_lib_path, variation_path, selected=selected)
     (strict_io.atomic_write_file if overwrite else write_new)(out_path, data)
 
 
-def frozen_inputs(grid_path, nominal, variation):
-    inputs = {}
+def frozen_inputs(nominal, variation):
     paths = (ROOT / 'tech/pvt.json', LIB, ROOT / 'generators/digital/stdcells/euler_v2.py',
-             ROOT / 'generators/pex/rules.json', VARIATION, grid_path)
-    snapshots = {LIB: nominal, VARIATION: variation, grid_path: strict_io.canonical_json(GRID)}
+             ROOT / 'generators/pex/rules.json', VARIATION, Path(GRID_NAME))
+    snapshots = {LIB: nominal, VARIATION: variation, paths[-1]: strict_io.canonical_json(GRID)}
+    inputs = {}
     for role, path in zip(reseal.INPUT_DIGESTS, paths, strict=True):
         raw = snapshots[path] if path in snapshots else read(path)
         if path == VARIATION or path.suffix.lower() == '.json':
             parse_input(raw, path.name)
-        inputs[role] = dict(path=os.path.relpath(path, grid_path.parent), sha256=digest(raw))
+        inputs[role] = (path.name, raw)
     return inputs
 
 
@@ -193,29 +209,25 @@ def empty_output(directory):
 
 def seal_manifest(directory):
     directory = reseal_path(directory, allow_missing=True)
-    paths = [directory / name for name in (GRID_NAME, 'inputs.json', reseal.MANIFEST_NAME)]
-    inputs = frozen_inputs(paths[0], handoff_model(LIB), read(VARIATION))
-    with empty_output(directory) as parent:
-        created = []
-        try:
-            for path, data in zip(paths[:2], (GRID, inputs), strict=True):
-                write_new(path, strict_io.canonical_json(data))
-                created.append(path.name)
-            reseal.seal_inputs(paths[1], directory)
-        except (ValueError, OSError):
-            for name in created:
-                os.unlink(name, dir_fd=parent)
-            raise
+    sources = frozen_inputs(handoff_model(LIB), read(VARIATION))
+    inputs = {role: dict(path=name, sha256=digest(raw)) for role, (name, raw) in sources.items()}
+    with empty_output(directory) as parent, ExitStack() as rollback:
+        for name, raw in [*sources.values(), ('inputs.json', strict_io.canonical_json(inputs))]:
+            write_new(directory / name, raw)
+            rollback.callback(os.unlink, name, dir_fd=parent)
+        reseal.seal_inputs(directory / 'inputs.json', directory)
+        rollback.pop_all()
 
 
 def verified_inputs(manifest):
     nominal = handoff_model(LIB)
     variation = read(VARIATION)
     corners = read(CORNER_LIB)
-    if corners != render_corners(nominal, variation):
+    # Characterization and assembly remain bound to the frozen corner library.
+    if corners != render_corners(nominal, variation, selected=(4, 0)):
         raise ValueError('Global corner library disagrees with the sealed inputs')
-    sources = frozen_inputs(ROOT / GRID_NAME, nominal, variation)
-    payload = {key: value['sha256'] for key, value in sources.items()}
+    sources = frozen_inputs(nominal, variation)
+    payload = {role: digest(raw) for role, (_, raw) in sources.items()}
     payload['parasitic_ownership'] = reseal.PARASITIC_OWNERSHIP
     sealed = strict_io.canonical_json(dict(payload, manifest_sha256=digest(strict_io.canonical_json(payload))))
     if manifest is not None:

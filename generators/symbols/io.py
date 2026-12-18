@@ -16,6 +16,14 @@ PINS = {
 }
 
 
+def cell_symbols():
+    """Yield the catalog symbols for all pads and level shifters."""
+    render = {Kind.PAD: pad, Kind.SHIFTER: shifter}
+    for name, cell in CELLS.items():
+        if cell.kind in render:
+            yield f'{name}.sym', render[cell.kind](name)
+
+
 def shifter(name):
     cell = CELLS[name]
     if cell.kind is not Kind.SHIFTER:

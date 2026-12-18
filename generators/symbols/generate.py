@@ -23,7 +23,10 @@ from generators.klayout import release
 
 ROOT = Path(__file__).resolve().parents[2]
 IDENT = re.compile(r'[A-Za-z_][A-Za-z_0-9]*\Z')
-SPICE_DECIMAL = re.compile(r'[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?')
+SPICE_DECIMAL = re.compile(
+    r'[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:e[+-]?[0-9]+)?(?:meg|mil|[tgkmunpfa])?',
+    re.IGNORECASE | re.ASCII)
+SPICE_FIELD = re.compile(r"""(?:[^\s'";]|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')+|['";]""")
 
 
 def number(value):
@@ -35,16 +38,41 @@ def contracts(root=ROOT):
     return [c for c in all_contracts(root).values() if c.get('spice_model') and 'bench' not in c]
 
 
+def _spice_cards(source):
+    """Yield the fields of each logical card, keeping quoted fields intact."""
+    card = []
+    for line in source:
+        line = line.lstrip()
+        if line.startswith('*'):
+            continue
+        continued = line.startswith('+')
+        if continued:
+            if not card:
+                raise ValueError('orphan SPICE continuation')
+            line = line[1:]
+        words = []
+        for field in SPICE_FIELD.finditer(line):
+            word = field.group()
+            if word == ';' or word.startswith('$'):
+                break
+            words.append(word)
+        if continued:
+            card.extend(words)
+        elif words:
+            if card:
+                yield card
+            card = words
+    if card:
+        yield card
+
+
 def library_interfaces(path):
     """Retain section-level names/interfaces only, never card values."""
     sections = {}
     current = None
     subckt_stack = []
     with Path(path).open() as source:
-        for line in source:
-            words = line.split()
-            if not words:
-                continue
+        for words in _spice_cards(source):
             tag = words[0].lower()
             if tag == '.lib':
                 if len(words) == 3:  # .lib <file> <section> is an include.
@@ -157,7 +185,7 @@ def specifications(contract, root=ROOT):
     return result
 
 
-def unchecked_symbol(contract, root=ROOT):
+def unchecked_symbol(contract, root=ROOT, *, include_threshold_family=True):
     for value in [contract['name'], contract['spice_model']] + [t['name'] for t in contract['terminals']]:
         if not IDENT.fullmatch(value):
             raise ValueError('invalid contract identifier')
@@ -173,9 +201,11 @@ def unchecked_symbol(contract, root=ROOT):
             expression = "'@" + name + fingers + r"\\\\*1e-9'"
         fmt += ' ' + name + '=' + expression
         defaults.append(name + '=' + (spec['values'][0] if spec['type'] == 'enum' else number(spec['min'])))
-    lines = ['v {xschem version=3.4.7 file_version=1.2}', 'G {}',
-             'K {type=primitive', 'format="' + fmt + '"',
-             'template="' + ' '.join(defaults) + '"}', 'V {}', 'S {}', 'E {}']
+    lines = ['v {xschem version=3.4.7 file_version=1.2}', 'G {}', 'K {type=primitive']
+    if include_threshold_family and 'bench' not in contract:
+        lines.append('threshold_family=' + contract.get('threshold', 'core'))
+    lines += ['format="' + fmt + '"', 'template="' + ' '.join(defaults) + '"}',
+              'V {}', 'S {}', 'E {}']
     height = 20 * (len(contract['terminals']) + 1)
     lines += [f'B 4 0 0 100 {height} {{}}', 'T {@name} 10 -20 0 0 0.2 0.2 {}',
               'T {' + contract['name'] + '} 10 ' + str(height + 10) + ' 0 0 0.2 0.2 {}']
@@ -363,8 +393,8 @@ def wrapper_name(contract):
     return contract.get('spice_wrapper', contract['spice_model'] + '_x')
 
 
-def x_symbol(contract, root=ROOT):
-    text = unchecked_symbol(contract, root)
+def x_symbol(contract, root=ROOT, *, default_threshold='svt'):
+    text = unchecked_symbol(contract, root, include_threshold_family=False)
     text = text.replace('@pinlist ' + contract['spice_model'],
                         '@pinlist ' + wrapper_name(contract))
     text = text.replace('name=M1', 'name=X1')
@@ -378,14 +408,16 @@ def x_symbol(contract, root=ROOT):
     if 'bench' not in contract:
         text = text.replace('K {type=primitive\n',
                             'K {type=primitive\nthreshold_family=' +
-                            contract.get('threshold', 'svt') + '\n')
+                            contract.get('threshold', default_threshold) + '\n')
     return text.replace('T {' + contract['name'] + ' unchecked}',
                         'T {' + contract['name'] + '}')
 
 
-def symbol(contract, root=ROOT):
+def symbol(contract, root=ROOT, *, selected=None):
     """The public default always uses the guarded subcircuit."""
-    return x_symbol(contract, root)
+    if selected is None:
+        selected = release.kit_version(Path(root)/'tech')
+    return x_symbol(contract, root, default_threshold='core' if selected >= (6, 0) else 'svt')
 
 
 def passive_symbol(contract, libraries, root=ROOT):
@@ -464,10 +496,17 @@ def mixed_selector(libraries, section='tt'):
     return _selector_symbol(MIXED_LIBRARIES, section, 'guarded mixed-Vt transistors')
 
 
-def generate(out, root=ROOT):
+def generate(out, root=ROOT, *, selected=None):
+    from generators.symbols.io import cell_symbols
+
+    if selected is None:
+        selected = release.kit_version(Path(root)/'tech')
+    modern_symbols = selected >= (6, 0)
     libraries = discover(root)
     cs = all_contracts(root)
-    contents = {c['name'] + '_unchecked.sym': unchecked_symbol(c, root) for c in contracts(root)}
+    contents = {c['name'] + '_unchecked.sym':
+                unchecked_symbol(c, root, include_threshold_family=modern_symbols)
+                for c in contracts(root)}
     for library, sections in libraries.items():
         for section, info in sections.items():
             name = 'model_selector_' + library[:-4] + '_' + section + '.sym'
@@ -476,17 +515,26 @@ def generate(out, root=ROOT):
             contents[name] = selector(sections, section, library, info['family'])
             if info['family'] == 'X-form MOS':
                 for c in (cs[n] for n in info['devices']):
-                    contents[c['name'] + '.sym'] = symbol(c, root)
-                    contents[c['name'] + '_x.sym'] = x_symbol(c, root)
+                    guarded = symbol(c, root, selected=selected)
+                    contents[c['name'] + '.sym'] = guarded
+                    contents[c['name'] + '_x.sym'] = guarded
             elif info['family'] == 'guarded IO transistors':
                 for name in info['devices']:
-                    contents[name + '.sym'] = symbol(cs[name], root)
+                    contents[name + '.sym'] = symbol(cs[name], root, selected=selected)
             elif info['family'].startswith('passive:'):
                 for device in sorted(info['subckts'].keys() & cs.keys()):
                     contents[device + '.sym'] = passive_symbol(cs[device], libraries, root)
     if MIXED_LIBRARIES[1] in libraries:
         contents[MIXED_SYMBOL] = mixed_selector(libraries)
     dest = Path(out) / 'libs.tech/xschem/zpdk45'
+    if modern_symbols and {'nfet_thkox', 'pfet_thkox'} <= cs.keys():
+        contents.update(cell_symbols())
+    elif dest.is_dir():
+        # A kit rebuild can reuse the output after selecting an earlier release.
+        for name, generated in cell_symbols():
+            path = dest/name
+            if path.is_file() and path.read_bytes() == generated.encode():
+                path.unlink()
     dest.mkdir(parents=True, exist_ok=True)
     for name, data in sorted(contents.items()):
         (dest / name).write_text(data)

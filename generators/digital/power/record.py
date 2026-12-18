@@ -9,9 +9,11 @@ import re
 
 from generators.digital.liberty import record as timing
 from generators.digital.liberty.characterize.identity import identity, json_bytes
+from generators.digital.liberty.characterize.shipped_inputs import source_digest
 from generators.digital.liberty.config import ROOT, CORNERS, corner_cdl
 from generators.digital.stdcells.generate import build, cdl
 from generators.digital.stdcells.verilog import render
+from generators.klayout.release import kit_version
 from . import bench
 from .inventory import GRID, PILOT, classification, events, loads, states
 
@@ -47,10 +49,16 @@ def binding(directory, binary, specs):
     paths = [ROOT/'models/lib'/name for name in timing.MODELS]
     paths += sorted((ROOT/'generators/digital/power').glob('*.py'))
     paths.append(ROOT/'env/tools.lock.json')
+    legacy = kit_version() < (6, 0)
+    inputs = {}
+    for path in paths:
+        name = path.relative_to(ROOT).as_posix()
+        actual = timing.digest(path.read_bytes())
+        inputs[name] = source_digest(name, actual) if legacy else actual
     common = dict(timing=timing.digest((directory/'record.json').read_bytes()),
                   simulator=timing.digest(binary.read_bytes()),
                   axes=identity(asdict(GRID)), corners={key: list(value) for key, value in CORNERS.items()},
-                  inputs={p.relative_to(ROOT).as_posix(): timing.digest(p.read_bytes()) for p in paths})
+                  inputs=inputs)
     cells = {}
     for name, spec in specs.items():
         source = cdl(build(name))

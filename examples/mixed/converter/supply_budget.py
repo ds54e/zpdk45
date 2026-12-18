@@ -13,8 +13,10 @@ require_python()
 from checks.mixed import converter
 from generators.io import resistance
 from generators.io.views import LIBRARY
+from generators.klayout.release import kit_version
 
 RECORD = converter.CONNECTIONS.with_name('currents.toml')
+RECORD_BINDINGS = RECORD.with_name('current_record.json')
 RAILS = ('VDD', 'VSS')
 IO_PROBES = {f'io.{rail}' for rail in RAILS}
 SUPPLY_DROP_BUDGET_MV = 6.25
@@ -22,7 +24,16 @@ CONTROLLER_PEAK_MV = 50.0
 
 
 def read_record(path=RECORD):
-    return tomllib.loads(path.read_text())
+    if path.name == 'currents-v50.toml' and kit_version() >= (6, 0):
+        path = path.with_name('currents-v60.toml')
+    record = tomllib.loads(path.read_text())
+    if path.resolve() == RECORD and 'comparator_bias' not in record['input_hashes']:
+        # The shipped sweep predates these input bindings. A regenerated TOML
+        # already carries them, so its digest can be checked directly.
+        verify_record_digest(record)
+        bindings = json.loads(RECORD_BINDINGS.read_text())
+        record.update(input_hashes=bindings['input_hashes'], values_sha256=bindings['values_sha256'])
+    return record
 
 
 def measurement_netlists(work, pdk):
@@ -32,12 +43,16 @@ def measurement_netlists(work, pdk):
 
 def measurement_hashes(netlists):
     deck = Path(converter.__file__)
+    models = netlists['io_cdl'].parents[3]/'libs.tech/ngspice'
     sources = dict(**netlists, converter_deck=deck, connections=converter.CONNECTIONS,
                    measurement_code=RECORD.with_name('measure_currents.py'),
                    supply_budget=Path(__file__), wire_loads=deck.with_name('wire_loads.py'),
                    pad_resistance=deck.with_name('pad_resistance.py'),
-                   io_resistance=Path(resistance.__file__))
-    return {name: hashlib.sha256(path.read_bytes()).hexdigest() for name, path in sources.items()}
+                   io_resistance=Path(resistance.__file__), analog_benches=Path(converter.benches.__file__))
+    sources.update((f'model_{name}', models/name) for name, _ in converter.selectors(converter.CORNER))
+    hashes = {name: hashlib.sha256(path.read_bytes()).hexdigest() for name, path in sources.items()}
+    bias = converter.benches.sampled('bias_a', 1e-6, 'u')
+    return {**hashes, 'comparator_bias': hashlib.sha256(bias.encode('ascii')).hexdigest()}
 
 
 def record_digest(record):

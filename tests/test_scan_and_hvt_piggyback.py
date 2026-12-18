@@ -15,6 +15,7 @@ import unittest
 from unittest.mock import patch
 
 from checks.digital import hvt_stdcell_card as card
+from checks.digital import scan_liberty
 from checks.digital import scan_shift_equiv as equiv
 from checks.evidence_schema import validate_receipt
 from checks.liberty import validation
@@ -54,13 +55,86 @@ class ScanTestCellTests(unittest.TestCase):
         return injected
 
     def test_injection_changes_no_measured_byte(self):
-        injected = self.round_trip(equiv.SHIPPED.read_text())
+        text = equiv.SHIPPED.read_text()
+        injected = self.round_trip(text)
+        self.assertEqual(injected, scan_liberty.add_test_cell(text))
         self.assertEqual(injected.count('test_cell ()'), 1)
         for suffix in ('', '__min'):
             data = fixture(names=self.names)
             plain, emitted = writer.emit(data, library_suffix=suffix), scan_attr.emit(data, library_suffix=suffix)
             self.assertEqual(scan_attr.strip(emitted), plain)
             self.assertEqual(validation.scan_structure(parse(emitted), cdl(build('SDFF_X1'))), 13)
+
+    def test_reset_scan_group_and_measured_bytes_in_both_line_endings(self):
+        source = equiv.SHIPPED.parent/'v50/zpdk45_v50_tt_1p00V_27C.lib'
+        plain = source.read_bytes().decode()
+        expected = scan_liberty.add_test_cell(plain)
+        reset = scan_attr.test_cell(cell_name='SDFFR_X1')
+        self.assertEqual(reset, scan_liberty.test_cell('SDFFR_X1'))
+        self.assertIn('next_state : "D"; clear : "!RN";', reset)
+        self.assertIn('pin (RN) { direction : input; }', reset)
+        for newline in ('\n', '\r\n'):
+            with self.subTest(newline=newline):
+                injected = self.round_trip(plain.replace('\n', newline))
+                self.assertEqual(injected, expected.replace('\n', newline))
+                self.assertEqual(injected.count('test_cell ()'), 2)
+                self.assertRaises(ValueError, scan_attr.inject, injected)
+                self.assertEqual(equiv.liberty(None, injected), [])
+
+    def test_reset_alone_and_before_the_other_scan_cell(self):
+        for tail in ('', 'cell (SDFF_X1) {}'):
+            text = 'library (x) { cell ("SDFFR_X1") {\n}\n' + tail + '}\n'
+            injected = self.round_trip(text)
+            self.assertIn('cell ("SDFFR_X1") {\n' + scan_liberty.test_cell('SDFFR_X1'), injected)
+            self.assertEqual(injected.count('test_cell ()'), 1 + bool(tail))
+        self.assertRaises(ValueError, scan_attr.test_cell, 'INV_X1')
+
+    def test_foreign_group_and_duplicate_reset_are_rejected(self):
+        prefix = 'library (x) { cell (SDFF_X1) {} cell (SDFFR_X1) {} '
+        foreign = prefix + 'cell (INV_X1) { test_cell () {} } }'
+        duplicate = prefix + 'cell ("SDFFR_X1") {} }'
+        for operation in (scan_attr.inject, scan_attr.strip):
+            self.assertRaisesRegex(ValueError, 'Unexpected test_cell.*INV_X1', operation, foreign)
+            self.assertRaisesRegex(ValueError, 'exactly one SDFFR_X1', operation, duplicate)
+
+    def test_complex_attributes_without_semicolons_do_not_hide_groups(self):
+        for prefix in ('pin_equal (A, A)\n', 'pin_equal (A, A) /* gap */ other ("()")\r\n'):
+            header = 'cell (SDFF_X1) {\n'
+            for scan in ('', header + '  area : 1; }'):
+                plain = 'library (x) { cell (INV_X1) { ' + prefix + 'test_cell () {} }' + scan + '}'
+                annotated = plain.replace(header, header + scan_attr.test_cell())
+                for operation, text in ((scan_attr.inject, plain), (scan_attr.strip, annotated)):
+                    with self.subTest(prefix=prefix, scan=scan, operation=operation.__name__):
+                        self.assertRaisesRegex(ValueError, 'Unexpected test_cell.*INV_X1', operation, text)
+            for name in ('SDFF_X1', 'SDFFR_X1'):
+                cell = prefix + f'cell ({name}) {{ \t\n}}'
+                source = 'library (x) { ' + cell + '}'
+                self.assertEqual(self.round_trip(source), source.replace('{ \t', '{' + scan_liberty.test_cell(name) + ' \t'))
+                duplicate = 'library (x) { ' + cell * 2 + '}'
+                self.assertRaisesRegex(ValueError, 'exactly one ' + name, scan_attr.inject, duplicate)
+
+    def test_strip_rejects_damaged_missing_or_extra_reset_groups(self):
+        clean = scan_attr.inject('library (x) { cell (SDFF_X1) {} cell (SDFFR_X1) {\n} }')
+        reset = scan_attr.test_cell('SDFFR_X1')
+        for replacement in ('', reset + reset, reset.replace('!RN', 'RN'), reset.replace('pin (RN)', 'pin (D)'),
+                            reset.replace('}', '', 1), scan_attr.test_cell(), '/* moved */' + reset):
+            with self.subTest(replacement=replacement), self.assertRaises(ValueError):
+                scan_attr.strip(clean.replace(reset, replacement))
+
+    def test_shift_controls_on_plain_and_annotated_euler_views(self):
+        for version in ('v40', 'v50'):
+            path = equiv.SHIPPED.parent/version/f'zpdk45_{version}_tt_1p00V_27C.lib'
+            text = path.read_text()
+            with self.subTest(version=version):
+                with patch.object(equiv, 'spice', return_value=[]):
+                    self.assertEqual(equiv.evaluate(text=text), [])
+                annotated = scan_liberty.add_test_cell(text).replace('\n', '\r\n')
+                decoy = '/*' + scan_liberty.test_cell().replace('\n', '\r\n') + '*/\r\n'
+                for wire in equiv.BROKEN:
+                    self.assertTrue(equiv.liberty(wire, decoy + annotated))
+                receipt = self.replay_liberty(path.name, annotated)
+                self.assertEqual(receipt['verdict'], 'PASS', receipt['levers'])
+                check_scan_controls(self, receipt)
 
     def test_second_injection_and_missing_cell_raise(self):
         text = equiv.SHIPPED.read_text()
@@ -84,15 +158,53 @@ class ScanTestCellTests(unittest.TestCase):
         text = 'library (x) {\n  cell (SDFF_X1) {\n  }\n  cell (SDFF_X1) {\n  }\n}\n'
         self.assertRaisesRegex(ValueError, 'exactly one', scan_attr.inject, text)
 
+    def test_punctuation_in_cell_names_preserves_the_owner(self):
+        for spelling in ('INV-X1', 'INV.A[2]', '"INV,X1"'):
+            plain = f'library (x) {{ cell ({spelling}) {{ area : 1; }} }}'
+            name, = parse(plain).children('cell')[0].args
+            self.assertEqual(self.round_trip(plain), plain)
+            both = plain.replace('cell', 'cell (SDFF_X1) {} cell')
+            self.assertEqual(self.round_trip(both), scan_attr.inject(both.replace(spelling, 'INV_X1'))
+                             .replace('INV_X1', spelling))
+            for operation in (scan_attr.inject, scan_attr.strip):
+                self.assertRaisesRegex(ValueError, 'Unexpected test_cell.*' + re.escape(name),
+                                       operation, plain.replace('area : 1;', 'test_cell () {}'))
+                self.assertRaises(ValueError, operation, plain.replace(spelling, 'INV,X1'))
+
+    def test_padded_and_inline_crlf_headers_in_both_orders(self):
+        names = ('SDFF_X1', 'SDFFR_X1')
+        for header in ('\r\n', ' \t \r\n', ' ', ' /* inline */ '):
+            for order in (names, names[::-1]):
+                with self.subTest(header=header, order=order):
+                    cells = [f'cell ({name}) {{{header}  area : 1; }}' for name in order]
+                    text = 'library (x) {\r\n' + '\r\n'.join(cells) + '}'
+                    annotated = self.round_trip(text)
+                    self.assertNotRegex(annotated, r'(?<!\r)\n')
+                    self.assertEqual([(c.args[0], len(c.children('test_cell'))) for c in parse(annotated).children('cell')],
+                                     [(name, 1) for name in order])
+        header = 'cell (SDFFR_X1) { \t\r\n'
+        plain = 'library (x) {\r\n' + header + '  area : 1;\r\n}\r\n}\r\n'
+        annotated = plain.replace(header, header + scan_liberty.test_cell('SDFFR_X1').replace('\n', '\r\n'))
+        self.assertEqual(scan_attr.strip(annotated), plain)
+        self.assertEqual(scan_attr.inject(plain), annotated)
+
     def test_round_trip_is_byte_exact_for_every_header_ending(self):
         shipped = equiv.SHIPPED.read_text()
-        for ending in ('\n', ' ', '\r\n', ' \n', '\t', ''):
+        header = '  cell (SDFF_X1) {'
+        for ending in ('\n', ' ', '\r\n', ' \n', '\t \n', '\t', ''):
             with self.subTest(ending=ending):
-                text = shipped.replace('  cell (SDFF_X1) {\n', '  cell (SDFF_X1) {' + ending, 1)
+                text = shipped.replace(header + '\n', header + ending, 1)
                 injected = self.round_trip(text)
-                self.assertEqual(injected.replace(scan_attr.test_cell(), '', 1), text)
+                newline = '\r\n' if ending == '\r\n' else '\n'
+                group = scan_attr.test_cell().replace('\n', newline)
+                self.assertEqual(injected.replace(group, '', 1), text)
                 self.assertEqual(injected.count('test_cell ()'), 1)
                 self.assertEqual(equiv.liberty(None, text), [])
+                if ending.endswith('\n') and ending != newline:
+                    legacy = shipped.replace(header + '\n', header + scan_liberty.test_cell() + ending, 1)
+                    self.assertTrue(injected == legacy, 'Padded LF moved the scan group')
+                    self.assertEqual(scan_attr.strip(legacy), text)
+                    self.assertEqual(equiv.liberty(None, legacy), [])
 
     def test_inline_and_hidden_duplicates_are_found(self):
         base = 'library (x) {\n  cell (SDFF_X1) {\n    pin (D) { direction : input; }%s\n  }\n}\n'
@@ -132,6 +244,36 @@ class ScanTestCellTests(unittest.TestCase):
             if label.startswith('scan_'):
                 with self.subTest(fault=label):
                     self.assertTrue(equiv.liberty(None, mutated), label)
+
+    def test_shift_controls_ignore_decoys_and_comments_in_attributes(self):
+        text = (equiv.SHIPPED.parent/'v50/zpdk45_v50_tt_1p00V_27C.lib').read_text()
+        header = '  cell (SDFF_X1) {\n'
+        decoys = ('    /* next_state : "(!SE & D) | (SE & SI)"; */\n    /* related_pin : "CLK"; */\n'
+                  '    // timing_type : rising_edge; when : "SE";\n'
+                  '    note : "escaped \\" } /* pin (Q) { */";\n')
+        mode = 'timing_type : rising_edge;\n        when : "SE";'
+        text = text.replace(header, header + decoys).replace(mode, mode.replace(';\n', '; /* Scan mode */\n'), 1)
+        annotated = scan_attr.inject(text.replace('\n', '\r\n'))
+        measured, _ = equiv._views(annotated)
+        self.assertEqual(equiv.liberty(None, annotated), [])
+        for name, fault in equiv._faults().items():
+            with self.subTest(control=name):
+                self.assertIn(decoys.replace('\n', '\r\n'), fault(measured))
+                self.assertEqual(equiv._liberty_control(name, fault, measured)['observed'], 'FAIL')
+
+    def test_only_the_selected_attribute_value_changes(self):
+        state = '"(!SE & D) | (SE & SI)"'
+        body = (f'other () {{ next_state : {state}; related_pin : "CLK"; }}'
+                f'ff (IQ, IQN) {{ next_state /*}}*/: {state}; }}'
+                'pin (D) { timing () { timing_type : hold_rising; related_pin : "CLK"; }'
+                'timing () { related_pin : // target\n "CLK"; timing_type : setup_rising; }}'
+                'pin (Q) { timing () { when : /* mode */ "SE"; timing_type : rising_edge; }}')
+        text = self.round_trip('library (x) { cell ("SDFF_X1") {' + body + '}}')
+        for name, old, new in (('liberty_next_state_ignores_si', state, '"D"'),
+                               ('liberty_setup_arc_from_si', '"CLK"', '"SI"'),
+                               ('liberty_clock_to_q_mode', '"SE"', '"!SE"')):
+            before, _, after = text.rpartition(old)
+            self.assertEqual(equiv._faults()[name](text), before + new + after)
 
     def test_output_must_drive_the_state_and_tables_must_hold_numbers(self):
         text = equiv.SHIPPED.read_text()
@@ -441,3 +583,43 @@ class HVTSubstitutedCellTests(unittest.TestCase):
             card.write_netlists(work, ['NAND2_X1_HVT'], ('tt',))
             with self.assertRaisesRegex(ValueError, 'ngspice failed|missing delay measurement'):
                 card.measure('NAND2_X1', spec, 'hvt', 'tt', work)
+
+
+class LeakageAndStateRegressionTests(unittest.TestCase):
+    def test_dff_leakage_initializes_each_state_and_rejects_bad_q(self):
+        spec = card.contracts(('DFF_X1',))['DFF_X1']
+        text = card.deck('DFF_X1', spec, 'leak', 'svt', 'tt', '/w')
+        states = [(0, 0), (1, 0), (1, 1), (0, 1)]
+        self.assertEqual([(v['D'], v['CLK']) for v in card.leakage_vectors(spec)], states)
+        fields = re.search(r'VCLK CLK 0 PWL\(([^)]*)\)', text)[1].split()
+        clock = list(zip(map(float, fields[::2]), map(float, fields[1::2])))
+        fields = re.search(r'VD D 0 PWL\(([^)]*)\)', text)[1].split()
+        data = list(zip(map(float, fields[::2]), map(float, fields[1::2])))
+        for k, (q, clk) in enumerate(states):
+            start, sample = k*card.HOLD, (k+.8)*card.HOLD
+            self.assertEqual(next(v for t, v in reversed(data) if t <= start + 1.5e-9), q)
+            changes = [v for (_, prev), (t, v) in zip(clock, clock[1:])
+                       if start + 2*card.EDGE < t < sample and v != prev]
+            self.assertEqual(changes, [1, 0] + [1]*clk)
+            window = f'from={sample:.6g} to={(k+1)*card.HOLD:.6g}'
+            self.assertIn(f'.meas tran q{k} avg v(Q) {window}', text)
+            self.assertIn(f'.meas tran il{k} avg i(VDD) {window}', text)
+        output = '\n'.join(f'il{k} = -1e-9\nq{k} = {q}' for k, q in enumerate((0, 1, 1, 1)))
+        with patch.object(Path, 'write_text'), \
+                patch.object(card, '_run', return_value=CompletedProcess([], 0, output, '')):
+            with self.assertRaisesRegex(ValueError, r'q3=1 V, expected Q=0 with CLK=1'):
+                card.measure('DFF_X1', spec, 'svt', 'tt', '/w')
+
+    def test_liberty_next_state_syntax_and_truth_table(self):
+        def mismatches(expr):
+            cell, = parse(f'library (x) {{ cell (SDFF_X1) {{ ff (IQ, IQN) {{ next_state : "{expr}"; }} }} }}').children('cell')
+            return equiv._state_mismatches(cell)
+
+        for expr in ('(!SE * D) + (SE * SI)', '(!SE D) | (SE SI)', '(!SE & D) | (SE & SI)',
+                     '((!SE)&D)|(SE&SI)', '!SE !!D ^ SE (SI) + 1 ^ 1'):
+            with self.subTest(expr=expr):
+                self.assertEqual(mismatches(expr), [])
+        for expr in ('SE(D)', '2 | D', '', 'D + * SI', '01 | D', 'CLK', '(D', 'D)', 'D!SI'):
+            with self.subTest(expr=expr):
+                self.assertEqual(mismatches(expr), [f'liberty next_state {expr!r} cannot be evaluated'])
+        self.assertIn('liberty next_state SE=0 D=0 SI=1: got 1', mismatches('D | SI'))

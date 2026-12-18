@@ -3,8 +3,9 @@
 """Run a transistor victim, feedback latches and open-loop loads.
 
 The bsource_ks1 backend calibrates latch delay scaling for local supplies
-from 0.70 to 1.00 V. Release 5.5 clamps scaling above 1.00 V. Release 6.0
-extends calibration to 1.10 V. The xspice backend uses fixed latch delays
+from 0.70 to 1.10 V and clamps scaling above 1.10 V. A closed latch
+regenerates a state captured near the clock aperture to a rail with a bounded
+rational-saturated current. The xspice backend uses fixed latch delays
 while logic thresholds and output rail amplitude track the local supply.
 
 The CLI takes a JSON specification with victim (SPICE body), cells (named
@@ -23,6 +24,7 @@ require_python()
 
 import argparse
 from dataclasses import asdict, dataclass, replace
+from graphlib import CycleError, TopologicalSorter
 from hashlib import sha256
 from importlib.metadata import entry_points
 import json
@@ -39,10 +41,50 @@ from tools import zpdk45_mc as spice_io
 _VERSION = 1
 _TERMINALS = ('timing', 'supply', 'victim', 'kickback', 'slew')
 _INCLUDE = re.compile(r'^\s*(\.include|\.inc|\.lib)(?=\s|$)', re.I)
-# A dollar sign inside an unquoted filename is literal.
-_LIBRARY_COMMENT = re.compile(r"""(?:"(?:\\.|[^"\\])*"|'[^']*')|((?://|(?<=\s)\$).*)""")
-_RESERVED = re.compile(r'^(?![^\S\n]*\*).*(?:_zco_|\bzco_(?:level|delay|delay_drop|adc)\b)', re.I | re.M)
+_LIB_SECTION = re.compile(r"""^\.lib\s+(?:"([^"]+)"|'([^']+)'|([^\s"']+))$""", re.I)
+_SOURCE_DRAW = re.compile(r'(?<![^\s,=()"])tr(?:noise|random)(?=[\s,=()+*/^"-])', re.I | re.ASCII)
+# Look inside the opening parenthesis to distinguish waveform literals from prose labels.
+_SOURCE_LITERAL = re.compile(r"""(?<![^\s,=()"])tr(?:noise|random)(?=\s*(?:\(\s*)?(?:[,=+*/^'{\-]|\d|\.\d))""",
+                             re.I | re.ASCII)
+_PARAM_CARD = re.compile(r'^\.par\S*\s+', re.I | re.ASCII)
+_PARAM_NAME = r"""[^\s=,;(){}"']+"""
+_PARAM_PREFIX = re.compile(r'[\w\[\]]+')
+_QUOTED_VALUE = r'''"(?:\\.|[^"\\])*"|'[^']*'|\{[^}]*\}'''
+_INSTANCE_KEY = rf'({_PARAM_PREFIX.pattern})\s*='
+_INSTANCE_ARGS = re.compile(rf'(?<!\S)(?:params:\s*|(?=\(?{_INSTANCE_KEY}))', re.ASCII)
+_INSTANCE_ASSIGNMENT = re.compile(rf'{_INSTANCE_KEY}\s*({_QUOTED_VALUE})?', re.ASCII)
+_INSTANCE_TOKEN = re.compile(rf'{_PARAM_NAME}|[(),]|\s+', re.ASCII)
+_INSTANCE_SEPARATOR = re.compile(r',?\s+|$', re.ASCII)
+_PARAM_ASSIGNMENT = re.compile(
+    rf'("[^"]+"|{_PARAM_NAME})(?:\s*\(([^()]*)\))?\s*=(?!=)\s*', re.ASCII)
+_PARAM_REFERENCE = re.compile(r"""([^\s=,;(){}"'+*/^?:<>!&|%\-]+)(\s*\()?""", re.ASCII)
+_DRAW_NAMES = r'a?gauss|a?unif|sgauss|sunif|rnd|limit'
+_STOCHASTIC = re.compile(rf'\b({_DRAW_NAMES})\s*\(', re.ASCII)
+_BARE_DRAW = re.compile(rf'\b(?:{_DRAW_NAMES}|trnoise|trrandom)\b(?!\s*\()', re.ASCII)
+_TRANSIENT_NAME = re.compile(r'\btr(?:noise|random)\b', re.ASCII)
+_FUNC_NAME_CHARS = r'[\w!$%#?@.\[\]&]'
+_FUNC_NAME = re.compile(rf'{_FUNC_NAME_CHARS}+', re.ASCII)
+_FUNC_CALL = re.compile(rf'({_FUNC_NAME_CHARS}+)\s*\(', re.ASCII)
+_FUNC_CALL_BOUNDARY = re.compile(r'[!?%&]')
+_FUNC = re.compile(rf'^(\.func\S*)\s+({_FUNC_NAME_CHARS}+)\s*\(([^()]*)\)\s*(?:=\s*)?(.+)$',
+                   re.ASCII)
+_CALL_PUNCTUATION = re.compile(r'[(),]')
+# ngspice can remove whitespace next to these function-name characters before expansion.
+_LIMIT_PREFIX = re.compile(rf'{_FUNC_NAME_CHARS}\s*$', re.ASCII)
+_DETERMINISM_ERROR = ('Co-simulation equivalence requires a deterministic SPICE circuit; '
+                      'remove stochastic mismatch draws or use pre-sampled deterministic models')
+_CARD_PREFIX = re.compile(r'^(?:[vi][^\s,=)"]*(?:[\s,=()"]+[^\s,=()"][^\s,=)"]*){2}|'
+                          r'\.(?:subckt|macro)\s+\S+)', re.I | re.ASCII)
+_PWL_NUMBER = r'[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?[a-z]*'
+_PWL_SCALAR = rf"""(?:{_PWL_NUMBER}|"\s*{_PWL_NUMBER}\s*"|\(+\s*{_PWL_NUMBER}\s*\)+|\{{[^{{}}]+\}}|'[^']+')"""
+_PWL_START = re.compile(r'(?<![^\s,=()"])pwl\s*\(\s*', re.ASCII)
+_PWL_FIELD = re.compile(rf'(?:{_PWL_SCALAR}|{_PARAM_NAME})(?=[\s,)])', re.ASCII)
+_PWL_GAP = re.compile(r'[\s,]+', re.ASCII)
+_PWL_END = re.compile(r'\)|(?:r|td)\s*=', re.ASCII)
+_RESERVED = re.compile(r'^(?![^\S\n]*\*).*(?:_zco_|\bzco_(?:level|delay|delay_drop|sat|adc)\b)', re.I | re.M)
 _SHA256 = re.compile(r'[0-9a-f]{64}')
+_SCALAR, _STRING, _SOURCE_STRING = range(3)
+_UNBOUND = (_SCALAR, False)
 _PACKET_STOP_ERROR = 'Switching-current packet extends beyond transient stop'
 
 
@@ -66,7 +108,10 @@ def _backend(backend, paths):
             raise ValueError(f'Cannot read XSPICE module {name!r}: {error}') from error
         if supplied[name] is not None:
             spice_io.check_module(name, supplied[name])
-    if backend != 'bsource_ks1' and all(supplied.get(name) for name in spice_io.PD_MODULES):
+    missing = [name for name in spice_io.PD_MODULES if not supplied.get(name)]
+    if backend == 'xspice' and missing:
+        raise ValueError(f'Explicit xspice backend requires all five PD XSPICE modules; missing {", ".join(missing)}')
+    if backend != 'bsource_ks1' and not missing:
         return 'xspice', tuple((name, supplied[name]) for name in spice_io.PD_MODULES)
     return 'bsource_ks1', ()
 
@@ -168,14 +213,18 @@ def _latches(group, cell, backend):
     if backend == 'bsource_ks1':
         # The capacitor stores a normalized logic level, so the latch follows
         # its local rails even with a stopped clock. The DC-only pull-down
-        # defines startup when closed and carries no current during the hold.
+        # defines startup; a closed latch then regenerates mid-level states
+        # to 0 or 1 (unstable at .5) and carries no current at either rail;
+        # zco_sat keeps that current finite, with restoring sign, outside the rails
+        # and calls no built-in function that a victim .func could shadow.
         conductance = spice_io.number(1e-15 / delay, positive=True)
         gate = f'zco_level(v({clock},{ss}),v({dd},{ss}))'
         data = f'zco_level(v({d},{ss}),v({dd},{ss}))'
         lines.extend((
             f'C{tag}_state {state} 0 1f',
             f'B{tag}_sample 0 {state} I={{{conductance:.17g}/zco_delay(v({dd},{ss}))*'
-            f'({gate}*({data}-v({state}))-(time <= 0 ? (1-{gate})*v({state}) : 0))}}',
+            f'({gate}*({data}-v({state}))+(1-{gate})*(time <= 0 ? -v({state}) : '
+            f'zco_sat(3*v({state})*(1-v({state}))*(2*v({state})-1))))}}',
         ))
     else:
         lines.extend((
@@ -188,17 +237,18 @@ def _latches(group, cell, backend):
             f'A{tag}_dac [{tag}_out] [{state}] {tag}_dac',
             f'.model {tag}_dac dac_bridge(t_rise={delay:.17g} t_fall={delay:.17g})',
         ))
-    # Sense aggregate driver current so delivered charge comes from VDD_LOCAL.
-    lines.extend((
-        f'B{tag}_rail {tag}_rail {ss} V={{max(0,min(1,v({state})))*v({dd},{ss})}}',
-        f'V{tag}_sense {tag}_rail {tag}_drive 0',
-        f'B{tag}_load {dd} {ss} I={{max(0,i(V{tag}_sense))}}',
-    ))
+    # Sense each driver current so delivered charge comes from VDD_LOCAL and
+    # clips per output, independent of how calibration keys group the latches.
+    lines.append(f'B{tag}_rail {tag}_rail {ss} V={{max(0,min(1,v({state})))*v({dd},{ss})}}')
+    senses = []
     for output in group:
-        q = _node(output.q)
+        q, name = _node(output.q), _name(output.name)
         if q.lower() in (dd.lower(), ss.lower()):
             raise ValueError('Latch output must be distinct from the supply rails')
-        lines.append(f'R_zco_{_name(output.name)}_out {tag}_drive {q} {cell.r_drv:.17g}')
+        senses.append(f'max(0,i(V_zco_{name}_sense))')
+        lines.extend((f'V_zco_{name}_sense {tag}_rail _zco_{name}_drive 0',
+                      f'R_zco_{name}_out _zco_{name}_drive {q} {cell.r_drv:.17g}'))
+    lines.append(f'B{tag}_load {dd} {ss} I={{{"+".join(senses)}}}')
     return '\n'.join(lines)
 
 
@@ -211,61 +261,572 @@ class Circuit:
     diagnostic: str | None = None
 
 
+def _spice_characters(line, quotes):
+    quote = ''
+    for i, char in enumerate(line):
+        yield i, char, quote
+        if char in quotes and (not quote or line[i - 1] != '\\'):
+            quote = '' if quote == char else quote or char
+
+
+def _spice_text(line, *, semicolon=True, mask_values=False):
+    depth, text = 0, []
+    # Double quotes delimit source fields. Single quotes delimit expressions.
+    for i, char, quote in _spice_characters(line, "'" if mask_values else "\"'"):
+        if not quote and not mask_values and (char == ';' and semicolon or line.startswith('//', i)
+                                               or char == '$' and (not i or line[i - 1] in ' \t,')):
+            return line[:i]
+        if mask_values:
+            depth = max(0, depth + (not quote and char == '{') - (not quote and char == '}'))
+            text.append(' ' if quote or depth or char in "}'" else char)
+    return ''.join(text) if mask_values else line
+
+
+def _rhs_references(value):
+    if not value.startswith('"'):
+        yield from (name for name, call in _PARAM_REFERENCE.findall(value) if not call)
+
+
+def _eval_rhs(value, lookup):
+    if value.startswith('"'):
+        if _SOURCE_DRAW.search(value):
+            return _SOURCE_STRING
+        return _SCALAR if re.fullmatch(_PWL_NUMBER, value[1:-1].strip(' \t'), re.ASCII) else _STRING
+    return max((lookup(name) for name in _rhs_references(value)), default=_SCALAR)
+
+
+def _parameter_bindings(assignments):
+    for name, bare, value in assignments:
+        bare = bare and not name.startswith('"')
+        name = name.strip('"')
+        if value.startswith('"') and _SOURCE_LITERAL.search(value):
+            raise ValueError(_DETERMINISM_ERROR)
+        yield name, (value, bare)
+        # ngspice can bind just the prefix before punctuation such as a dot.
+        prefix = _PARAM_PREFIX.match(name)
+        if prefix and prefix[0] != name:
+            yield prefix[0], (value, False)
+
+
+def _parameter_assignments(text, *, header=False):
+    """Read assignments outside quotes and grouped expressions on a card."""
+    assignment, depth, start = None, 0, 0
+    for i, char, quote in _spice_characters(text, "\"'"):
+        if quote or i < start:
+            continue
+        if not depth and (not i or text[i - 1].isspace() or text[i - 1] == ','):
+            name_start = i + len('params:') if header and text.startswith('params:', i) else i
+            if match := _PARAM_ASSIGNMENT.match(text, name_start):
+                if assignment:
+                    yield *assignment, text[start:i].rstrip(' \t\v\f,')
+                # An attached comma survives in ngspice's parameter name,
+                # outside the bare-name substitution pass.
+                assignment = (*match.groups(), not i or text[i - 1] != ',')
+                start = match.end()
+                continue
+        depth += (char in '({') - (char in ')}')
+    if assignment:
+        yield *assignment, text[start:].rstrip(' \t\v\f,')
+
+
+def _scalar_bindings(assignments):
+    return dict(_parameter_bindings((name, bare, value) for name, args, bare, value in assignments if args is None))
+
+
+def _bare_value_end(args, start):
+    """Commas and whitespace separate assignments only outside the expression."""
+    end, depth, previous = start, 0, None
+    while token := _INSTANCE_TOKEN.match(args, end):
+        part = token[0]
+        if not depth and (part == ',' or part.isspace()):
+            break
+        if previous == ')' and not part.isspace() and part[0] not in ',)+-*/^%?:<>&|!':
+            raise ValueError(_DETERMINISM_ERROR)
+        if part == '(':
+            depth += 1
+        elif part in (',', ')'):
+            if not depth or previous in ('(', ','):
+                raise ValueError(_DETERMINISM_ERROR)
+            if part == ')':
+                depth -= 1
+        if not part.isspace():
+            previous = part
+        end = token.end()
+    if depth or end == start:
+        raise ValueError(_DETERMINISM_ERROR)
+    return end
+
+
+def _instance_call(statement):
+    """Separate the literal subcircuit name from the entire argument list."""
+    boundary = _INSTANCE_ARGS.search(statement)
+    head = statement[:boundary.start()] if boundary else statement
+    fields = head.split()
+    if '=' in head or len(fields) < 2 or not re.fullmatch(_PARAM_NAME, fields[-1], re.ASCII):
+        raise ValueError(_DETERMINISM_ERROR)
+    if not boundary:
+        return fields[-1], {}
+
+    args = statement[boundary.end():]
+    grouped = args.startswith('(')
+    if grouped:
+        if not args.endswith(')'):
+            raise ValueError(_DETERMINISM_ERROR)
+        args = args[1:-1].rstrip()
+    assignments = []
+    offset = 0
+    while True:
+        assignment = _INSTANCE_ASSIGNMENT.match(args, offset)
+        if not assignment:
+            raise ValueError(_DETERMINISM_ERROR)
+        offset = assignment.end()
+        name, value = assignment.groups()
+        if value is None:
+            end = _bare_value_end(args, offset)
+            value, offset = args[offset:end], end
+        assignments.append((name, True, value))
+        separator = _INSTANCE_SEPARATOR.match(args, offset)
+        if not separator:
+            raise ValueError(_DETERMINISM_ERROR)
+        offset = separator.end()
+        if offset == len(args):
+            break
+    # In ngspice 44.2 the opening '(' stays attached to the first key.
+    # Its default survives, but later whitespace-separated overrides apply.
+    return fields[-1], dict(_parameter_bindings(assignments[1:] if grouped else assignments))
+
+
+def _instance_order(declarations, overrides):
+    # ngspice orders the defaults by dependency level, breaking ties in
+    # declaration order, before substituting the instance arguments.
+    dependencies = {name: {ref for ref in _rhs_references(value) if ref in declarations and ref != name}
+                    for name, (value, _) in declarations.items()}
+    levels = {}
+    try:
+        for name in TopologicalSorter(dependencies).static_order():
+            levels[name] = 1 + max((levels[ref] for ref in dependencies[name]), default=0)
+    except CycleError:
+        # An override can break a cycle. Check the effective bindings below.
+        pass
+    # Numeric arguments are available before any expressions are evaluated.
+    for name, (value, _) in (declarations | overrides).items():
+        if re.fullmatch(_PWL_NUMBER, value.strip("{}'"), re.ASCII):
+            levels[name] = 0
+    return {name: (levels[name], index) for index, name in enumerate(declarations) if name in levels}
+
+
+def _resolve_parameters(bindings, inherited, *, shadowed=None, overrides=None):
+    overrides = overrides or {}
+    order = _instance_order(bindings, overrides) if overrides else {}
+    bindings = bindings | overrides
+    local = {(name, False): value for name, (value, _) in bindings.items()}
+    # A self-read can use an inherited value or a shadowed header default.
+    for name, (value, _) in (shadowed or {}).items():
+        if name not in inherited and name in _rhs_references(bindings[name][0]):
+            local[name, True] = value
+    graph = TopologicalSorter()
+    dependencies = {}
+    for binding, value in local.items():
+        name, _ = binding
+        reads = {}
+        for reference in _rhs_references(value):
+            # An argument that reads a later expression still sees the caller.
+            later = (name in overrides and name in order and reference in order
+                     and order[reference] > order[name])
+            if reference in inherited and (reference == name or later):
+                continue
+            target = reference, reference == name and (name, True) in local
+            if target in local:
+                reads[reference] = target
+        graph.add(binding, *reads.values())
+        dependencies[binding] = reads
+    resolved = {}
+    try:
+        for binding in graph.static_order():
+            reads = dependencies[binding]
+            resolved[binding] = _eval_rhs(local[binding], lambda name: (
+                resolved[reads[name]] if name in reads else inherited.get(name, _UNBOUND)[0]))
+    except CycleError as error:
+        raise ValueError(_DETERMINISM_ERROR) from error
+    return inherited | {name: (resolved[name, False], bare) for name, (_, bare) in bindings.items()}
+
+
+def _call_arguments(text, start):
+    arguments, depth = [], 0
+    for token in _CALL_PUNCTUATION.finditer(text, start):
+        symbol = token[0]
+        if not depth and symbol in ',)':
+            value = text[start:token.start()].strip()
+            if symbol == ',' or value or arguments:
+                arguments.append(value)
+            if symbol == ')':
+                return arguments
+            start = token.end()
+        else:
+            depth += (symbol == '(') - (symbol == ')')
+    raise ValueError(_DETERMINISM_ERROR)
+
+
+def _function_suffixes(name):
+    return tuple(name[boundary.end():] for boundary in _FUNC_CALL_BOUNDARY.finditer(name)
+                 if boundary.end() < len(name))
+
+
+def _function_calls(text):
+    for call in _FUNC_CALL.finditer(text):
+        # ngspice accepts these operator characters in literal function names
+        # and also substitutes formal arguments immediately after them.
+        yield call[1], _function_suffixes(call[1]), call.end()
+
+
+def _check_calls(text, functions, *, source=False):
+    for call in _STOCHASTIC.finditer(text):
+        if call[1] != 'limit' or functions.get('limit') is None or _LIMIT_PREFIX.search(text[:call.start()]):
+            raise ValueError(_DETERMINISM_ERROR)
+        args = _call_arguments(text, call.end())
+        if len(args) != functions['limit'] or not all(args):
+            raise ValueError(_DETERMINISM_ERROR)
+    if source and functions and _TRANSIENT_NAME.search(text):
+        masked = _spice_text(text, mask_values=True)
+        if not _TRANSIENT_NAME.search(masked):
+            return
+        for native, suffixes, start in _function_calls(masked):
+            if any(name in functions for name in (native, *suffixes)) and any(
+                    _TRANSIENT_NAME.search(arg) for arg in _call_arguments(masked, start)):
+                raise ValueError(_DETERMINISM_ERROR)
+
+
+def _check_bound_functions(pending, calls, targets, environments):
+    # An actual argument can name a helper that is invisible until the
+    # caller substitutes it. Keep the scope where each name became available.
+    dependencies = {}
+    while pending:
+        invocation = pending.pop()
+        if invocation in dependencies:
+            continue
+        (binding, scopes), arguments = invocation
+        children = dependencies[invocation] = set()
+        for native, suffixes, start, body, formals in calls[binding]:
+            # A declaration can forward a formal before an invocation binds it.
+            bound = dict.fromkeys(formals, (None, ()))
+            bound.update(zip(formals, arguments))
+            refs = targets(native, suffixes, scopes)
+            formal = next((name for name in (native, *suffixes) if name in bound), None)
+            actual, origin = bound.get(formal, (None, ()))
+            if not refs and actual is None:
+                continue
+            actuals = tuple(bound.get(arg, (arg, ())) for arg in _call_arguments(body, start))
+            if actual is not None:
+                name = native.removesuffix(formal) + actual
+                contexts = (origin, *(scope for scope in scopes if len(scope) > len(origin)))
+                substituted = targets(name, _function_suffixes(name), contexts) if _FUNC_NAME.fullmatch(actual) else ()
+                if _BARE_DRAW.search(actual):
+                    if name != 'limit' or not substituted:
+                        raise ValueError(_DETERMINISM_ERROR)
+                    _, context = substituted[0]
+                    if environments[context].get(name) != len(actuals) or any(arg == '' for arg, _ in actuals):
+                        raise ValueError(_DETERMINISM_ERROR)
+                elif not substituted and any(arg and _BARE_DRAW.search(arg) for arg, _ in actuals):
+                    raise ValueError(_DETERMINISM_ERROR)
+                refs = (*refs, *substituted)
+            for target, context in refs:
+                supplied = tuple((arg, max(context, origin, key=len)) for arg, origin in actuals)
+                children.add((target, supplied))
+        pending.extend(children)
+    try:
+        TopologicalSorter(dependencies).prepare()
+    except CycleError as error:
+        raise ValueError(_DETERMINISM_ERROR) from error
+
+
+def _check_functions(cards, parameters, defaults):
+    environments, visible, calls, direct = {}, {}, {}, set()
+
+    def expansion(binding, scopes):
+        declaration = binding[0]
+        return binding, scopes if declaration == scopes[0] else (declaration, *scopes)
+
+    for scope, statements in cards.items():
+        definitions = []
+        for line in statements:
+            if line.startswith('.func'):
+                if not (match := _FUNC.fullmatch(line)):
+                    raise ValueError(_DETERMINISM_ERROR)
+                definitions.append(match.groups())
+        assignments = parameters[scope] + defaults.get(scope, ())
+        definitions.extend(('.param', name, args, body) for name, args, _, body in assignments if args is not None)
+        # ngspice removes braces and whitespace before expanding function bodies.
+        definitions = [(directive, name, args, re.sub(r'[\s{}]+', '', body, flags=re.ASCII))
+                       for directive, name, args, body in definitions]
+        local = {name: len(parameters.split(',')) if parameters.strip() else 0
+                 for _, name, parameters, _ in definitions}
+        # ngspice accepts other function directives. Require .func for limit.
+        if any(name == 'limit' and directive != '.func' for directive, name, _, _ in definitions):
+            local['limit'] = None
+        functions = environments[scope] = environments.get(scope[:-1], {}) | local
+        bindings = visible[scope] = visible.get(scope[:-1], {}) | {name: (scope, name) for name in local}
+        for _, name, formals, body in definitions:
+            caller = bindings[name]
+            sites = calls.setdefault(caller, [])
+            arguments = tuple(map(str.strip, formals.split(','))) if formals.strip() else ()
+            for native, suffixes, start in _function_calls(body):
+                # Formal substitution can occur before literal macro expansion.
+                if any(name in arguments for name in (native, *suffixes)):
+                    direct.add(caller)
+                sites.append((native, suffixes, start, body, arguments))
+        # ngspice expands known calls in the declaration scope. Unresolved
+        # calls can expand in the scope that first uses the inherited body.
+        roots = {name: expansion(binding, (scope,)) for name, binding in bindings.items()}
+
+        def targets(native, suffixes, scopes):
+            for index, context in enumerate(scopes):
+                if target := visible[context].get(native):
+                    return ((expansion(target, scopes[index:]), context),)
+            return tuple((roots[name], scope) for name in suffixes if name in roots)
+
+        edges, pending = {}, list(roots.values())
+        while pending:
+            caller = pending.pop()
+            if caller in edges:
+                continue
+            binding, scopes = caller
+            edges[caller] = []
+            for native, suffixes, start, body, _ in calls[binding]:
+                refs = tuple(target for target, _ in targets(native, suffixes, scopes))
+                edges[caller].append((refs, start, body))
+                pending.extend(refs)
+        dependencies = {caller: {ref for refs, _, _ in sites for ref in refs} for caller, sites in edges.items()}
+        callable_expansions = set()
+        try:
+            for caller in TopologicalSorter(dependencies).static_order():
+                if caller[0] in direct:
+                    callable_expansions.add(caller)
+                for refs, start, body in edges[caller]:
+                    if callable_expansions.intersection(refs):
+                        callable_expansions.add(caller)
+                        if _BARE_DRAW.search(body) and any(
+                                _BARE_DRAW.search(arg) for arg in _call_arguments(body, start)):
+                            raise ValueError(_DETERMINISM_ERROR)
+        except CycleError as error:
+            raise ValueError(_DETERMINISM_ERROR) from error
+        bound_calls = [(caller, ()) for caller in callable_expansions]
+
+        def check_calls(text, *, source=False):
+            _check_calls(text, functions, source=source)
+            if callable_expansions:
+                for native, suffixes, start in _function_calls(text):
+                    for target, context in targets(native, suffixes, (scope,)):
+                        if target in callable_expansions:
+                            args = _call_arguments(text, start)
+                            if any(_BARE_DRAW.search(arg) for arg in args):
+                                raise ValueError(_DETERMINISM_ERROR)
+                            bound_calls.append((target, tuple((arg, context) for arg in args)))
+
+        for _, _, _, body in definitions:
+            if _TRANSIENT_NAME.search(body):
+                raise ValueError(_DETERMINISM_ERROR)
+            _check_calls(body, functions)
+        for _, args, _, value in assignments:
+            if args is None:
+                check_calls(value)
+        for line in statements:
+            if not (line.startswith('.func') or _PARAM_CARD.match(line)):
+                check_calls(_CARD_PREFIX.sub('', line, count=1), source=line.startswith(('v', 'i')))
+        _check_bound_functions(bound_calls, calls, targets, environments)
+
+
+def _mask_pwl_parameters(values, env, bare_names):
+    """Keep scalar PWL fields distinct from keywords the source parser can see."""
+    masked = list(values)
+    for pwl in _PWL_START.finditer(values):
+        offset, fields, keywords = pwl.end(), 0, []
+        while field := _PWL_FIELD.match(values, offset):
+            scalar = field[0]
+            if scalar.startswith(('{', "'")):
+                expression = scalar[1:-1]
+                if re.search(r"""["']""", expression) or _eval_rhs(expression, lambda name: env.get(name, _UNBOUND)[0]):
+                    break
+            elif (not re.fullmatch(_PWL_NUMBER, scalar.strip('"() \t'), re.ASCII)
+                  and (scalar not in bare_names or env.get(scalar) != (_SCALAR, True))):
+                break
+            if _TRANSIENT_NAME.fullmatch(scalar):
+                if fields == 0:
+                    break
+                keywords.append(field.span())
+            fields += 1
+            offset = field.end()
+            if not (gap := _PWL_GAP.match(values, offset)):
+                break
+            offset = gap.end()
+        if fields >= 4 and fields % 2 == 0 and _PWL_END.match(values, offset):
+            for start, end in keywords:
+                masked[start:end] = '0' * (end - start)
+    return ''.join(masked)
+
+
+def _check_determinism(statements):
+    """Validate each reachable subcircuit in its instance parameter environment."""
+    scope = ()
+    cards, headers = {scope: []}, {}
+    for statement in statements:
+        line = statement.strip().lower()
+        if not line:
+            continue
+        fields = line.split(None, 2)
+        if fields[0] in ('.subckt', '.macro') and len(fields) > 1:
+            scope += (fields[1],)
+            headers[scope] = line if scope not in headers else None
+            cards.setdefault(scope, [])
+        elif fields[0] in ('.ends', '.eom') and scope:
+            scope = scope[:-1]
+        else:
+            cards[scope].append(line)
+
+    parameters = {scope: tuple(assignment for line in statements if (card := _PARAM_CARD.match(line))
+                               for assignment in _parameter_assignments(line[card.end():]))
+                  for scope, statements in cards.items()}
+    defaults = {scope: tuple(_parameter_assignments(_CARD_PREFIX.sub('', line, count=1), header=True))
+                for scope, line in headers.items() if line}
+    _check_functions(cards, parameters, defaults)
+    checked, active, bare_names = set(), set(), {}
+
+    def eval_scope(scope, inherited, overrides):
+        if scope in active:
+            raise ValueError(_DETERMINISM_ERROR)
+        header = _scalar_bindings(defaults.get(scope, ()))
+        body = _scalar_bindings(parameters[scope])
+        bindings = {key: value for key, value in header.items() if key not in body} | body
+        # Bare-name substitution happens in the declaration scope before
+        # expansion. Braced expressions can also read caller-local values.
+        lexical_names = bare_names.get(scope[:-1], set()) | {name for name, (_, bare) in bindings.items() if bare}
+        bare_names[scope] = lexical_names
+        overrides = {name: (value, bindings[name][1]) for name, (value, _) in overrides.items() if name in bindings}
+        shadowed = {name: header[name] for name in header.keys() & body.keys() if name not in overrides}
+        env = _resolve_parameters(bindings, inherited, shadowed=shadowed, overrides=overrides)
+        key = scope, frozenset(env.items())
+        if key in checked:
+            return
+        active.add(scope)
+        for statement in cards[scope]:
+            if statement.startswith(('v', 'i')) and (prefix := _CARD_PREFIX.match(statement)):
+                values = statement[prefix.end():]
+                masked = _mask_pwl_parameters(values, env, lexical_names)
+                if (_SOURCE_DRAW.search(_spice_text(masked, mask_values=True))
+                        or any(env.get(name, _UNBOUND)[0] == _SOURCE_STRING
+                               for name, _ in _PARAM_REFERENCE.findall(values))):
+                    raise ValueError(_DETERMINISM_ERROR)
+            if not statement.startswith('x'):
+                continue
+            name, overrides = _instance_call(statement)
+            parent = scope
+            while parent and parent + (name,) not in headers:
+                parent = parent[:-1]
+            target = parent + (name,)
+            if not headers.get(target):
+                raise ValueError(_DETERMINISM_ERROR)
+            eval_scope(target, env, overrides)
+        active.remove(scope)
+        checked.add(key)
+
+    eval_scope((), {}, {})
+
+
 def _snapshot(circuit):
     """Bind the deck to the library bytes that ngspice will actually read."""
-    libraries, active = {}, set()
+    libraries, contents, active = {}, {}, set()
 
-    def rewrite(body, directory=None):
+    def section_lines(lines, section):
+        first = None
+        for index, line in enumerate(lines):
+            code = _spice_text(line).strip().lower()
+            if first is None:
+                if (match := _LIB_SECTION.fullmatch(code)) and section in match.groups():
+                    first = index
+            elif re.match(r'^\.endl(?=\s|$)', code):
+                return range(first, index + 1)
+        raise ValueError(f'Missing or unterminated SPICE library section {section!r}')
+
+    def rewrite(body, directory=None, section=None):
         # A library can repeat subcircuit names in separate corner sections.
         # ngspice's log checks apply to its expanded, selected netlist.
         spice_io.circuit_body(body, check_subcircuits=directory is None)
         if directory is not None and circuit.backend != 'flat' and _RESERVED.search(body):
             raise ValueError('Reserved co-simulation identifiers in SPICE library')
-        lines = []
-        for line in body.split('\n'):
-            directive = _INCLUDE.match(line)
-            if directive:
+        lines = body.split('\n')
+        selected = range(len(lines)) if section is None else section_lines(lines, section)
+        for index, line in enumerate(lines):
+            if index not in selected:
+                # ngspice reads .inc directives eagerly, even in unused sections.
+                if line.lstrip().lower().startswith('.inc'):
+                    lines[index] = '* ' + line
+                continue
+            if directive := _INCLUDE.match(line):
                 command = directive[1].lower()
-                arguments = _LIBRARY_COMMENT.sub(lambda part: '' if part[1] else part[0], line[directive.end():])
+                arguments = _spice_text(line[directive.end():], semicolon=False)
                 lexer = shlex.shlex(arguments, posix=True)
                 lexer.escape = ''  # Backslashes in SPICE paths are literal.
                 lexer.whitespace_split = True
                 lexer.commenters = ';'
                 args = list(lexer)
                 if command == '.lib' and len(args) == 1:  # Library section definition.
-                    lines.append(line[:directive.end()] + arguments)
+                    lines[index] = line[:directive.end()] + arguments
                     continue
                 if len(args) != (2 if command == '.lib' else 1):
                     raise ValueError(f'Invalid {command} in SPICE body')
                 path = Path(args[0])
-                if not path.is_absolute():
-                    if directory is None:
-                        raise ValueError('SPICE library paths in the circuit must be absolute')
-                    path = directory / path
-                line = ' '.join((command, capture(path), *args[1:]))
-            lines.append(line)
+                if directory is None and not path.is_absolute():
+                    raise ValueError('SPICE library paths in the circuit must be absolute')
+                chosen = args[1].lower() if command == '.lib' else None
+                name = capture(path if directory is None else directory / path, chosen)
+                lines[index] = ' '.join((command, name, *args[1:]))
         return '\n'.join(lines)
 
-    def capture(path):
+    def capture(path, section):
         try:
             resolved = path.resolve(strict=True)
-            if resolved in active:
+            target = resolved, section
+            if target in active:
                 raise ValueError(f'Cyclic SPICE library {path.name!r}')
-            key = (resolved, path.parent)
+            key = (*target, path.parent)
             if key not in libraries:
-                if not resolved.is_file():
-                    raise ValueError(f'Expected a SPICE library file for {path.name!r}')
-                raw = resolved.read_text(encoding='utf-8')
+                if resolved not in contents:
+                    if not resolved.is_file():
+                        raise ValueError(f'Expected a SPICE library file for {path.name!r}')
+                    contents[resolved] = resolved.read_text(encoding='utf-8')
+                raw = contents[resolved]
                 name = spice_io.LIBRARY_NAME.format(len(libraries))
                 libraries[key] = (name, raw, '')
-                active.add(resolved)
-                libraries[key] = (name, raw, rewrite(raw, path.parent))
-                active.remove(resolved)
+                active.add(target)
+                libraries[key] = (name, raw, rewrite(raw, path.parent, section))
+                active.remove(target)
         except (OSError, RuntimeError) as error:
             raise ValueError(f'Cannot read SPICE library {path.name!r}: {error}') from error
         return libraries[key][0]
 
+    def expand(body, section=None):
+        lines = body.split('\n')
+        if section is not None:
+            selected = section_lines(lines, section)
+            lines = lines[selected.start + 1:selected.stop - 1]
+        forced, trailing, directive = False, False, False
+        for line in filter(None, map(str.strip, lines)):
+            joined, forced = forced, line.endswith('\\\\') and (forced or not line.lower().startswith(('*', '$', '.title')))
+            if not (code := _spice_text(line).rstrip()) or code.startswith(('*', '#')) and not joined:
+                continue
+            command, *args = code.lower().split()
+            if command in ('.include', '.inc') and len(args) == 1 or command == '.lib' and len(args) == 2:
+                yield from expand(staged_libraries[args[0]], args[1] if command == '.lib' else None)
+            elif joined or not command.startswith('.title'):
+                new_card = code[0] in '.VvIi' or directive and code[0] in 'Xx'
+                continuation = joined or code.startswith('+') or trailing and not new_card
+                yield (' ' if continuation else '\n') + code.removeprefix('+').rstrip('\\')
+                trailing = code.endswith('\\')
+                if not continuation:
+                    directive = code.startswith('.')
+
     body = rewrite(circuit.body)
+    staged_libraries = {name: text for name, _, text in libraries.values()}
+    _check_determinism(''.join(expand(body)).split('\n'))
     modules = tuple(circuit.modules)
     if bool(modules) != (circuit.backend == 'xspice'):
         raise ValueError('XSPICE modules and circuit backend disagree')
@@ -283,11 +844,13 @@ def compose(victim, cells, latches=(), events=(), *, backend='auto', modules=(),
     mode, libraries = _backend(backend, modules)
     if mode == 'bsource_ks1':
         # Fit the acquisition slowdown to the relative D-to-Q delay of the
-        # project flat latch at 1.00, 0.85 and 0.70 V, with Rdrv and load in place.
+        # project flat latch at 1.10, 1.00, 0.85 and 0.70 V, with Rdrv and load
+        # in place. The speedup above 1.00 V is clamped at 1.10 V.
         definitions = '\n'.join((
             '.func zco_level(s,dd) {max(0,min(1,(s/max(dd,1m)-.45)/.1))}',
-            '.func zco_delay_drop(x) {1+1.18*x+10*x*x}',
-            '.func zco_delay(dd) {zco_delay_drop(max(0,1-dd))}',
+            '.func zco_delay_drop(x) {1+1.18*x+(x<0?-5.2:10)*x*x}',
+            '.func zco_delay(dd) {zco_delay_drop(max(-.1,1-dd))}',
+            '.func zco_sat(u) {u/(1+(u<0?-u:u))}',
         ))
     else:
         definitions = '.model zco_adc adc_bridge(in_low=.45 in_high=.55 rise_delay=1p fall_delay=1p)'
@@ -297,6 +860,7 @@ def compose(victim, cells, latches=(), events=(), *, backend='auto', modules=(),
         if name in names:
             raise ValueError('Duplicate latch name')
         names.add(name)
+        spice_io.number(latch.delay_s, positive=True)
         key = (latch.cell, latch.delay_s, *(_node(node).lower()
                for node in (latch.d, latch.clock, latch.supply, latch.ground)))
         groups.setdefault(key, []).append(latch)
@@ -352,18 +916,21 @@ class Transient:
 
 def _simulate(circuit, analysis, spice, *, libraries=()):
     vectors = analysis.vectors
+    quoted = tuple(f'"{v}"' if '[' in v or ']' in v else v for v in vectors)
+    saved = ' '.join(quoted)
     commands = (f'tran {analysis.step:.17g} {analysis.stop:.17g} 0 {analysis.step:.17g}',
-                'wrdata transient.dat ' + ' '.join(vectors))
-    body = f'{circuit.body}\n.options klu\n.save ' + ' '.join(vectors)
+                f'wrdata transient.dat {saved}')
+    body = f'{circuit.body}\n.options klu\n.save {saved}'
     deck = spice_io._deck(body, commands)
 
     def receive(work, _):
         data = spice_io.read_table(work / 'transient.dat', 'time', vectors)
         time = data[:, 0]
-        if (len(time) < 2 or time[0] != 0 or not np.isclose(time[-1], analysis.stop, rtol=2e-15, atol=0)
-                or np.any(np.diff(time) <= 0)):
+        if len(time) < 2 or not np.isclose(time[-1], analysis.stop, rtol=2e-15, atol=0) or time[-2] >= time[-1]:
             raise ValueError('Incomplete or unordered transient')
         time[-1] = analysis.stop
+        if time[0] != 0 or np.any(np.diff(time) <= 0):
+            raise ValueError('Incomplete or unordered transient')
         return time, dict(zip(vectors, data[:, 1:].T))
 
     start = perf_counter()
@@ -401,8 +968,8 @@ def _supply(signals):
 
 def _delay_diagnostic(circuit, nominal_vdd, supply_max_v, *, stacklevel):
     if (circuit.backend == 'bsource_ks1'
-            and (nominal_vdd > 1.0 or supply_max_v > 1.0 + 1e-6)):
-        warnings.warn('bsource_ks1 delay scaling is clamped above 1.0 V',
+            and (nominal_vdd > 1.1 or supply_max_v > 1.1 + 1e-6)):
+        warnings.warn('bsource_ks1 delay scaling is clamped above 1.1 V',
                       UserWarning, stacklevel=stacklevel)
         return 'bsource_ks1_delay_clamped'
     return circuit.diagnostic

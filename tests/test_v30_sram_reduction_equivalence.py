@@ -9,6 +9,7 @@ from io import StringIO
 from math import inf, nextafter
 import os
 from pathlib import Path
+from random import Random
 import stat
 import subprocess
 import sys
@@ -98,6 +99,7 @@ class RecordingSimulator:
         (path/'circuit.spice').write_bytes(circuit)
         log = f'{corner} simulator output\n'
         (path/'ngspice.log').write_text(log, encoding='ascii')
+        (path/'wave.raw').touch()
         for line in deck.splitlines():
             if line.startswith('wrdata '):
                 (path/line.split()[1]).write_text('test waveform\n', encoding='ascii')
@@ -112,7 +114,7 @@ def comparison(probe=None, *, failed=False, bad_timing=False):
     else:
         metrics = dict(delay_ps=100., slew_ps=20., retention_v=1., write_margin_v=.3, active_energy_fj=1.,
                        standby_energy_fj=1., write_energy_fj=.4, read_energy_fj=.6)
-        read = {str(i): dict(mode='read', cell=True, read=1, bit=1) for i in range(8)}
+        read = readbacks(probe)
     flat = dict(passed=not failed, metrics=metrics, readbacks=read, circuit_sha256='1'*64, deck_sha256='2'*64)
     reduced = deepcopy(flat)
     if failed:
@@ -122,9 +124,14 @@ def comparison(probe=None, *, failed=False, bad_timing=False):
     if bad_timing:
         reduced['metrics']['delay_ps'] -= 3
     reduced['passed'] = True
-    bits = int(probe.member[-1])
     return dict(probe=asdict(probe), trials=[dict(offset_ps=None, flat=flat, reduced=reduced)],
-                estimates={}, coupling_card=None, active_row_retained=True, retained_cell_count=bits + 4)
+                estimates={}, coupling_card=None, active_row_retained=True,
+                retained_cell_count=3 * int(probe.member[-1]), retained_rows=sorted(harness.probe_rows(probe)))
+
+
+def readbacks(probe, *, cell=True):
+    return {str(i): dict(mode=mode, word=word, cell=cell, read=word if mode == 'read' else None)
+            for i, (mode, _, word) in enumerate(harness.probe_stimulus(probe)[0])}
 
 
 def assert_fields(test, record, **expected):
@@ -151,7 +158,7 @@ class ReductionTests(unittest.TestCase):
         self.assertNotIn((6, 0), retained_cells(bundle, 0, 0))
         self.assertNotIn('XXsite60_Mqaccess', reduced.decode('ascii'))
         self.assertIn('Coff_bl_6_0_0 rc0_6 VSS ', reduced.decode('ascii'))
-        self.assertIn('Coff_wl_0_3_0 WL0 VSS ', reduced.decode('ascii'))
+        self.assertNotIn(b'Coff_wl_0_3_0 WL0 VSS ', reduced)
 
     def test_asymmetry_and_renumbering(self):
         bundle = fixture()
@@ -200,7 +207,7 @@ class ReductionTests(unittest.TestCase):
                         initial = dict(node.split('=') for node in initial_line.split()[1:])
                         actual, inactive = stamped_cells(reduced_args[4]), bundle.cells.keys() - flat_args[3]
                         self.assertTrue(result['active_row_retained'])
-                        self.assertEqual(result['retained_cell_count'], bundle.bits + 4)
+                        self.assertEqual(result['retained_cell_count'], 3 * bundle.bits)
                         self.assertEqual(harness.active_row_extra(bundle, probe.row),
                                          tuple((probe.row, lane) for lane in range(bundle.bits)))
                         self.assertTrue(all((probe.row, lane) not in inactive for lane in range(bundle.bits)))
@@ -302,7 +309,7 @@ class ReceiptTests(unittest.TestCase):
             faulty = harness.pair_probe(None, self.root/'fault', bundle, probe, table, harness.UNRETAINED_CONTROL)
         self.assertEqual(harness.aggregate([ordinary])['status'], 0)
         self.assertTrue(ordinary['active_row_retained'])
-        self.assertEqual(ordinary['retained_cell_count'], 8)
+        self.assertEqual(ordinary['retained_cell_count'], 12)
         self.assertFalse(faulty['active_row_retained'])
         self.assertEqual(faulty['retained_cell_count'], 6)
         result = harness.aggregate([faulty])
@@ -312,29 +319,37 @@ class ReceiptTests(unittest.TestCase):
 
     def test_trial_integer_and_json_strictness(self):
         result = comparison()
-        result['trials'][0]['flat']['readbacks']['0']['bit'] = True
-        self.assertRaisesRegex(ValueError, 'Invalid readback evidence', harness.aggregate, [result])
+        result['trials'][0]['flat']['readbacks']['0']['word'] = True
+        with self.assertRaisesRegex(ValueError, 'Invalid readback evidence'):
+            harness.aggregate([result])
         for raw in (b'{"status":1,"status":0}', b'{"value":NaN}', b'{"value":1e99999}', b'{"a":"\xff"}'):
             with self.subTest(raw=raw), self.assertRaises(ValueError):
                 harness.parse(raw)
 
     def test_parent_permissions_and_no_replace(self):
-        output, stage = self.root/'output', self.root/'stage'
-        output.mkdir()
-        stage.mkdir()
-        (output/'original').touch()
-        with harness.directory(self.root) as fd, self.assertRaises(FileExistsError):
-            harness.publish(output, stage.name, fd)
-        self.assertTrue((output/'original').is_file())
-        (self.root/'link').symlink_to(stage)
-        with self.assertRaisesRegex(ValueError, 'Symlink'), harness.directory(self.root/'link'):
-            self.fail('Accepted a symlink')
-        self.root.chmod(0o777)
-        try:
-            with self.assertRaisesRegex(ValueError, 'Untrusted'), harness.directory(self.root):
-                self.fail('Accepted a world-writable parent')
-        finally:
-            self.root.chmod(0o700)
+        with TemporaryDirectory() as path:
+            base = Path(path)
+            output, stage = base/'output', base/'stage'
+            output.mkdir()
+            stage.mkdir()
+            (output/'original').touch()
+            with harness.directory(base) as fd, self.assertRaises(FileExistsError):
+                harness.publish(output, stage.name, fd)
+            self.assertTrue((output/'original').is_file())
+            (base/'link').symlink_to(stage)
+            with self.assertRaisesRegex(ValueError, 'Symlink'), harness.directory(base/'link'):
+                self.fail('Accepted a symlink')
+            base.chmod(0o777)
+            try:
+                with self.assertRaisesRegex(ValueError, 'Untrusted'), harness.output_stage(base/'calibration', calibration=True):
+                    self.fail('Staged calibration under a world-writable parent')
+            finally:
+                base.chmod(0o700)
+
+    def test_wide_probe_stimulus(self):
+        probe = harness.Probe('8x16', 'tt', 0, 0, 1, 'access')
+        _, _, word, before = harness.probe_stimulus(probe)
+        self.assertEqual((word, before, word ^ before), (0x5555, 0xAAAA, 0xFFFF))
 
     def test_receipt_digest_before_schema(self):
         receipt = self.root/harness.RECEIPT
@@ -344,20 +359,30 @@ class ReceiptTests(unittest.TestCase):
         self.assertRaisesRegex(ValueError, 'unexpected fields', harness.verify, receipt)
 
     def test_comparison_exception_publishes_diagnostics(self):
-        with patch('sys.stderr', new_callable=StringIO) as stderr:
-            out = self.root/'output'
-            with harness.directory(out.parent) as parent, self.assertRaisesRegex(ValueError, 'unreadable waveform'):
-                with harness.calibration_stage(out, parent) as stage:
-                    trial = stage/'probe-000/0/flat'
-                    trial.mkdir(parents=True)
-                    (trial/'ngspice.log').write_text('diagnostic\n', encoding='ascii')
-                    (trial/'wave.dat').write_bytes(b'partial')
-                    raise ValueError('unreadable waveform')
-            trial = out/'probe-000/0/flat'
-            self.assertEqual((trial/'ngspice.log').read_text(encoding='ascii'), 'diagnostic\n')
-            self.assertEqual((trial/'wave.dat').read_bytes(), b'partial')
-            self.assertEqual(list(out.parent.iterdir()), [out])
-            self.assertIn('Incomplete calibration diagnostics', stderr.getvalue())
+        for calibration, kind in ((True, 'calibration'), (False, 'probe')):
+            with (self.subTest(calibration=calibration), TemporaryDirectory() as path, redirect_stderr(StringIO()) as stderr,
+                  patch.object(harness, 'trusted_parent', wraps=harness.trusted_parent) as trust):
+                out = Path(path)/'output'
+
+                def calibrate(args):
+                    with harness.output_stage(args.out, calibration=calibration) as stage:
+                        trial = stage/'probe-000/0/flat'
+                        trial.mkdir(parents=True)
+                        (trial/'ngspice.log').write_bytes(b'diagnostic\n')
+                        (trial/'wave.dat').write_bytes(b'partial')
+                        (trial/'wave.raw').write_bytes(b'partial')
+                        (stage/harness.RECEIPT).touch()
+                        raise ValueError('unreadable waveform')
+
+                with patch.object(harness, 'calibrate', side_effect=calibrate):
+                    self.assertEqual(harness.main(['calibrate', '--pdk', path, '--out', str(out)]), 2)
+                self.assertEqual(trust.call_count, 2)
+                self.assertEqual((out/'probe-000/0/flat/ngspice.log').read_bytes(), b'diagnostic\n')
+                self.assertFalse(any(file.suffix in ('.dat', '.raw') for file in out.rglob('*')))
+                self.assertFalse((out/harness.RECEIPT).exists())
+                self.assertEqual(list(out.parent.iterdir()), [out])
+                self.assertIn(f'Incomplete {kind} diagnostics', stderr.getvalue())
+                self.assertIn('unreadable waveform', stderr.getvalue())
 
     def test_constraint_safety_uses_a_shared_trial_inventory(self):
         probe = harness.Probe('4x2', 'tt', 0, 0, 1, 'setup')
@@ -368,9 +393,10 @@ class ReceiptTests(unittest.TestCase):
                 trial = dict(offset_ps=at)
                 for name, threshold in (('flat', 0.), ('reduced', -.5)):
                     passes = at >= threshold
-                    readbacks = {str(i): dict(cell=True, mode='read', read=1, bit=1) for i in range(5)}
-                    readbacks['1']['read'] = int(passes)
-                    trial[name] = dict(passed=passes, metrics={}, readbacks=readbacks,
+                    observed = readbacks(probe)
+                    if not passes:
+                        observed['2']['read'] ^= 1
+                    trial[name] = dict(passed=passes, metrics={}, readbacks=observed,
                                        deck_sha256='1'*64, circuit_sha256='2'*64)
                 results[at] = trial
             return results[at][direction]['passed']
@@ -378,7 +404,7 @@ class ReceiptTests(unittest.TestCase):
         estimates = {name: harness.bisect_constraint(lambda at: measure(name, at), -64., 64.)
                      for name in ('flat', 'reduced')}
         record = dict(probe=asdict(probe), coupling_card=None, estimates=estimates, active_row_retained=True,
-                      retained_cell_count=6, trials=[results[at] for at in sorted(results)])
+                      retained_cell_count=6, retained_rows=[0, 1, 3], trials=[results[at] for at in sorted(results)])
         result = harness.aggregate([record])
         assert_fields(self, result, status=0, false_pass_count=0)
         with self.assertRaisesRegex(ValueError, 'bisection observation'):
@@ -436,7 +462,7 @@ class SpotMatrixTests(unittest.TestCase):
                           model_sha256=digest(sim.models['zpdk45_corner.lib']))
 
         def measure_access(bundle, probe, offset, live, circuit, sim, path, *, flat):
-            deck, _, _, ops, *_ = harness.bench(bundle, probe, offset, live)
+            deck, *_ = harness.bench(bundle, probe, offset, live)
             self.assertIn(f'.lib "zpdk45_corner.lib" {probe.corner}\n.temp {probe.temperature_c}\n', deck)
             self.assertIn('Vsupply vdd 0 1.0', deck)
             sim.run(path, deck, probe.corner, circuit)
@@ -445,10 +471,7 @@ class SpotMatrixTests(unittest.TestCase):
             point = (probe.member, probe.corner, probe.temperature, probe.bit)
             if fault and not flat and point == ('8x4', 'fs', 125, 0):
                 metrics['retention_v'] += .012
-            readbacks = {str(i): dict(cell=passed, mode=mode, bit=(word >> probe.col) & 1,
-                                     read=(word >> probe.col) & 1 if mode == 'read' else None)
-                         for i, (mode, _, word) in enumerate(ops)}
-            return dict(passed=passed, metrics=metrics, readbacks=readbacks,
+            return dict(passed=passed, metrics=metrics, readbacks=readbacks(probe, cell=passed),
                         deck_sha256=digest(deck.encode('ascii')), circuit_sha256=digest(circuit))
 
         def measure_leakage(bundle, probe, live, circuit, sim, path, *, flat, leakage):
@@ -465,7 +488,8 @@ class SpotMatrixTests(unittest.TestCase):
               patch.object(harness, 'access_measure', side_effect=measure_access),
               patch.object(harness, 'off_bitline_measure', side_effect=measure_leakage),
               redirect_stdout(output), redirect_stderr(output)):
-            status = harness.main(['sffs-matrix', '--pdk', str(out.parent/'pdk'), '--out', str(out), '--jobs', '2'])
+            status = harness.main(['sffs-matrix', '--pdk', str(out.parent/'pdk'), '--out', str(out),
+                                   '--jobs', str(min(2, harness.worker_count()))])
         self.assertEqual(status, int(fault), output.getvalue())
         self.assertEqual(harness.verify(out), status)
         return (out/harness.RECEIPT).read_bytes()
@@ -520,7 +544,7 @@ class SpotMatrixTests(unittest.TestCase):
         def bounds(signal, start, stop):
             if signal.startswith('DOUT'):
                 cycle = int(start // harness.PERIOD) - 1
-                bit = (ops[cycle][2] >> probe.col) & 1
+                bit = (ops[cycle][2] >> bundle.contract.port_bits['DOUT'][::-1].index(signal)) & 1
                 return bit, bit
             return 0., 1.
 
@@ -539,13 +563,16 @@ class SpotMatrixTests(unittest.TestCase):
         self.assertTrue(result['readbacks']['6']['cell'])
 
     def test_failing_matrix_probe_keeps_diagnostics(self):
-        out = Path(self.enterContext(TemporaryDirectory()))/'matrix'
-        summary = harness.parse(self.run_matrix(out, fault=True))['payload']['summary']
-        self.assertEqual(summary['false_pass_count'], 0)
-        self.assertEqual(summary['calibration']['band_failures'], ['8x4/fs/125C/r7/c3/q0/access/retention_v'])
-        files = list(out.rglob('wave.dat'))
-        self.assertEqual(len(files), 2)
-        self.assertTrue(all(path.with_name('ngspice.log').is_file() for path in files))
+        with TemporaryDirectory() as root:
+            out = Path(root)/'matrix'
+            summary = harness.parse(self.run_matrix(out, fault=True))['payload']['summary']
+            self.assertEqual(summary['false_pass_count'], 0)
+            label = '8x4/fs/125C/r7/c3/q0/access'
+            self.assertEqual(summary['calibration']['band_failures'], [f'{label}/retention_v'])
+            plan = harness.inventory_report(list(harness.MEMBERS), list(harness.SFFS_CORNERS), False, sffs_matrix=True)
+            index = next(i for i, (_, probe) in enumerate(plan) if probe.label == label)
+            self.assertTrue((out/f'probe-{index:03d}/0/reduced/ngspice.log').is_file())
+            self.assertFalse(any(file.suffix in ('.dat', '.raw') for file in out.rglob('*')))
 
     def test_sffs_receipt_hash_seed_parity(self):
         script = """
@@ -924,18 +951,21 @@ class A2ReplayTests(unittest.TestCase):
             inputs[member] = {'loaded.spice': circuit_hash}
             metadata = dict(freeze_sha256='1'*64, collection_sha256='2'*64, loaded_spice_sha256=circuit_hash,
                             cases=2, shard_sha256={shard: '3'*64 for shard in shard_inventory})
-            _, evidence = measure(None, bundle.contract, None)
-            archived[member] = metadata, {filenames[0]: dict(evidence=evidence),
+            evidence = timing_evidence(bundle.contract, 100.)
+            archived[member] = metadata, {filenames[0]: dict(evidence=dict(evidence, energy_fj=dict(write=10., read=20.))),
                                           filenames[1]: dict(primary_case=asdict(cases[0]), offset_ps=None,
                                                              passed=member == '8x2', evidence=evidence)}
             tables[member, 'tt', 27] = stamps(bundle)
 
+        def measure(path, contract, plan):
+            return True, timing_evidence(contract, 100.) | {'energy_fj': dict(write=10., read=20.)}
+
         def independent(path, contract, plan):
             self.assertEqual((path/'spice.log').read_bytes(), (path/'ngspice.log').read_bytes())
             self.assertIn('wrdata waveform.dat', (path/'bench.cir').read_text(encoding='ascii'))
-            return measure(path, contract, plan)
+            return True, timing_evidence(contract, 100.)
 
-        with (TemporaryDirectory() as root, ThreadPoolExecutor(max_workers=2) as pool,
+        with (TemporaryDirectory() as root, ThreadPoolExecutor(max_workers=min(2, harness.worker_count())) as pool,
               patch.object(harness.sweep, 'inventory', return_value=shard_inventory),
               patch.object(harness.sweep, 'measure', side_effect=measure),
               patch.object(harness.sweep, 'independent_evidence', side_effect=independent)):
@@ -943,6 +973,12 @@ class A2ReplayTests(unittest.TestCase):
             harness.validate_a2_report(report, inputs, ['tt'])
             with self.assertRaisesRegex(ValueError, 'incorrect A2 comparison inventory'):
                 harness.validate_a2_report(report, inputs, ['ss'])
+            empty = deepcopy(report)
+            row = empty['8x2']['comparisons'][1]
+            row.update(flat={}, reduced={})
+            row['trials'][0].update(flat=False, reduced=False)
+            with self.assertRaisesRegex(ValueError, 'missing or invalid A2 read timing'):
+                harness.validate_a2_report(empty, inputs, ['tt'])
             case_id = Path(filenames[1]).stem
             failed = Path(root)/f'a2-8x4-{case_id}/0'
             self.assertEqual(list(Path(root).rglob('*.dat')), [failed/'waveform.dat'])
@@ -952,6 +988,10 @@ class A2ReplayTests(unittest.TestCase):
             status=1, false_pass_count=1, false_passes=[f'8x4/{case_id}'], band_failures=[], failures=[])
         summary = harness.summarize(dict(comparisons={'calibration': [comparison()]}, a2=report, slice_control=None))
         assert_fields(self, summary, status=1, false_pass_count=1)
+
+
+def timing_evidence(contract, delay):
+    return {'timing': {pin: dict(delay_ps=delay, transition_ps=20.) for pin in contract.port_bits['DOUT']}}
 
 
 class DistributedA2Tests(unittest.TestCase):
@@ -973,11 +1013,16 @@ class DistributedA2Tests(unittest.TestCase):
                 ('loaded.spice', 'port-nodes.json', 'loads.json', 'core.gds', 'core.cdl'), digest(bundle.circuit))
             self.inputs[member]['contract'] = contract.sha256
             pin = contract.port_bits['DIN'][-1]
+            max_load = harness.sweep.max_load_ff(contract)
+            reads = harness.sweep.inventory(contract)['read-tt']
+            limit_read = next(case for case in reads if case.load_ff == max_load)
+            extended_read = next(case for case in reads if case.load_ff > max_load)
             self.inventories[member] = {
                 'setup-tt': [harness.sweep.Case('setup', 'tt', pin=pin, mode='write', direction='rise')],
                 'read-ss': [harness.sweep.Case('read', 'ss', word=1)],
-                'read-tt': [harness.sweep.Case('read', 'tt', word=2)],
-                'hold-tt': [harness.sweep.Case('hold', 'tt', pin=pin, mode='write', direction='fall')]}
+                'read-tt': [limit_read, extended_read],
+                'hold-tt': [harness.sweep.Case('hold', 'tt', pin=pin, mode='write', direction='fall')],
+            }
             self.seal_member(member, bundle, self.inventories[member])
         stack.enter_context(patch.object(harness, 'Simulator', return_value=self.sim))
         stack.enter_context(patch.object(harness, 'capture_bundle',
@@ -994,9 +1039,34 @@ class DistributedA2Tests(unittest.TestCase):
     def frozen_inputs(sim, member, bundle, inputs):
         return {'tt': {'circuit': inputs['loaded.spice']}}
 
-    @staticmethod
-    def timing(contract, delay):
-        return {'timing': {pin: dict(delay_ps=delay, transition_ps=20.) for pin in contract.port_bits['DOUT']}}
+    def timing(self, contract, case, delay):
+        sweep = harness.sweep
+        if case.load_ff <= sweep.max_load_ff(contract):
+            return dict(timing_evidence(contract, delay), beyond_maximum_load=False,
+                        energy_fj=dict(write=10., read=20.))
+        plan = sweep.plan_for(contract, case)
+        period = plan.point.period_ps
+        t5, t6 = 5 * period, 6 * period
+        times = (0, t5-10, t5+10, t5+delay-10, t5+delay+10, 5.4*period, 5.6*period,
+                 t6-10, t6+10, t6+delay-10, t6+delay+10, plan.end_ps)
+        clocks = (0, 0, 1, 1, 1, 1, 0, 0, 1, 1, 1, 1)
+        words = (plan.before,)*4 + (plan.after,)*6 + (plan.neighbor_data,)*2
+        pins = sweep.observed_pins(contract, plan)
+        nodes = sweep._spice_nodes(contract)
+        voltage = sweep.corner_conditions(plan.point.corner)[0]
+        samples = ['time ' + ' '.join(f'v({nodes[pin]})' for pin in pins)]
+        for at, clock, word in zip(times, clocks, words, strict=True):
+            bits = sweep.word_bits(pins[1:], word)
+            levels = (clock, *(bits[pin] for pin in pins[1:]))
+            samples.append(f'{at*1e-12:.17g} ' + ' '.join(str(bit*voltage) for bit in levels))
+        with TemporaryDirectory() as raw:
+            path = Path(raw)
+            (path/'waveform.dat').write_text('\n'.join(samples) + '\n', encoding='ascii')
+            (path/'supply.dat').write_text(f'time i(vsupply)\n0 -1e-5\n{plan.end_ps*1e-12:.17g} -1e-5\n',
+                                          encoding='ascii')
+            passed, evidence = sweep.measure(path, contract, plan)
+        self.assertTrue(passed)
+        return evidence
 
     def seal_member(self, member, bundle, inventory):
         base = self.store/harness.MEMBERS[member].lower()
@@ -1009,7 +1079,7 @@ class DistributedA2Tests(unittest.TestCase):
             (path/'freeze.json').write_bytes(frozen)
             for case in cases:
                 data = (harness.bisect_constraint(lambda at: at >= 10., *harness.sweep.search_range(case))
-                        if case.kind in harness.A2_CONSTRAINTS else dict(evidence=self.timing(bundle.contract, 100.)))
+                        if case.kind in harness.A2_CONSTRAINTS else dict(evidence=self.timing(bundle.contract, case, 100.)))
                 record = dict(case=asdict(case), **data)
                 harness.sweep.case_path(path, case).write_bytes(harness.canonical(record))
                 samples.append(record)
@@ -1026,7 +1096,7 @@ class DistributedA2Tests(unittest.TestCase):
             (path/name).touch()
         if case.kind in harness.A2_CONSTRAINTS:
             return offset >= 10., None
-        return True, self.timing(bundle.contract, 100. + .5*case.word)
+        return True, self.timing(bundle.contract, case, 100.5)
 
     def command(self, *args):
         with redirect_stdout(StringIO()), redirect_stderr(StringIO()) as errors:
@@ -1040,7 +1110,7 @@ class DistributedA2Tests(unittest.TestCase):
 
     def run_job(self, job_id):
         return self.command('run-a2-shard', '--plan', self.plan, '--shard-id', job_id, '--pdk', self.pdk,
-                            '--a2-store', self.store, '--out', self.shards/job_id, '--jobs', 2)
+                            '--a2-store', self.store, '--out', self.shards/job_id, '--jobs', min(2, harness.worker_count()))
 
     def reduce_fixture(self, *extra):
         return self.command('reduce-a2', '--plan', self.plan, '--shards-dir', self.shards, '--out', self.out, *extra)
@@ -1096,10 +1166,59 @@ class DistributedA2Tests(unittest.TestCase):
         self.assertEqual(harness.canonical(payload['summary']), harness.canonical(harness.a2_summary(direct)))
         self.assertEqual(payload['summary']['false_pass_count'], 0)
         self.assertEqual(payload['summary']['constraint_stats']['total_constraints'], 4)
+        for member in harness.A2_MEMBERS:
+            extended = self.inventories[member]['read-tt'][1]
+            case_id = harness.sweep.case_path(Path(), extended).stem
+            row, = [row for row in payload['a2'][member]['comparisons'] if row['case_id'] == case_id]
+            for side in ('flat', 'reduced'):
+                values = row[side]
+                for pin in self.bundles[member].contract.port_bits['DOUT']:
+                    self.assertIn(f'delay_ps/{pin}', values)
+                    self.assertIn(f'slew_ps/{pin}', values)
+                self.assertAlmostEqual(values['write_energy_fj'], 20.)
+                self.assertAlmostEqual(values['read_energy_fj'], 20.)
+                self.assertAlmostEqual(values['active_energy_fj'], 40.)
+            self.assertEqual(row['flat'].keys(), row['reduced'].keys())
         payload['summary']['constraint_stats']['spices_saved'] += 1
         receipt.write_bytes(harness.seal(payload))
         self.assertEqual(self.command('verify', '--receipt', self.out), 2)
         self.assertIn('Receipt summary differs', self.diagnostic)
+
+    def test_requires_case_specific_evidence_at_and_beyond_maximum_load(self):
+        plan = self.run_jobs('--members', '8x2')
+        limit, extended = self.inventories['8x2']['read-tt']
+        limit_id, extended_id = (harness.sweep.case_path(Path(), case).stem for case in (limit, extended))
+        job_id, = [name for name, job in plan['jobs'].items() if extended_id in job['case_ids']]
+        path = self.shards/job_id/harness.SHARD_RESULT
+        raw = path.read_bytes()
+        pin = self.bundles['8x2'].contract.port_bits['DOUT'][0]
+        for case_id, missing, diagnostic in (
+                (limit_id, ('write_energy_fj',), 'phase energy'),
+                (extended_id, ('write_energy_fj',), 'phase energy'),
+                (extended_id, ('read_energy_fj',), 'phase energy'),
+                (extended_id, ('active_energy_fj',), 'phase energy'),
+                (extended_id, harness.ACTIVE_ENERGY_METRICS, 'phase energy'),
+                (extended_id, (f'delay_ps/{pin}',), 'read timing')):
+            with self.subTest(case_id=case_id, missing=missing):
+                shard = harness.parse(raw)['payload']
+                row, = [row for row in shard['comparisons'] if row['case_id'] == case_id]
+                for side in ('flat', 'reduced'):
+                    for key in missing:
+                        del row[side][key]
+                path.write_bytes(harness.canonical(harness.sealed_document('shard', shard)))
+                self.assertEqual(self.reduce_fixture(), 2)
+                self.assertIn(f'missing or invalid A2 {diagnostic}', self.diagnostic)
+                self.assertFalse(self.out.exists())
+        shard = harness.parse(raw)['payload']
+        row, = [row for row in shard['comparisons'] if row['case_id'] == extended_id]
+        row['reduced']['write_energy_fj'] += 2.
+        row['reduced']['read_energy_fj'] -= 2.
+        path.write_bytes(harness.canonical(harness.sealed_document('shard', shard)))
+        self.assertEqual(self.reduce_fixture(), 1, self.diagnostic)
+        self.assertEqual(self.command('verify', '--receipt', self.out), 1, self.diagnostic)
+        summary = harness.parse((self.out/harness.RECEIPT).read_bytes())['payload']['summary']
+        self.assertEqual(summary['band_failures'], [f'8x2/{extended_id}/read_energy_fj',
+                                                    f'8x2/{extended_id}/write_energy_fj'])
 
     def test_warm_fallback_shards_reduce_and_verify_with_both_endpoint_flips(self):
         def shifted_trial(sim, path, bundle, case, offset, table, **kwargs):
@@ -1132,8 +1251,10 @@ class DistributedA2Tests(unittest.TestCase):
         self.assert_reduce_refused()
         duplicate.rmdir()
         result = path/harness.SHARD_RESULT
-        result.write_bytes(result.read_bytes().replace(b'"schema":1', b'"schema":2'))
-        self.assert_reduce_refused('shard digest mismatch')
+        result.write_bytes(result.read_bytes().replace(b'"schema":3', b'"schema":1'))
+        self.assertEqual(self.reduce_fixture(), 2)
+        self.assertIn('shard digest mismatch', self.diagnostic)
+        self.assertFalse(self.out.exists())
 
     def test_false_pass_shard_and_receipt_fail_with_diagnostics(self):
         def faulty_trial(sim, path, bundle, case, offset, table, **kwargs):
@@ -1150,7 +1271,7 @@ class DistributedA2Tests(unittest.TestCase):
             self.assertEqual(self.run_job(job_id), int(fails), self.diagnostic)
             if fails:
                 diagnostics = self.shards/job_id/f'a2-8x2-{setup}'/'0'
-                self.assertTrue((diagnostics/'waveform.dat').exists())
+                self.assertFalse(any(file.suffix in ('.dat', '.raw') for file in (self.shards/job_id).rglob('*')))
                 self.assertTrue((diagnostics/'ngspice.log').exists())
         self.assert_reduced_receipt(1)
         payload = harness.parse((self.out/harness.RECEIPT).read_bytes())['payload']
@@ -1227,3 +1348,41 @@ finally:
                    for seed in ('1', '42')]
         self.assertEqual(len(results[0].stdout.splitlines()), 8)
         self.assertEqual(results[0].stdout, results[1].stdout)
+
+
+class DistributedStorageTests(unittest.TestCase):
+    @staticmethod
+    def bundle():
+        bundle = fixture('8x2', additional=(
+            'Rtap Q60 rc10_1 9', 'Rlink rc10_1 rc99_1 2', 'Ctap rc99_1 VSS 0.3f',
+            'Rbtap QB60 rc10_2 3', 'Cbtap rc10_2 VSS 0.5f',
+            'Rbranch_a Q60 rc10_3 4', 'Rbranch_b Q60 rc99_3 4',
+            'Rleaf_a rc10_3 rc10_4 6', 'Rleaf_b rc99_3 rc99_4 6',
+            'Cleaf_a rc10_4 0 0.1f', 'Cleaf_b rc99_4 0 0.1f',
+        ))
+        raw = bundle.circuit
+        for label in ('Mqup', 'Mqdown', 'Mqbup', 'Mqbdown'):
+            line = bundle.cells[6, 0][label].line.encode('ascii')
+            raw = raw.replace(line, line.replace(b' Q60 ', b' rc99_1 ').replace(b' QB60 ', b' rc10_2 '))
+        return bind(raw, bundle.aliases, bundle.contract)
+
+    def test_distributed_storage_template_is_canonical(self):
+        bundle = self.bundle()
+        template = cell_template(bundle, (6, 0))
+        self.assertRegex(template, r'XMqdown q_wire\d+ qb_wire\d+ 0 0 nfet_core_x')
+        self.assertRegex(template, r'XMqbup qb_wire\d+ q_wire\d+ vdd vdd pfet_core_x')
+        header, *cards, footer = bundle.circuit.splitlines(keepends=True)
+        rename = {b'rc10_1': b'rc99_1', b'rc99_1': b'rc10_1', b'rc10_3': b'rc99_3', b'rc99_3': b'rc10_3'}
+        renamed = [b' '.join(rename.get(word, word) for word in card.split()) + b'\n' for card in cards]
+        Random(19).shuffle(renamed)
+        isomorphic = bind(b''.join([header, *renamed, footer]), bundle.aliases, bundle.contract)
+        self.assertEqual(cell_template(isomorphic, (6, 0)), template)
+        key = digest(template.encode('ascii'))
+        self.assertEqual(digest(cell_template(isomorphic, (6, 0)).encode('ascii')), key)
+        for before, after in ((b'rc10_1 rc99_1 2', b'rc10_1 rc99_1 5'),
+                              (b'rc10_1 rc99_1 2', b'Q60 rc99_1 2')):
+            changed = bind(bundle.circuit.replace(before, after), bundle.aliases, bundle.contract)
+            self.assertNotEqual(digest(cell_template(changed, (6, 0)).encode('ascii')), key)
+        reduced = reduce_path(isomorphic, 0, 0, 'tt', stamps(bundle), opposing_q=(0, 1))
+        self.assertIn(b'Coff_bl_6_0_0 ', reduced)
+        self.assertNotIn(b'XXsite60_Mqdown ', reduced)

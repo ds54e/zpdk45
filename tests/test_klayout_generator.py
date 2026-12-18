@@ -75,12 +75,15 @@ class GeneratorTest(unittest.TestCase):
         self.assertIn('errors.output("PRJ.DENSITY.2", "warning: density_max")', deck)
 
     def test_release_after_all_rule_tags_changes_only_report_title(self):
-        deck = self.outputs['drc/zpdk45.drc']
-        expected = re.sub(r'(?m)^report\("zpdk45 v[0-9]+\.[0-9]+ DRC", \$report\)$',
-                          'report("zpdk45 v99.0 DRC", $report)', deck)
-        self.assertNotEqual(deck, expected)
-        with patch('generators.klayout.generate.KIT_RELEASE', (99, 0)):
-            self.assertEqual(render(self.doc)['drc/zpdk45.drc'], expected)
+        for earlier, later in (((4, 5), (5, 5)), ((6, 0), (99, 0))):
+            with self.subTest(earlier=earlier, later=later):
+                with patch('generators.klayout.generate.KIT_RELEASE', earlier):
+                    deck = render(self.doc)['drc/zpdk45.drc']
+                expected = deck.replace(f'report("zpdk45 v{earlier[0]}.{earlier[1]} DRC", $report)',
+                                        f'report("zpdk45 v{later[0]}.{later[1]} DRC", $report)')
+                self.assertNotEqual(deck, expected)
+                with patch('generators.klayout.generate.KIT_RELEASE', later):
+                    self.assertEqual(render(self.doc)['drc/zpdk45.drc'], expected)
 
     def test_all_layer_purposes_and_map(self):
         lyp = ET.fromstring(self.outputs['tech/zpdk45.lyp'])
@@ -191,6 +194,26 @@ class GeneratorTest(unittest.TestCase):
         self.assertEqual(um(70), '0.07')
         self.assertEqual(um(0), '0.0')
         self.assertIn('warning: density_min', deck)
+
+    def test_legacy_wide_space_uses_strict_width_and_projection(self):
+        deck = render({**self.doc, 'kit_version': (5, 5)})['drc/zpdk45.drc']
+        self.assertNotIn('wide_space_v60(', deck)
+        lines = deck.splitlines()
+        rules = [r for r in reached_rules(self.doc) if r['kind'] == 'wide_space']
+        self.assertTrue(rules)
+        for rule in rules:
+            with self.subTest(rule=rule['id']):
+                line = next(line for line in lines if f'errors.output("{rule["id"]}"' in line)
+                self.assertNotIn('width >=', line)
+                self.assertNotIn('projecting >=', line)
+                c = rule['conditions']
+                width = um(c['width_gt_nm'])
+                length = um(c['length_gt_nm'])
+                layer = rule['layers'][0] + '_with_fill'
+                spacing = um(rule['value'], rule['unit'])
+                self.assertIn(f'wide_candidates({layer}, {width}, {length})'
+                              f'.drc(width > {width}).first_edges.separation('
+                              f'{layer}.edges, {spacing}, projection, projecting > {length})', line)
 
     def test_mutated_rule_value_is_detected_negative_control(self):
         changed = copy.deepcopy(self.doc)
@@ -462,6 +485,28 @@ class GeneratorTest(unittest.TestCase):
         self.assertEqual(union_area([(0,0,60,100),(40,0,100,100)],(0,0,100,100)),10000)
         self.assertEqual(expected_density([],self.doc),[])
 
+    def test_density_geometry_rejects_invalid_boxes(self):
+        from checks.drc.density_oracle import expected_density, geometry
+
+        for box in ((50000, 50000, 0, 0), (0, 0, 0, 50000),
+                    (0, 0, 50000, 0), (0, 0, 50000), (0, 0, 50000, 50000, 1)):
+            for evaluate in (geometry, expected_density):
+                with self.subTest(box=box, evaluate=evaluate.__name__), self.assertRaises(ValueError):
+                    evaluate([('metal1', *box)], self.doc)
+
+    def test_density_marker_requires_four_complete_grid_points(self):
+        from checks.drc.density_oracle import rectangle_from_marker
+
+        rectangle = 'polygon: (0,0;1e-3,0;1e-3,10;0,10)'
+        self.assertEqual(rectangle_from_marker({'values': [rectangle]}, 0.0005), (0, 0, 2, 20000))
+        signed = 'polygon:\t( -2.5e-1, 0 ; 1.5E+2,0;1.5E+2,10;-2.5e-1,10 )'
+        self.assertEqual(rectangle_from_marker({'values': [signed]}, 0.0005), (-500, 0, 300000, 20000))
+        for value in ('polygon: (0,0;10,0/10,10;0,10)', rectangle + ' garbage',
+                      rectangle.replace('1e-3', '1e'), rectangle.replace('1e-3', '1e-4'),
+                      rectangle.replace('1e-3', '0.00100000000000000000000000000001')):
+            with self.subTest(value=value), self.assertRaises(AssertionError):
+                rectangle_from_marker({'values': [value]}, 0.0005)
+
     def test_density_boundary_oracle_matches_all_hand_expectations(self):
         sys.path.insert(0,str(ROOT/'checks/drc'))
         from density_oracle import boundary_controls, expected_density, geometry, hand_counter, to_dbu, validate_boundary_hand_expectations
@@ -559,6 +604,9 @@ class GeneratorTest(unittest.TestCase):
             specification = case(rules[identifier],True,delta,self.doc)
             self.assertEqual(specification['expected'],[identifier])
             self.assertEqual(specification['entailed'],{})
+        for delta in (float('nan'), float('inf'), -float('inf')):
+            with self.assertRaisesRegex(ValueError, 'positive and finite'):
+                case(rules['METAL3.4'], True, delta, self.doc)
 
 
     def test_self_injection_regression_markers_match_hand_computed_facing_edges(self):
@@ -571,3 +619,224 @@ class GeneratorTest(unittest.TestCase):
             wrong = value.replace('50.075','50.08') if rule=='CONTACT.6' else value.replace('50.955','50.96')
             with self.assertRaises(AssertionError):
                 verify_regression_edges([{'rule':rule,'values':[wrong]}],rule,delta)
+
+    def test_marker_counts_and_regions_reject_colocated_control_markers(self):
+        from checks.drc.fixtures import case, write_layout
+        from checks.drc.runtime import invoke, items
+        from checks.drc.verify import marker_center, verify
+
+        rules = {rule['id']: rule for rule in self.doc['rules.json']['rules']}
+        fixtures = [case(rules[rule], True, doc=self.doc, variant=variant)
+                    for rule, variant in (('PRJ.VT.1', 'io-double'), ('PRJ.VTH.3', 'top'),
+                                          ('PRJ.VT.1', 'io-shared-well'), ('PRJ.VT.1', 'io-near-orphan'))]
+        with tempfile.TemporaryDirectory() as directory:
+            deck, layout, report = (Path(directory)/name for name in ('check.drc', 'input.gds', 'output.lyrdb'))
+            deck.write_text(self.outputs['drc/zpdk45.drc'])
+            locations = write_layout(fixtures, layout, self.doc)
+            invoke(deck, layout, report)
+            markers = items(report)
+        verify(markers, locations)
+        controls = ((54, 50.5), (150.215, 50.045), (252.09, 50.5), (350.09, 50.5))
+        for location, (x, y) in zip(locations, controls, strict=True):
+            rule = location['rule']
+            fault = next(marker for marker in markers if marker['rule'] == rule
+                         and location['bbox_um'][0] <= marker_center(marker)[0] < location['bbox_um'][2])
+            control = dict(fault, values=[f'point: {x},{y}'])
+            with self.subTest(case=location['case_id']), self.assertRaises(AssertionError) as failure:
+                verify(markers + [control], locations)
+            mismatch, = json.loads(str(failure.exception))['case_mismatches']
+            self.assertEqual(mismatch['count_mismatches'][rule]['observed'], 2)
+            self.assertEqual(mismatch['misplaced_markers'][0]['center_um'], [x, y])
+            with self.assertRaisesRegex(AssertionError, 'misplaced_markers'):
+                verify([m for m in markers if m != fault] + [control], locations)
+            with self.assertRaisesRegex(AssertionError, 'count_mismatches'):
+                verify(markers + [fault], locations)
+
+        location = dict(locations[0], forbidden_bboxes_um=[(53, 50, 55, 51)])
+        del location['target_bbox_um'], location['expected_counts']
+        with self.assertRaisesRegex(AssertionError, r'54\.0, 50\.5'):
+            verify([dict(rule=location['rule'], values=['point: 54,50.5'])], [location])
+
+    def test_hvt_identity_rejects_moving_or_removing_the_legal_gate_marker(self):
+        from checks.drc.fixtures import write_layout
+        from checks.drc.hvt import public_cases
+        from checks.drc.runtime import invoke, items
+        from checks.drc.verify import in_box, marker_center, verify
+
+        rule = 'PRJ.VT.1'
+        fixtures = [fixture for fixture in public_cases(self.doc, True) if fixture['rule'] == rule]
+        original = fixtures[0]
+        self.assertEqual(original['case_id'], rule)
+        shapes = [shape for shape in original['shapes'] if shape[0] != 'vtg']
+        with tempfile.TemporaryDirectory() as directory:
+            deck, layout, report = (Path(directory)/name for name in ('check.drc', 'input.gds', 'output.lyrdb'))
+            deck.write_text(self.outputs['drc/zpdk45.drc'])
+            locations = write_layout(fixtures, layout, self.doc)
+            invoke(deck, layout, report)
+            markers = items(report)
+            verify(markers, locations)
+            spacing = 'PRJ.VTH.2'
+            for variant in ('split', 'double', 'intrusion'):
+                location = next(loc for loc in locations if loc['case_id'] == f'{rule}.{variant}')
+                faults = [m for m in markers if m['rule'] == spacing
+                          and in_box(marker_center(m), location['bbox_um'])]
+                x, y = location['bbox_um'][0] + 50.215, location['bbox_um'][1] + 50.130
+                control = dict(faults[0], values=[f'point: {x},{y}'])
+                for substitute in (False, True):
+                    with self.subTest(variant=variant, substitute=substitute):
+                        mutated = [m for m in markers if not (substitute and m in faults)] + [control]
+                        with self.assertRaises(AssertionError) as failure:
+                            verify(mutated, locations)
+                        mismatch, = json.loads(str(failure.exception))['case_mismatches']
+                        misplaced, = mismatch['misplaced_markers']
+                        self.assertEqual((misplaced['rule'], misplaced['center_um']), (spacing, [x, y]))
+            for replacement, centers in (([('vtg', 49990, 49990, 50060, 50100)], [(50.215, 50.045)]),
+                                         ([], [(50.025, 50.045), (50.215, 50.045)])):
+                write_layout([dict(original, shapes=shapes + replacement)], layout, self.doc)
+                invoke(deck, layout, report)
+                markers = items(report)
+                self.assertEqual(sorted(marker_center(m) for m in markers if m['rule'] == rule), centers)
+                with self.assertRaises(AssertionError) as failure:
+                    verify(markers, locations[:1])
+                mismatch, = json.loads(str(failure.exception))['case_mismatches']
+                self.assertEqual([m['center_um'] for m in mismatch['misplaced_markers']], [[50.215, 50.045]])
+
+    def test_marker_cell_owns_right_and_top_tile_borders(self):
+        from checks.drc.verify import verify
+
+        rule = 'METAL1.1'
+        first = dict(rule=rule, case_id='first', cell='C0', expected=[rule], bbox_um=(0, 0, 100, 100))
+        right = dict(first, case_id='right', cell='C1', expected=[], bbox_um=(100, 0, 200, 100))
+        above = dict(first, case_id='above', cell='C2', expected=[], bbox_um=(0, 100, 100, 200))
+        locations = [first, right, above]
+        for x, y in ((100, 20), (20, 100), (100, 100)):
+            marker = dict(rule=rule, cell='C0', values=[f'point: {x},{y}'])
+            self.assertEqual(verify([marker], locations), {'first': [rule], 'right': [], 'above': []})
+        flat = dict(rule=rule, cell='TOP', values=['point: 100,20'])
+        self.assertEqual(verify([flat], [dict(first, expected=[]), dict(right, expected=[rule])]),
+                         {'first': [], 'right': [rule]})
+        with self.assertRaisesRegex(AssertionError, '"outside_count": 1'):
+            verify([dict(flat, cell='C0', values=['point: 101,20'])],
+                   [dict(first, expected=[]), dict(right, expected=[rule])])
+        verify([dict(rule=rule, values=['point: 100,100'])], [first])
+        with self.assertRaisesRegex(AssertionError, '"outside_count": 1'):
+            verify([dict(flat, values=['point: 100,200'])],
+                   [above, dict(right, bbox_um=(100, 100, 200, 200))])
+        with self.assertRaisesRegex(AssertionError, 'No DRC case locations'):
+            verify([], [])
+        for bad in ('1e999', 'NaN', '-Inf'):
+            with self.assertRaisesRegex(AssertionError, 'no readable geometric location'):
+                verify([dict(flat, values=[f'polygon: (50,50;{bad},50)'])], [first])
+
+    def test_density_polygons_are_translated_clipped_and_unioned_exactly(self):
+        from fractions import Fraction
+        from checks.drc.density_oracle import array_shapes, expected_density, polygon_union_area
+
+        shapes = [('metal1', 0, 0, 50000, 100000), ('metal2', 0, 0, 100000, 50000)]
+        polygon = ('metal1', [(50000, 0), (100000, 0), (100000, 100000), (80000, 100000)])
+        sample = dict(shapes=shapes, polygons=[polygon])
+
+        def metal1_violations(geometry):
+            return [item['rule'] for item in expected_density(geometry, self.doc) if item['layer'] == 'metal1']
+
+        self.assertEqual(metal1_violations(shapes), [])
+        self.assertEqual(metal1_violations(array_shapes([sample], columns=1, doc=self.doc)), ['PRJ.DENSITY.2'])
+        self.assertEqual(array_shapes([sample, sample], columns=2, doc=self.doc)[-1],
+                         ('metal1', [(x+100000, y) for x, y in polygon[1]]))
+        eighty = ('metal1', polygon[1][:-1] + [(90000, 100000)])
+        overlap = ('metal1', 60000, 0, 70000, 25000)
+        self.assertEqual(metal1_violations([*shapes, overlap, eighty, eighty]), [])
+        first = (((0, 0), (3, 0), (0, 2)),)
+        second = (((0, 0), (3, 0), (3, 2)),)
+        self.assertEqual(polygon_union_area([first], (1, 0, 3, 2)), Fraction(4, 3))
+        self.assertEqual(polygon_union_area([first, second], (0, 0, 3, 2)), Fraction(9, 2))
+
+    def test_polygon_wells_and_boolean_precedence(self):
+        import klayout.db as db
+        from checks.drc.fixtures import derived_region, untapped_islands, validate_case
+
+        well = ('pwell', [(0, 0), (1000, 0), (0, 1000)])
+        active = ('active', [(100, 100), (400, 100), (100, 400)])
+        polygons = [well, active]
+        rule = 'PRJ.WELL.TAP.2'
+        sample = dict(rule='METAL1.1', bad=False, expected=[], entailed={}, shapes=[], polygons=polygons)
+        self.assertEqual(untapped_islands([], self.doc, polygons), [dict(well='pwell', bbox_nm=[0, 0, 1000, 1000])])
+        with self.assertRaisesRegex(ValueError, 'Island expectation'):
+            validate_case(sample, self.doc)
+        validate_case(dict(sample, expected=[rule]), self.doc)
+        self.assertEqual(untapped_islands([], self.doc, polygons + [('pimplant', active[1])]), [])
+        self.assertEqual(untapped_islands([('active', 600, 600, 800, 800)], self.doc, [well]), [])
+        sliver = [('pwell', [(0, 0), (50, 0), (0, 50)]),
+                  ('active', [(25, 24.5), (50, 50), (45, 50)])]
+        self.assertEqual(len(untapped_islands([], self.doc, sliver)), 1)
+
+        a, b, c = (db.Region(db.Box(*box)) for box in ((0, 0, 10, 10), (10, 0, 30, 10), (20, 0, 40, 10)))
+        universe = db.Region(db.Box(0, 0, 40, 10))
+        for expression, expected in (('A OR B AND C', a | (b & c)),
+                                     ('(A OR B) AND C', (a | b) & c),
+                                     ('A OR B NOT C', a | (b - c)),
+                                     ('(A OR B) AND NOT (A OR C)', (a | b) & (universe - (a | c)))):
+            with self.subTest(expression=expression):
+                actual = derived_region(expression, dict(A=a, B=b, C=c), universe)
+                self.assertTrue((actual ^ expected).is_empty())
+        with self.assertRaises(ValueError):
+            derived_region('(A OR B', dict(A=a, B=b), universe)
+
+    def test_well_island_edge_contact_matches_the_deck(self):
+        from checks.drc.fixtures import case, untapped_islands, validate_case, write_layout
+        from checks.drc.runtime import invoke, items
+        from checks.drc.verify import marker_center
+
+        rule = next(rule for rule in self.doc['rules.json']['rules'] if rule['id'] == 'PRJ.WELL.TAP.2')
+        bare = case(rule, doc=self.doc, variant='BARE')
+        backgrounds = [shape for shape in bare['shapes'] if shape[0] != 'nwell']
+        well = ('pwell', [(50000, 50000), (51000, 50000), (51000, 50400),
+                         (50400, 50400), (50400, 51000), (50000, 51000)])
+        cases = []
+        for name, shift, bad in (('overlap', -2.5, True), ('touch', 0, True), ('gap', 2.5, False)):
+            shapes = backgrounds + [('active', 51000+shift, 50100, 51200, 50300),
+                                    ('nimplant', 50900+shift, 50000, 51300, 50400)]
+            sample = dict(bare, case_id=name, bad=bad, expected=[rule['id']] if bad else [],
+                          shapes=shapes, polygons=[well])
+            self.assertEqual(len(untapped_islands(shapes, self.doc, [well])), int(bad), name)
+            if bad:
+                with self.assertRaisesRegex(ValueError, 'Island expectation'):
+                    validate_case(dict(sample, expected=[]), self.doc)
+            cases.append(sample)
+        with tempfile.TemporaryDirectory() as directory:
+            deck, layout, report = (Path(directory)/name for name in ('check.drc', 'input.gds', 'output.lyrdb'))
+            deck.write_text(self.outputs['drc/zpdk45.drc'])
+            write_layout(cases, layout, self.doc)
+            invoke(deck, layout, report)
+            centers = sorted(marker_center(marker) for marker in items(report) if marker['rule'] == rule['id'])
+        self.assertEqual(centers, [(50.5, 50.5), (150.5, 50.5)])
+
+    def test_scaled_peer_preserves_odd_grid_dimensions_and_unique_cells(self):
+        import klayout.db as db
+        from checks.drc.fixtures import case, write_layout
+        from checks.drc.runtime import invoke, items
+        from checks.drc.verify import verify
+
+        rule = next(rule for rule in self.doc['rules.json']['rules'] if rule['id'] == 'PRJ.THKOX.7')
+        fixture = case(rule, True, doc=self.doc)
+        shapes = [shape for shape in fixture['shapes'] if shape[0] != 'vtg']
+        cases = [dict(fixture, case_id=f'{rule["id"]}.{index}', shapes=shapes + [peer])
+                 for index, peer in enumerate((('vtg', 50210, 50000, 50397.5, 51000),
+                                                ('vtg', 50210, 50000, 50397.5, 50997.5)))]
+        with tempfile.TemporaryDirectory() as directory:
+            deck, layout, report = (Path(directory)/name for name in ('check.drc', 'input.gds', 'output.lyrdb'))
+            locations = write_layout(cases, layout, self.doc)
+            streamed = db.Layout()
+            streamed.read(str(layout))
+            peers = [cell.name for cell in streamed.each_cell() if cell.name.startswith('SCALED_PEER')]
+            self.assertEqual(sorted(peers), [f'SCALED_PEER_{i}_{len(shapes)}' for i in range(2)])
+            for location, height in zip(locations, (2000, 1995), strict=True):
+                cell = streamed.cell(location['cell'])
+                instance, = list(cell.each_inst())
+                self.assertEqual((instance.bbox().width(), instance.bbox().height()), (375, height))
+                self.assertNotEqual(instance.cplx_trans.mag, 1)
+            deck.write_text(self.outputs['drc/zpdk45.drc'])
+            invoke(deck, layout, report)
+            markers = items(report)
+            self.assertFalse(any(marker['rule'] == 'GRID.1' for marker in markers))
+            verify(markers, locations)

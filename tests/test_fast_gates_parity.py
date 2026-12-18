@@ -12,6 +12,37 @@ from tools import m2_liberty_reseal as reseal
 
 DECK = f'.lib {reseal.power_bench.power_model("tt")} tt\n'
 SPLIT = ('ReleaseCommandTests', 'ReleaseCommandCacheTests', 'ReleaseCommandDigestTests')
+ORIGINAL = [
+    'test_routed_closure_euler_liberty.RoutedClosureLibertyTests.test_live_sram_ctrl_default_and_explicit_liberty',
+    'test_v22_openrcx_diagmodel.DiagSweepShardTests', 'test_v22_openrcx_diagmodel.LiveTests',
+    'test_release_selection.ReleaseCommandCacheTests', 'test_release_selection.ReleaseCommandTests',
+    'test_release_selection.ReleaseCommandDigestTests', 'test_release_selection.ReleaseSramCacheCommandTests',
+    'test_kit_release.KitReleaseTests.test_clean_make_pdk_at_both_versions_and_installed_sram_at_1_1',
+    'test_release_selection.ReleaseSwitchSignalCommandTests',
+    'test_release_selection.ReleaseRoundTripCommandTests.'
+    'test_complete_saved_passes_survive_a_fresh_build_and_release_round_trip',
+    'test_lctime_functions.LctimeFunctionsTest', 'test_v40_passives_and_pdn_synth.Contracts',
+    'test_v40_m1_lib_builder.LibraryBuilder', 'test_v40_m1_physics_closure.PhysicsClosure',
+    'test_env.VersionTests', 'test_release_names.ReleaseNameTests', 'test_v40_m2_rtl_pnr_proof.ProofTests',
+    'test_env.CacheTests', 'test_v40_reseal_liberty_and_sta_gates.ReSealTests',
+]
+VIEW_AUDIT = ['test_view_audit_card.ViewAuditSuppliedViewsTest', 'test_view_audit_card.ViewAuditOneCellFaultsViewsTest',
+              'test_view_audit_card.ViewAuditOneCellFaultsSealedTest']
+TAIL = [*VIEW_AUDIT, 'test_corners_kib_and_dnwell_sub.CompiledMemoryTests',
+        'test_corners_kib_and_dnwell_sub.BenchEntryPointTests',
+        'test_sram_reduce_path_all_rows_and_dout.LiveReadbackTests',
+        'test_set_version_archive_preserve.ArchivePreservationTests',
+        'test_mutation_matrix_and_fuzzer.MutationCatalogTests']
+FIRST_TAIL = len(ORIGINAL)  # the tail starts right after index 18
+VIEW_AUDIT_METHODS = {
+    'ViewAuditSuppliedViewsTest': ['test_supplied_views'],
+    'ViewAuditOneCellFaultsViewsTest': ['test_one_cell_faults_views'],
+    'ViewAuditOneCellFaultsSealedTest': ['test_one_cell_faults_sealed'],
+    'ViewAuditCardContractsTest': ['test_built_in_views_pass_and_output_is_private',
+                                   'test_static_short_through_internal_nets',
+                                   'test_unusable_tables_and_event_controls',
+                                   'test_clear_preset_priority_and_gate_fingers', 'test_collector_fails_closed'],
+}
 METHODS = ['test_' + name for name in '''committed_companion_names_the_exact_page full_tests_digest_tracks_the_public_export
 publication_requires_complete_matching_runner_results companions_require_canonical_complete_contents
 noise_digest_uses_the_source_pin_across_cache_locations install_digest_requires_access_to_every_directory
@@ -44,6 +75,63 @@ class SplitTests(unittest.TestCase):
         self.assertLessEqual({'test_release_selection.' + group for group in SPLIT}, set(plan['first']))
         self.assertCountEqual([n.rpartition('.')[2] for n in plan['ids'] if n.split('.')[1] in SPLIT], METHODS)
         self.assertIn('AbsentCommandTests', plan['refused'])  # The runner refuses an absent long-running class.
+    def test_appended_long_running_classes_plan_after_every_earlier_group_and_before_the_default_ones(self):
+        code = """
+import json, sys; sys.path.insert(0, 'tests'); import run_tests
+from pathlib import Path
+if sys.argv[1] == 'public': run_tests.EXTRA_TESTS = Path('/nonexistent-extra-tests')  # The public export omits the extra test directory.
+jobs = run_tests.plan('fast', class_fixtures=(fixtures := set()))
+groups = run_tests.group_jobs(jobs, class_fixtures=fixtures)
+print(json.dumps(dict(named=run_tests.LONG_RUNNING_GROUPS, ids=[j[0] for j in jobs],
+                      order=[[j[0] for j in group] for group in groups], extra=run_tests.EXTRA_TESTS.is_dir())))
+"""
+        for layout in ('checkout', 'public'):  # The public export has no extra groups; the checkout has all of them.
+            with self.subTest(layout=layout):
+                result = subprocess.run([sys.executable, '-B', '-c', code, layout], cwd=catalog.ROOT,
+                                        capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)  # plan() accepted every entry: no ValueError
+                plan = json.loads(result.stdout)
+                self.assertEqual(plan['named'][:FIRST_TAIL], ORIGINAL)  # Independent copy: indices 0..18 are untouched.
+                self.assertEqual(plan['named'][FIRST_TAIL:], TAIL)  # Strict tail append.
+                rank = {name: index for index, name in enumerate(plan['named'])}
+                ranks = [min(rank.get(i.rpartition('.')[0], rank.get(i, len(rank))) for i in ids)
+                         for ids in plan['order']]
+                self.assertEqual(ranks, sorted(ranks))  # Registered groups in order, then every unprioritised group.
+                # Each earlier group the planned jobs contain, and always the three new classes, is scheduled.
+                planned = {i.rpartition('.')[0] for i in plan['ids']} | set(plan['ids'])
+                required = {index for index, name in enumerate(plan['named']) if name in planned} | set(range(FIRST_TAIL, FIRST_TAIL + len(TAIL)))
+                if plan['extra'] and layout == 'checkout':
+                    self.assertEqual(required, set(range(FIRST_TAIL + len(TAIL))))
+                self.assertLessEqual(required, set(ranks), ranks)
+                self.assertLess(max(r for r in ranks if r < FIRST_TAIL), min(r for r in ranks if r >= FIRST_TAIL))
+                self.assertGreater(min(r for r in ranks if r >= FIRST_TAIL + len(TAIL)), FIRST_TAIL + len(TAIL) - 1)  # Default groups follow the new classes.
+    def test_view_audit_card_is_split_into_four_groups_that_keep_every_method_once(self):
+        from tests import test_view_audit_card as audit_card
+        self.assertFalse(hasattr(audit_card, 'ViewAuditCardTest'))  # no residual class duplicating the methods
+        found = {}
+        for name, expected in VIEW_AUDIT_METHODS.items():
+            case = getattr(audit_card, name)
+            self.assertTrue(issubclass(case, unittest.TestCase), name)
+            found[name] = unittest.defaultTestLoader.getTestCaseNames(case)
+            self.assertEqual(found[name], sorted(expected), name)
+        self.assertEqual(sum(map(len, found.values())), 8)
+        self.assertEqual(len({m for ms in found.values() for m in ms}), 8)  # no method in two classes
+        self.assertEqual(unittest.defaultTestLoader.getTestCaseNames(audit_card._ViewAuditCardMixin), [])  # mixin runs nothing
+        code = """
+import json, sys; sys.path.insert(0, 'tests'); import run_tests
+jobs = run_tests.plan('fast', class_fixtures=(fixtures := set()))
+groups = run_tests.group_jobs(jobs, class_fixtures=fixtures)
+print(json.dumps([[j[0] for j in g] for g in groups if any('test_view_audit_card.' in j[0] for j in g)]))
+"""
+        result = subprocess.run([sys.executable, '-B', '-c', code], cwd=catalog.ROOT, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        groups = json.loads(result.stdout)
+        self.assertEqual(len(groups), 4, groups)  # one process group per split class
+        self.assertEqual(sorted(g[0].rpartition('.')[0].rpartition('.')[2] for g in groups), sorted(VIEW_AUDIT_METHODS))
+        for group in groups:
+            self.assertEqual(len({i.rpartition('.')[0] for i in group}), 1, group)  # a group never mixes classes
+        self.assertCountEqual([i.rpartition('.')[2] for g in groups for i in g],
+                              [m for ms in VIEW_AUDIT_METHODS.values() for m in ms])
     def test_shard_coverage_check_catches_one_dropped_verification(self):
         def coverage():
             result = unittest.TestResult()

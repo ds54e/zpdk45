@@ -198,3 +198,129 @@ class EulerStdcellV2(unittest.TestCase):
         artifacts['INV_X1.lef'] = artifacts['INV_X1.lef'].replace(b'PIN A', b'PIN A_CHANGED')
         with self.assertRaisesRegex(ValueError, 'LEF differs'):
             v2.manifest_table(artifacts, 0)
+
+    def test_release_six_joins_all_signal_pins(self):
+        from collections import Counter
+        from fractions import Fraction
+        from itertools import combinations
+        import re
+        import klayout.db as k
+        from generators.digital.flow.kit_select import lef_interfaces
+        from generators.digital.stdcells.install import _euler_abstract
+
+        def metal2(text):
+            layer = re.search(r'(?m)^ +LAYER metal2 ;\n((?: +RECT [^\n]+\n)*)', text)
+            return [tuple(map(Fraction, line.split()[1:5])) for line in layer[1].splitlines()] if layer else []
+
+        def pin_body(text, pin):
+            return text.split(f'\n  PIN {pin}\n', 1)[1].split(f'\n  END {pin}\n', 1)[0]
+
+        def pin_rects(text, pin):
+            return metal2(pin_body(text, pin))
+
+        def obs_body(text):
+            return text.partition('\n  OBS\n')[2].partition('\n  END\n')[0] + '\n'
+
+        arch = v2.architecture()
+        scale = Fraction(1000) / arch.inputs.dbu_nm
+
+        def rect_region(rects):
+            return k.Region([k.Box(*(int(value * scale) for value in rect)) for rect in rects])
+
+        def without_metal2(body):
+            return re.sub(r'(?m)^    LAYER metal2 ;\n(?:      RECT [^\n]+\n)*', '', body)
+
+        count = widened = 0
+        self.assertEqual(len(v2.NAMES), 52)
+        for name in v2.NAMES:
+            with self.subTest(cell=name):
+                original = (self.out / f'{name}.lef').read_text()
+                raw = (self.out / f'{name}.gds').read_bytes()
+                text = _euler_abstract(name, original, raw, selected=(6, 0))
+                legacy = _euler_abstract(name, original, raw, selected=(5, 5))
+                ports = v2.source_cell(name).ports
+                pins = [pin for pin in ports if pin not in v2.RAILS]
+                count += len(pins)
+                self.assertEqual(lef_interfaces(text), [(name, list(ports))])
+                self.assertNotRegex(text, r'(?m)^ +LAYER [^\n]+\n(?! +RECT )')
+                self.assertNotIn('\n  OBS\n  END\n', text)
+                self.assertEqual(without_metal2(obs_body(text)).strip(), without_metal2(obs_body(original)).strip())
+                for rail in v2.RAILS:
+                    self.assertEqual(pin_body(text, rail), pin_body(original, rail))
+
+                layout = k.Layout()
+                layout.read_bytes(raw)
+                cell = layout.top_cell()
+                drawing = []
+                for layer in ('metal1', 'via1', 'metal2'):
+                    entry = arch.inputs.layers[layer]
+                    index = layout.layer(entry['gds_layer'], entry['purposes']['drawing'])
+                    drawing.append(k.Region(cell.begin_shapes_rec(index)).merged())
+                m1, vias, m2 = drawing
+
+                blocked = metal2(obs_body(text))
+                shapes = {pin: pin_rects(text, pin) for pin in pins}
+                before = Counter(metal2(obs_body(original)))
+                after = Counter(blocked)
+                for pin, rects in shapes.items():
+                    landings = pin_rects(original, pin)
+                    prior = pin_rects(legacy, pin)
+                    self.assertEqual(len(landings), 1)
+                    self.assertTrue(set(landings) <= set(prior) <= set(rects))
+                    widened += len(rects) > len(prior)
+                    self.assertFalse(any(v2.clearance(a, b) == 0 for a in rects for b in blocked), pin)
+                    reached = m2.overlapping(rect_region(landings))
+                    while True:
+                        lower = m1.overlapping(vias.overlapping(reached))
+                        added = m2.overlapping(vias.overlapping(lower)) - reached
+                        if added.is_empty():
+                            break
+                        reached = (reached + added).merged()
+                    self.assertTrue((rect_region(rects) ^ reached).is_empty(), pin)
+                    self.assertTrue((rect_region(blocked) & reached).is_empty(), pin)
+                    before.update(landings)
+                    after.update(rects)
+                self.assertEqual(before, after)
+                self.assertTrue((rect_region(after) ^ m2).is_empty())
+                for first, second in combinations(shapes, 2):
+                    self.assertFalse(any(v2.clearance(a, b) == 0 for a in shapes[first] for b in shapes[second]),
+                                     (first, second))
+                if name in ('TIEHI', 'TIELO'):
+                    self.assertFalse(blocked)
+                    self.assertGreater(len(shapes['Y']), 1)
+                if name == 'OAI21_X1':
+                    # The second via makes this metal2 island part of Y. Removing
+                    # that cut leaves the overlapping metal1 and metal2 intact.
+                    crossing = k.Region(k.Box(*map(arch.dbu, (455, 735, 590, 805))))
+                    self.assertFalse((m1 & crossing).is_empty())
+                    self.assertTrue((crossing - rect_region(shapes['Y'])).is_empty())
+                    cut = arch.inputs.rectangle('via1', tuple(map(arch.dbu, (490, 737.5, 555, 802.5))))
+                    decoded = v2.decode_gds(name, raw)
+                    self.assertIn(cut, decoded.rectangles)
+                    altered = replace(decoded, rectangles=tuple(r for r in decoded.rectangles if r != cut))
+                    without_via = _euler_abstract(name, original, v2.gds.encode(altered), selected=(6, 0))
+                    self.assertTrue((crossing - rect_region(metal2(obs_body(without_via)))).is_empty())
+                    self.assertTrue((crossing & rect_region(pin_rects(without_via, 'Y'))).is_empty())
+        self.assertEqual((count, widened), (181, 173))
+
+
+class EulerPinObstructionTests(unittest.TestCase):
+    def test_pin_joining_stops_at_the_end_of_its_obstructions(self):
+        from generators.digital.stdcells.install import _connected_pin
+
+        arch = v2.architecture()
+        landing = tuple(map(arch.dbu, (0, 0, 100, 100)))
+        pin = ['MACRO FIRST', '  PIN A', '    PORT', '      LAYER metal2 ;',
+               '      RECT 0 0 0.1 0.1 ;', '    END', '  END A']
+        joined = ['      RECT 0.1 0 0.2 0.1 ;', '      RECT 0.2 0 0.3 0.1 ;']
+        metal2 = ['    LAYER metal2 ;', *joined]
+        suffix = ['END FIRST', 'MACRO SECOND', '  OBS', *metal2, '  END', 'END SECOND']
+        no_obs = '\n'.join([*pin, 'END FIRST'])
+        self.assertEqual(_connected_pin(no_obs, 'A', landing, arch), no_obs.splitlines())
+        metal1 = ['    LAYER metal1 ;', '      RECT 0.1 0 0.2 0.1 ;']
+        for remaining in ([], metal1):
+            with self.subTest(remaining=remaining):
+                original = '\n'.join([*pin, '  OBS', *remaining, *metal2, '  END', *suffix])
+                obs = ['  OBS', *remaining, '  END'] if remaining else []
+                self.assertEqual(_connected_pin(original, 'A', landing, arch),
+                                 [*pin[:-2], *joined, *pin[-2:], *obs, *suffix])

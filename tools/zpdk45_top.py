@@ -17,20 +17,25 @@ from generators.io.catalog import LEGACY_CELLS
 from generators.io.cells import SPECS
 from generators.io.frame import CORE_SUPPLIES, SUPPLIES
 from generators.klayout import release
+from generators.klayout.manifest import executable
 from generators.klayout.netlist_ref import subcircuits
 from generators.pcells.tapvia import ROOT
 from generators.top.assemble import assemble
 from tools import zpdk45_lvs
 
 
-def supply_pad_mismatches(placements, reference, cell):
+def supply_pad_mismatches(placements, reference, cell, *, kit=None):
     """Compare the placement with pad totals in the LVS-validated reference."""
-    definitions, _ = subcircuits(reference)
-    kit = zpdk45_lvs.selected_kit() or ROOT/'build/pdk'
-    check_ring_pins = release.kit_version(kit/'tech') >= (5, 5)
+    definitions, _ = subcircuits(reference, kit=kit)
+    check_ring_pins = _checks_ring_supply_pins(kit)
     if check_ring_pins:
         _validate_ring_supply_pins(definitions)
     yield from _supply_pad_mismatches(placements, definitions, cell, check_ring_pins=check_ring_pins)
+
+
+def _checks_ring_supply_pins(kit):
+    selected = kit or zpdk45_lvs.selected_kit() or ROOT/'build/pdk'
+    return release.kit_version(selected/'tech') >= (5, 5)
 
 
 def _validate_ring_supply_pins(definitions):
@@ -137,8 +142,9 @@ def main(argv=None):
         if not args.reference.is_file():
             raise ValueError(f'Missing reference netlist: {args.reference}')
 
-        definitions, _ = subcircuits(args.reference.read_text())
-        check_ring_pins = release.kit_version(args.pdk/'tech') >= (5, 5)
+        pdk = args.pdk.resolve()
+        definitions, _ = subcircuits(args.reference.read_text(), kit=pdk)
+        check_ring_pins = _checks_ring_supply_pins(pdk)
         if check_ring_pins:
             _validate_ring_supply_pins(definitions)
 
@@ -150,10 +156,16 @@ def main(argv=None):
                 raise ValueError(f'Reference top subcircuit {reference_cell} must match '
                                  f'the case of layout cell {cell}')
 
-        cell = assemble(args.description, args.out, args.pdk, check_top_name=check_reference_top)
-        status = zpdk45_lvs.main(['--layout', str(args.out/'top.gds'), '--cell', cell,
-                                  '--mixed-netlist', str(args.reference),
-                                  '--report', str(args.out/'top.lvsdb')])
+        cell = assemble(args.description, args.out, pdk, check_top_name=check_reference_top)
+        try:
+            status = zpdk45_lvs.run_mixed(args.out/'top.gds', args.reference, args.out/'top.lvsdb',
+                                         executable('klayout'), cell, kit=pdk)
+        except zpdk45_lvs.CLIError as error:
+            print(f'Error: {error}', file=sys.stderr)
+            return 2
+        except (OSError, ValueError, KeyError, TypeError, ImportError):
+            print(f'Error: {zpdk45_lvs.INVALID_LVS_SOURCE}', file=sys.stderr)
+            return 2
         if status not in (0, 1):
             return status
         record = json.loads((args.out/'placement.json').read_text())

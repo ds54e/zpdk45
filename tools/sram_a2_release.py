@@ -13,23 +13,29 @@ import argparse
 from contextlib import contextmanager, ExitStack
 from importlib import import_module
 import os
+import stat
 import time
 
 from generators.sram import install
 from generators.sram.contract import resolve_member
 from generators.sram.liberty_release import MEASURED, _release_payload
 from generators.sram.timing import liberty, publish, sweep
-from tools import shard_plan, sram_a2_plan
+from generators.sram import _a2_helpers
+from tools import shard_plan
 
 
-MASTERS = tuple(sram_a2_plan.MASTERS.values())
+MASTERS = tuple(_a2_helpers.MASTERS.values())
 RECEIPT = 'pipeline-result.json'
 STAGES = ('reduce', 'publish', 'install', 'opensta')
 
 
+def _json_bytes(report):
+    return shard_plan.canonical(report) + b'\n'
+
+
 def _atomic_json(path, report):
     temporary = path.with_name(f'{path.name}.tmp.{os.getpid()}')
-    raw = shard_plan.canonical(report) + b'\n'
+    raw = _json_bytes(report)
     stream = temporary.open('xb')
     try:
         with stream:
@@ -104,8 +110,8 @@ def _freeze(path, contract, shards):
 
 def _readiness(store, master, shards, freeze_sha256):
     source = store / master.lower()
-    missing, invalid = sram_a2_plan.inspect_pieces(source, master, shards, freeze_sha256)
-    partial = [name for name in invalid if sram_a2_plan.is_partial(name)
+    missing, invalid = _a2_helpers.inspect_pieces(source, master, shards, freeze_sha256)
+    partial = [name for name in invalid if _a2_helpers.is_partial(name)
                and not (source / name).is_symlink() and (source / name).is_dir()]
     present = len(shards) - len(missing)
     valid = present - len(shards.keys() & set(invalid))
@@ -124,10 +130,8 @@ def preflight(piece_store, out, freezes, master='all'):
     explicit = {name: freezes[name] for name in selected if freezes.get(name) is not None}
     paths, error = _input_paths(dict(explicit, piece_store=piece_store))
     store = paths.pop('piece_store', None)
-    if store is not None:
-        members = _protected_paths(store / name.lower() for name in selected)
-        if any(_overlap(out, path) for path in members):
-            raise ValueError('--out must be separate from the member piece directories')
+    if store is not None and any(_overlap(out, path) for path in _protected_paths((store,))):
+        raise ValueError('--out must be separate from the piece store')
     reports = {}
     try:
         contracts = {name: _member(name) for name in selected}
@@ -263,7 +267,7 @@ def _execute(args, result, contract, locks):
     digest = result['freeze_sha256']
     collected, published = (args.out / name for name in ('collected', 'published'))
     with _stage(stages['reduce'], freeze_sha256=digest) as stage:
-        code = sram_a2_plan.reduce(argparse.Namespace(
+        code = _a2_helpers.reduce(argparse.Namespace(
             master=args.master, piece_store=args.piece_store, out=collected, freeze=args.freeze,
             prune_orphans=False, min_age_seconds=300, legacy_quiesced=False,
             core=args.core, qualification=args.qualification, verify_only=False,
@@ -347,16 +351,33 @@ def _arguments(args, result):
     return contract, shards
 
 
-def _refused_receipt(out, protected):
-    # Unsafe output roots cannot receive a receipt. Use the nearest safe parent.
+def _refused_receipt(out, protected, report):
     label = shard_plan.sha256(os.fsencode(out))[:16]
-    for parent in out.parents:
-        try:
-            _no_symlinks(parent)
-        except ValueError:
+    name = f'pipeline-result.{label}.json'
+    normalized = Path('/') / os.path.abspath(out).lstrip('/')
+    for parent in normalized.parents:
+        receipt = parent / name
+        if any(_overlap(receipt, path) for path in protected):
             continue
-        receipt = parent.resolve() / f'pipeline-result.{label}.json'
-        if parent.is_dir() and not any(_overlap(receipt, path) for path in protected):
+        with ExitStack() as stack:
+            try:
+                # Check ownership and pin each directory without following symlinks.
+                directory = stack.enter_context(_a2_helpers.open_store(parent))
+            except (OSError, ValueError):
+                continue
+            mode = os.fstat(directory).st_mode
+            if mode & (stat.S_ISVTX | 0o022) or not mode & stat.S_IWUSR:
+                continue
+            raw = _json_bytes(report)
+            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+            fd = os.open(name, flags, 0o600, dir_fd=directory)
+            try:
+                with os.fdopen(fd, 'wb') as stream:
+                    os.fchmod(stream.fileno(), 0o600)
+                    stream.write(raw)
+            except BaseException:
+                os.unlink(name, dir_fd=directory)
+                raise
             return receipt
     raise ValueError('No safe directory for the failure receipt')
 
@@ -367,8 +388,7 @@ def run(args):
     result = dict(schema_version=1, master=args.master, mode='plan' if args.dry_run else 'run',
                   status='fail', freeze_sha256=None, collection_sha256=None, record_sha256=None,
                   stages={name: dict(status='not_run', elapsed_s=0) for name in STAGES})
-    output = receipt = None
-    protected = set()
+    output, protected = None, set()
     try:
         output = _path(args.out)
         names = ('piece_store', 'jobs', 'kit', 'core', 'qualification')
@@ -381,6 +401,9 @@ def run(args):
         args.out.mkdir(parents=True, exist_ok=True)
         receipt = args.out / RECEIPT
         with shard_plan.output_lock(args.out), ExitStack() as locks:
+            if (args.dry_run and os.path.lexists(receipt)
+                    and _a2_helpers.read_receipt(_file(receipt)).get('mode') != 'plan'):
+                receipt = args.out / 'pipeline-plan-result.json'
             try:
                 receipt.unlink(missing_ok=True)
                 if path_error is not None:
@@ -405,9 +428,8 @@ def run(args):
         try:
             if output is None:
                 raise ValueError('No safe directory for the failure receipt')
-            receipt = _refused_receipt(output, protected)
-            _atomic_json(receipt, result)
-        except (OSError, ValueError, RuntimeError) as error:
+            receipt = _refused_receipt(output, protected, result)
+        except (OSError, ValueError, RuntimeError, KeyboardInterrupt) as error:
             print(f'run: cannot write failure receipt: {error}', file=sys.stderr)
             print(shard_plan.canonical(result).decode('ascii'), file=sys.stderr)
             receipt = None
@@ -423,7 +445,7 @@ def main(argv=None):
     commands = parser.add_subparsers(dest='command', required=True)
     audit = commands.add_parser('preflight', allow_abbrev=False, help='audit the piece store without simulation')
     audit.add_argument('--master', required=True, choices=(*MASTERS, 'all'))
-    for slug in sram_a2_plan.MASTERS:
+    for slug in _a2_helpers.MASTERS:
         audit.add_argument(f'--freeze-{slug}', type=Path, help='defaults to freeze.json in the local jobs directory')
     release = commands.add_parser('run', allow_abbrev=False, help='reduce, publish, install and qualify a member')
     release.add_argument('--master', required=True, help='Option A2 master (' + ', '.join(MASTERS) + ')')
@@ -445,7 +467,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.command == 'run':
         return run(args)
-    freezes = {master: getattr(args, f'freeze_{slug}') for slug, master in sram_a2_plan.MASTERS.items()}
+    freezes = {master: getattr(args, f'freeze_{slug}') for slug, master in _a2_helpers.MASTERS.items()}
     try:
         return preflight(args.piece_store, args.out, freezes, args.master)
     except (Exception, KeyboardInterrupt) as exc:

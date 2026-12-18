@@ -87,7 +87,8 @@ def initial_clock_center(slew_ps):
 
 def dff_deck(rising, setup_ps, hold_ps, load_ff, temperature_c=25, slew_ps=40,
              clock_slew_ps=None, corner='tt', *, grid=SHIPPED_GRID, step_ps=.1,
-             cell='DFF_X1', pins=('D', 'CLK'), pulse_pin='D', fixed=None, output_rising=None):
+             cell='DFF_X1', pins=('D', 'CLK'), pulse_pin='D', fixed=None, output_rising=None,
+             static_driver=None):
     """Reset/sample bench with separate data and clock slews.
 
     Setup and hold are measured between nominal 50% crossings. Opposite
@@ -122,12 +123,27 @@ def dff_deck(rising, setup_ps, hold_ps, load_ff, temperature_c=25, slew_ps=40,
     output_rising = rising if output_rising is None else output_rising
     direction = 'rise' if output_rising else 'fall'
     low, high = (0.2, 0.8) if output_rising else (0.8, 0.2)
+    includes = [f'.include {cell}.cdl']
+    fixed = fixed or {}
+    if static_driver is None:
+        static_sources = [f'V{pin} {pin} 0 {value}' for pin, value in fixed.items()]
+    else:
+        from .config import FINAL_CELLS
+        if (static_driver not in FINAL_CELLS or not static_driver.startswith('BUF_')
+                or not fixed or fixed.keys() != set(pins) - {pulse_pin, 'CLK'}
+                or any(value not in (0, 1) for value in fixed.values())):
+            raise ValueError('Outside static buffer driver scope')
+        includes.append(f'.include {static_driver}.cdl')
+        static_sources = [line for pin, value in fixed.items() for line in (
+            f'V{pin} drive_{pin} 0 {value}',
+            f'Xdrive_{pin} drive_{pin} {pin} VDD VSS {static_driver}',
+        )]
     return at_corner('\n'.join([
         'Project sequential timing bench',
-        f'.include {cell}.cdl', '.lib zpdk45.lib tt',
+        *includes, '.lib zpdk45.lib tt',
         'VDD VDD 0 1.0', 'VSS VSS 0 0.0', f'.temp {temperature_c}', '.options tnom=27',
         f'V{pulse_pin} {pulse_pin} 0 PWL({data})', f'VCLK CLK 0 PWL({clock})',
-        *(f'V{pin} {pin} 0 {value}' for pin, value in (fixed or {}).items()),
+        *static_sources,
         'Xdut '+' '.join((*pins, 'Q', 'VDD', 'VSS', cell)), f'Cload Q 0 {load_ff}f',
         f'.tran {step_ps:g}p 5n 0 {step_ps:g}p',
         f'.meas tran delay trig v(CLK) val=0.5 rise=1 td=1.5n targ v(Q) val=0.5 {direction}=1 td=1.5n',
@@ -181,6 +197,12 @@ def independent_constraint(simulate, rising, axis):
                 simulator_calls=len(cache))
 
 
+def joint_capture(simulate, rising, setup_ps, hold_ps, load_ff=4):
+    """Probe capture with both requested margins using the settled-delay callback."""
+    delay = simulate(rising, setup_ps, hold_ps, load_ff)
+    return delay is not None and math.isfinite(delay) and delay > 0
+
+
 def sensitized(cell, arc, contracts):
     """Refuse controlling side inputs before selection, even if metadata lies."""
     from .config import logic_value
@@ -227,7 +249,8 @@ def logic_deck(cell, arc, rising, slew_ps, load_ff, contracts, corner='tt', *, g
 
 def sequential_deck(cell, measurement, rising, slew_ps, load_ff, *,
                     clock_slew_ps=None, setup_ps=512, hold_ps=512,
-                    corner='tt', clear_enabled=True, transparent=True, grid=SHIPPED_GRID, step_ps=.1):
+                    corner='tt', clear_enabled=True, transparent=True, grid=SHIPPED_GRID,
+                    step_ps=.1, clk_low=False):
     """State-machine stimuli for clock, clear, latch and constraint measurements.
 
     Constraint searches call independent_constraint unchanged. RN recovery
@@ -241,7 +264,8 @@ def sequential_deck(cell, measurement, rising, slew_ps, load_ff, *,
     if (cell not in ('DFFR_X1', 'DFFR_X2', 'DLH_X1')
             or any(type(v) not in (int,float) for v in (slew_ps,clock_slew_ps,load_ff,setup_ps,hold_ps))
             or type(rising) is not bool or type(clear_enabled) is not bool
-            or type(transparent) is not bool or slew_ps not in grid.slews_ps
+            or type(transparent) is not bool or type(clk_low) is not bool
+            or (clk_low and measurement != 'clear') or slew_ps not in grid.slews_ps
             or load_ff not in grid.loads_ff or clock_slew_ps not in grid.slews_ps
             or type(step_ps) not in (int, float) or not 0 < step_ps <= 1
             or not all(math.isfinite(v) and -1024 <= v <= 1024 for v in (setup_ps, hold_ps))
@@ -293,7 +317,10 @@ def sequential_deck(cell, measurement, rising, slew_ps, load_ff, *,
         else:
             signals = dict(D=pulse(int(not rising)), G=wave(1,[(2e-9,0)],clock_slew_ps))
     elif measurement == 'clear':
-        signals = dict(D='1', CLK=wave(0,[(.5e-9,1)],clock_slew_ps),
+        events = [(.5e-9, 1)]
+        if clk_low:
+            events.append((1e-9, 0))
+        signals = dict(D='1', CLK=wave(0,events,clock_slew_ps),
                        RN=wave(1,[(2e-9,0)],slew_ps))
         trigger, trigger_edge = 'RN','fall'
     elif measurement == 'recovery':
@@ -388,7 +415,7 @@ def charge_capacitance(samples, rising, start=1.8e-9, stop=2.4e-9, voltage_v=1.)
     return value*1e12  # pF
 
 
-def power_deck(case, edge, contracts, label, corner='tt'):
+def power_deck(case, edge, contracts, label, corner='tt', *, selected=None):
     """Same generated CDL, grid, temperature and timing-stimulus functions."""
     cell, spec = case['cell'], contracts[case['cell']]
     quantity = case['quantity']
@@ -413,6 +440,12 @@ def power_deck(case, edge, contracts, label, corner='tt'):
             state[select] = 1
         elif source == select:
             state[alternate] = 1
+    if quantity == 'capacitance' and source == 'RN' and edge == 'fall' and 'sequential' in spec:
+        from generators.klayout.release import kit_version
+        if (kit_version() if selected is None else selected) >= (6, 0):
+            scan = spec.get('scan')
+            data = scan[state[scan[2]]] if scan else 'D'
+            state[data] = 1
     ramp = 40e-12/.6
     signals = {}
     for p,bit in state.items():

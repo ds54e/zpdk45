@@ -102,13 +102,23 @@ class CosimCliDroopAndStopGuard(unittest.TestCase):
         self.assertNotIn('diagnostic', ledger)
 
     def test_shifted_overshoot(self):
+        for peak, nominal in ((1.2, 1.0), (0.9, 1.2)):
+            with self.subTest(peak=peak, nominal=nominal):
+                spec = dict(supply_spec(peak), analysis=dict(ANALYSIS, nominal_vdd=nominal))
+                result = self.cli('equivalence', spec)
+                ledger = self.payload(result)
+                self.assertIn('UserWarning: bsource_ks1 delay scaling is clamped above 1.1 V', result.stderr)
+                self.assertEqual(ledger['diagnostic'], 'bsource_ks1_delay_clamped')
+                self.assertGreaterEqual(ledger['droop_v'], 0.095)
+
+    def test_shifted_overshoot_at_calibrated_ceiling(self):
         for peak, nominal in ((1.1, 1.0), (0.9, 1.1)):
             with self.subTest(peak=peak, nominal=nominal):
                 spec = dict(supply_spec(peak), analysis=dict(ANALYSIS, nominal_vdd=nominal))
                 result = self.cli('equivalence', spec)
                 ledger = self.payload(result)
-                self.assertIn('UserWarning: bsource_ks1 delay scaling is clamped above 1.0 V', result.stderr)
-                self.assertEqual(ledger['diagnostic'], 'bsource_ks1_delay_clamped')
+                self.assertNotIn('clamped', result.stderr)
+                self.assertNotIn('diagnostic', ledger)
                 self.assertGreaterEqual(ledger['droop_v'], 0.095)
 
     def test_xspice_latch_delay_warning(self):

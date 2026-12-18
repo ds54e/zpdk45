@@ -33,7 +33,11 @@ from generators.top.routing import Routing
 from tools.zpdk45_lvs import mixed_reference
 
 DUAL = frozenset((Bank.CORE, Bank.IO))
-RAILS = {rail for bank in DUAL for rail in BANKS[bank].rails}
+_GROUND_RAILS = {BANKS[bank].rails[0] for bank in DUAL}
+_POWER_RAILS = {BANKS[bank].rails[1] for bank in DUAL}
+RAILS = _GROUND_RAILS | _POWER_RAILS
+_RAIL_OPPOSITES = (dict.fromkeys(_POWER_RAILS, _GROUND_RAILS | {'VSS'})
+                   | dict.fromkeys(_GROUND_RAILS, _POWER_RAILS | {'VDD'}))
 SIDES = ('north', 'east', 'south', 'west')
 ALIASES = {'DATA_IO': 'A', 'ENABLE_IO': 'OE', 'RECEIVER_IO': 'Y'}
 SHIFTERS = {'IO_UP', 'IO_DOWN'}
@@ -202,7 +206,10 @@ class BankedAssembly(Assembly):
         for pin, net in bound.items():
             if net not in anchors or pin in self.plates:
                 anchors[net] = self.plates.get(pin, self.access[pin][0])
-        for net, anchor in anchors.items():
+        # Keep a representative anchor per net in the placement record.
+        labels = dict.fromkeys(anchors.items())
+        labels.update(dict.fromkeys((bound[pin], anchor) for pin, anchor in self.plates.items()))
+        for net, anchor in labels:
             self.label(net, *anchor)
         for shapes in self.routing.geometry.values():
             for layer, box in shapes:
@@ -274,19 +281,26 @@ class BankedAssembly(Assembly):
         if not isinstance(opens, dict):
             raise ValueError('open_pins must map instance.pin to a reason')
         bound = {}
+        top_key = self.top.name.casefold()
         owners = {net.casefold(): net for net in RAILS}
         for pin, port in self.ports.items():
-            if pin not in self.rails and port.casefold() in owners:
+            key = port.casefold()
+            if key == top_key:
+                raise ValueError(f'Port {port} conflicts with top cell name {self.top.name}')
+            if pin not in self.rails and key in owners:
                 raise ValueError(f'{pin}: duplicate external port {port}')
-            owners[port.casefold()] = port
+            owners[key] = port
         declared = set()
         for net in nets:
             wire = name(net['name'])
             key = wire.casefold()
+            if key == top_key:
+                raise ValueError(f'Net {wire} conflicts with top cell name {self.top.name}')
             if key in declared or owners.setdefault(key, wire) != wire:
                 raise ValueError(f'Duplicate or case-colliding net {wire}')
             declared.add(key)
             domains = set()
+            opposites = _RAIL_OPPOSITES.get(wire, ())
             for pin in net['pins']:
                 if pin not in self.access:
                     raise ValueError(f'{wire}: unknown pin {pin}')
@@ -295,6 +309,8 @@ class BankedAssembly(Assembly):
                 required = self.rails.get(pin) or self.ports.get(pin)
                 if required is not None and required != wire:
                     raise ValueError(f'{pin}: must bind to {required}, got {wire}')
+                if pin.partition('.')[2].upper() in opposites:
+                    raise ValueError(f'{wire}: supply pin {pin} has opposite polarity')
                 if pin in self.domains:
                     domains.add(self.domains[pin])
                 bound[pin] = wire
@@ -318,10 +334,11 @@ class BankedAssembly(Assembly):
             if pin in self.ports:
                 bound[pin] = self.ports[pin]
             else:
-                wire = 'OPEN_'+pin.replace('.', '_')
-                if wire.casefold() in owners:
+                wire = 'OPEN_' + pin.replace('.', '_').replace('[', '_').replace(']', '')
+                key = wire.casefold()
+                if key == top_key or key in owners:
                     raise ValueError(f'{pin}: open net name collision')
-                owners[wire.casefold()] = wire
+                owners[key] = wire
                 bound[pin] = wire
         for pin in self.access:
             if pin.split('.')[0] in self.perimeter:

@@ -3,7 +3,9 @@
 """Compile the Python loaded by the pinned KLayout application with Python 3.9."""
 import ast
 from collections import Counter
+from contextlib import redirect_stderr
 from importlib.util import resolve_name
+from io import StringIO
 import itertools
 import json
 import os
@@ -40,6 +42,7 @@ LAUNCHES = {
     # The second writer copies the first runner. Both use the measurement
     # wrapper, which also wraps complete_proof's runner when measuring resources.
     'checks/pex/complete_cost.py': {'runner': ('runner', 'observed'), 'macro': ()},
+    'checks/pex/complete_live.py': {'runner': ('runner',)},
     'checks/pex/complete_proof.py': {'runner': ('runner',)},
     'checks/pex/field.py': {'runner': ('runner',)}, 'checks/pex/kelvin.py': {'macro': ('macro',)},
     'checks/pex/layout_rc/check.py': {'script_path': ('script_path',)},
@@ -274,4 +277,103 @@ class KLayoutPythonTests(unittest.TestCase):
             probe.write_text(PROBE)
             result = compile_sources(command, scratch)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            self.assertIn('KLayout Python 3.9 compatibility passed', result.stdout, result.stdout + result.stderr)
+            self.assertIn('KLayout Python 3.9 compatibility passed', result.stdout,
+                          result.stdout + result.stderr)
+
+
+class TiledCompilerTests(unittest.TestCase):
+    def test_pdk_must_be_a_directory_disjoint_from_output(self):
+        from tools import sram_tiled_compiler as compiler
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            kit = root/'kit'
+            kit.mkdir()
+            file = root/'file'
+            file.touch()
+            for size, out, pdk, error in (
+                    ('16x4', root/'output', root/'missing', 'existing directory'),
+                    ('16x4', root/'output', root/'missing'/'..'/'kit', 'existing directory'),
+                    ('16x4', root/'output', file, 'existing directory'),
+                    ('4x2', kit/'inside_pdk', kit, 'paths overlap'),
+                    ('4x2', root, kit, 'paths overlap'),
+                    ('4x2', kit, kit, 'paths overlap')):
+                with (self.subTest(out=out, pdk=pdk), redirect_stderr(StringIO()) as stderr,
+                      patch.object(compiler, 'new_output', side_effect=AssertionError) as publish):
+                    self.assertEqual(compiler.main(['compile', '--size', size, '--out', str(out), '--pdk', str(pdk)]), 2)
+                    self.assertIn(error, stderr.getvalue())
+                    publish.assert_not_called()
+            self.assertEqual(list(kit.iterdir()), [])
+            self.assertFalse((root/'output').exists())
+
+    def test_terminal_audit_requires_balanced_lef_and_verilog(self):
+        from tools import sram_tiled_compiler as compiler
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            kit, out = root/'kit', root/'compiled'
+            kit.mkdir()
+            self.assertEqual(compiler.main(['compile', '--size', '16x4', '--out', str(out), '--pdk', str(kit)]), 0)
+            cdl, lef, model, stub = [(out/name).read_text() for name in ('core.cdl', 'macro.lef', 'macro.v', 'macro_bb.v')]
+        contract = compiler.macro_contract(16, 4)
+        compiler.audit_terminals(contract, cdl, lef, model, stub)
+        compact_lef = ' '.join(lef.splitlines()[1:])
+        compiler.audit_terminals(contract, cdl, compact_lef, model, stub)
+        for original, replacement in (
+                ('END ZPDK45_SRAM_16X4\n', ''), ('END LIBRARY\n', ''), ('  END CLK\n', ''),
+                ('  END CLK\n', '  END CEN\n'), ('    DIRECTION INPUT ;\n', ''),
+                ('    DIRECTION INPUT ;\n', '    PORT\n    DIRECTION INPUT ;\n    END\n'),
+                ('    DIRECTION INPUT ;\n', '    DIRECTION OUTPUT ;\n'),
+                ('DIRECTION INPUT ;', 'DIRECTION USE SIGNAL ; INPUT ;'),
+                ('PIN CLK', 'PIN USE SIGNAL ; CLK'),
+                ('MACRO ZPDK45_SRAM_16X4', 'MACRO CLASS BLOCK ; ZPDK45_SRAM_16X4'),
+                ('  END CLK', '  END USE SIGNAL ; CLK'),
+                ('END ZPDK45_SRAM_16X4', 'END CLASS BLOCK ; ZPDK45_SRAM_16X4'),
+                ('\n  PIN ', ' PIN EXTRA USE SIGNAL ; END EXTRA\n  PIN '),
+                ('\n  PIN ', ' PIN EXTRA DIRECTION INPUT ; USE SIGNAL ; END EXTRA\n  PIN ')):
+            with self.subTest(lef=original, replacement=replacement):
+                self.assertIn(original, lef)
+                with self.assertRaisesRegex(compiler.Regression, 'LEF interface'):
+                    compiler.audit_terminals(contract, cdl, lef.replace(original, replacement, 1), model, stub)
+        for broken in (model.replace('endmodule\n', ''), stub.replace('endmodule\n', '// endmodule\n'),
+                       model + stub, model.replace('endmodule\n', '  module extra();\nendmodule\n'),
+                       model.replace('endmodule\n', '/*\nendmodule\n'),
+                       stub.replace('endmodule\n', '/*\nendmodule\n'),
+                       model.replace('endmodule\n', '`define LAST endmodule\n'),
+                       stub.replace('endmodule\n', '`define LAST endmodule\n'),
+                       model + '/*'):
+            with self.subTest(verilog=broken[-80:]):
+                with self.assertRaisesRegex(compiler.Regression, 'one complete Verilog module'):
+                    compiler.audit_terminals(contract, cdl, lef, broken)
+        for view in (model, stub):
+            broken = view.replace('  input CLK,', '  input [0:1] EXTRA, input CLK,', 1)
+            with self.subTest(verilog=broken[:240]):
+                self.assertNotEqual(broken, view)
+                with self.assertRaisesRegex(compiler.Regression, 'ascending Verilog port range'):
+                    compiler.audit_terminals(contract, cdl, lef, broken)
+        quoted = r'  localparam \`LABEL = "escaped \" `module endmodule // /*";'
+        commented = model.replace('endmodule\n', quoted + '\n/* `module // endmodule */ endmodule // `/*\n')
+        compiler.audit_terminals(contract, cdl, lef, commented, stub)
+
+    def test_injected_drc_control_requires_spacing_and_clean_rails(self):
+        from tools import sram_tiled_compiler as compiler
+
+        rail = compiler.RAIL_PROTRUSION
+        rules = dict.fromkeys(('METAL1.2', 'METAL2.2', rail), 'error')
+        result = dict(swapped_address_bit=dict(status=1, verdict='LVS: mismatch'), tampered_bitcell_tile=1,
+                      unsupported_shape_refusal=dict.fromkeys(('(12, 4)', '(16, 3)', '(64, 32)', '(True, 4)'), 2),
+                      hardening_probes=dict.fromkeys(('existing_output', 'symlink', 'duplicate_key', 'nonfinite_nan',
+                                                      'nonfinite_infinity', 'nonfinite_overflow', 'boolean_integer',
+                                                      'world_writable', 'shared_group', 'foreign_owned', 'posix_acl'), 2)
+                      | {'user_private_group': 0})
+
+        def fault(spacing, other_spacing, protrusions):
+            markers = dict(zip(rules, (spacing, other_spacing, protrusions), strict=True))
+            return dict(status=1, report_complete=True, non_density_errors=sum(markers.values()),
+                        metal1_protrusions=protrusions, markers=markers)
+
+        compiler.validate_control_results(dict(result, injected_drc_fault=fault(1, 0, 0)), rules)
+        for bad_fault in (fault(0, 0, 1), fault(0, 1, 0), fault(1, 0, 1)):
+            with self.subTest(markers=bad_fault['markers']):
+                with self.assertRaisesRegex(ValueError, 'Injected spacing fault must produce METAL1.2'):
+                    compiler.validate_control_results(dict(result, injected_drc_fault=bad_fault), rules)

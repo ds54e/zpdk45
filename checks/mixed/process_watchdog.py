@@ -29,18 +29,21 @@ def kill_children():
             pass
 
 
-def wait_for_tree(leader, deadline, interval, cancelled):
-    """Return the leader's wait4 result after every descendant is gone."""
+def wait_for_tree(leader, deadline, interval, cancelled, *, on_reap=None):
+    """Drain the tree, returning the leader's status and usage if reaped here."""
     expired = timed_out = False
-    result = None
+    result = (None, None)
     while True:
         try:
             pid, status, usage = os.wait4(-1, os.WNOHANG)
         except ChildProcessError:
-            return *result, timed_out
+            return (*result, timed_out)
         if pid:
             if pid == leader:
-                result = os.waitstatus_to_exitcode(status), usage
+                status = os.waitstatus_to_exitcode(status)
+                if on_reap is not None:
+                    on_reap(status)
+                result = status, usage
             continue
         if expired or cancelled():
             timed_out = True
@@ -81,14 +84,21 @@ def supervise(report, parent, deadline, interval, argv):
     except OSError as exc:
         send({'error': [exc.errno, exc.strerror, exc.filename]})
         return
+
+    def record_status(status):
+        child.returncode = status
+
+    drained = False
     try:
         send({'pid': child.pid})
-        status, usage, timed_out = wait_for_tree(child.pid, deadline, interval, cancelled)
-        child.returncode = status
+        status, usage, timed_out = wait_for_tree(child.pid, deadline, interval, cancelled, on_reap=record_status)
+        drained = True
     finally:
-        # The parent may have closed the report pipe on interruption.
-        if child.returncode is None:
-            child.returncode, _, _ = wait_for_tree(child.pid, time.monotonic(), interval, cancelled)
+        # An interrupted wait can leave adopted descendants after the leader exits.
+        if not drained:
+            wait_for_tree(child.pid, time.monotonic(), interval, cancelled, on_reap=record_status)
+    if status is None:
+        raise ChildProcessError('watchdog did not reap the leader')
     send({'status': status, 'usage': tuple(usage), 'timed_out': timed_out})
 
 

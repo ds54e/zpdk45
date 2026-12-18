@@ -36,6 +36,7 @@ EXTRACTION_QUALIFICATION = 'generators/pex/qualification.json.gz'
 COMPRESSED_JSON = {'checks/pex/complete_reference.json.gz',
                    'checks/pex/complete_memory_trials.json.gz',
                    'generators/pex/complete_qualification.json.gz',
+                   'generators/pex/v55_complete_qualification.json.gz',
                    EXTRACTION_QUALIFICATION}
 
 
@@ -282,3 +283,82 @@ class TreePrivacyTests(unittest.TestCase):
                 with self.subTest(case=label):
                     (root/'guide.md').write_text(content, encoding='utf-8')
                     self.assertEqual(privacy_scan(root), ([f'guide.md:{line}: internal host name'], {}))
+
+
+class ReceiptAclTests(unittest.TestCase):
+    def test_parent_audits_access_and_default_acl_entries(self):
+        import errno
+        import struct
+        from unittest.mock import patch
+
+        from tools import _receipt_io as receipt
+
+        def pack(entries):
+            return struct.pack('<I', 2) + b''.join(
+                struct.pack('<HHI', tag, perm, 0xffffffff) for tag, perm in entries)
+
+        owner, group, mask, other = (1, 7), (4, 0), (16, 0), (32, 0)
+        private_acl = pack((owner, group, other))
+        group_write_acls = (pack((owner, (4, 2), mask, other)), pack((owner, group, (16, 2), other)))
+        other_write_acl = pack((owner, group, (32, 7)))
+        rejected = (*group_write_acls, other_write_acl, pack((owner, group, group, other)),
+                    pack((owner, other, group)), pack((owner, other)), pack((owner, group, (32, 8))),
+                    pack((owner, (2, 0), group, mask, other)), pack((owner, group, (8, 0), mask, other)),
+                    private_acl[:-1], private_acl[:-4] + struct.pack('<I', 0))
+        cases = [(private_acl, False, True)] + [(acl, False, False) for acl in rejected]
+        cases += [(acl, True, True) for acl in group_write_acls] + [(other_write_acl, True, False)]
+
+        def getxattr(fd, name):
+            if name == attribute:
+                return acl
+            raise OSError(errno.ENODATA, 'Absent ACL')
+
+        with tempfile.TemporaryDirectory() as directory:
+            parent = Path(directory)
+            with receipt.open_directory(parent) as fd:
+                for kind in ('access', 'default'):
+                    attribute = f'system.posix_acl_{kind}'
+                    for acl, private, accepted in cases:
+                        with self.subTest(kind=kind, acl=acl.hex(), private=private), \
+                                patch.object(os, 'getxattr', getxattr), \
+                                patch.object(receipt, 'private_group', return_value=private):
+                            if accepted:
+                                receipt.trusted_parent(fd)
+                            else:
+                                with self.assertRaises(ValueError):
+                                    receipt.trusted_parent(fd)
+            attribute, acl = 'system.posix_acl_default', other_write_acl
+            with patch.object(os, 'getxattr', getxattr):
+                with self.assertRaises(ValueError), receipt.stage_output(parent / 'receipt'):
+                    self.fail('Opened staging directory under a parent with default other write')
+            self.assertEqual(list(parent.iterdir()), [])
+
+
+class WaveformThresholdTests(unittest.TestCase):
+    def test_edges_require_strict_crossing_in_both_directions(self):
+        from checks.examples.waveforms import edges
+
+        for values, expected in (
+            ((0, .5, 0), ([], [])), ((1, .5, 1), ([], [])),
+            ((.5, 1, .5), ([], [])), ((0, .5, 1), ([1], [])),
+            ((1, .5, .5, 0), ([], [1])), ((0, 1, 0), ([.5], [1.5])),
+        ):
+            with self.subTest(values=values):
+                rows = list(enumerate(values))
+                self.assertEqual((edges(rows, 1, True), edges(rows, 1, False)), expected)
+
+    def test_comparator_ramp_rejects_returns_to_midpoint(self):
+        from checks.examples.waveforms import compare_ramp
+
+        meta = dict(vdd_v=1., vin_v=.375, ramp_start_s=0, ramp_end_s=7, stop_s=8,
+                    rail_fraction=.1, offset_limit_v=.125)
+        for output, expected in (
+            ((0, 0, .25, .5, .5, 1, 1, 1, 1), []),
+            ((0, 0, .25, .5, 1, .5, 1, 1, 1), ['comparator_transition']),
+            ((0, 0, .5, 0, .5, 1, 1, 1, 1), ['comparator_transition']),
+        ):
+            with self.subTest(output=output):
+                rows = [(t, t/8, meta['vin_v'], value, 0) for t, value in enumerate(output)]
+                measured, failed = compare_ramp(rows, meta)
+                self.assertEqual(failed, expected)
+                self.assertEqual(measured['delay_s'], None if expected else 0)

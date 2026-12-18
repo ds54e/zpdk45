@@ -21,6 +21,7 @@ from checks.common import job_budget
 from generators.digital.liberty.config import FINAL_CELLS
 from generators.digital.stdcells import euler_v2
 from generators.digital.stdcells.generate import FILLERS
+from generators.klayout.release import kit_version
 from generators.pcells.tapvia import Inputs, ROOT
 from tools.strict_io import parse_strict_json
 
@@ -80,6 +81,9 @@ def read_cdl(label, subckt, text):
     if re.search(r'[^\t\n -~]', text):
         raise ValueError(f'{label}: CDL has a character other than printable ASCII, tab and line end')
     ports, devices, closed = None, [], False
+    cell = subckt.removesuffix('_HVT')
+    selected = kit_version() if cell in ACTIVE else ()
+    patterns = dict(_PARAMETERS, M=_PARAMETERS['NF']) if selected >= (6, 0) else _PARAMETERS
     for line in text.split('\n'):
         fields = line.split()
         if not fields or fields[0] == '*':  # `*#` is not a plain comment to ngspice
@@ -98,9 +102,9 @@ def read_cdl(label, subckt, text):
                 key = key.upper()
                 if key not in _PARAMETERS or key in params:
                     raise ValueError(f'{label}: {fields[0]} has a stray or repeated parameter: {token[:40]}')
-                if not re.fullmatch(_PARAMETERS[key], value) or not math.isfinite(float(value.rstrip('nN'))):
+                if not re.fullmatch(patterns[key], value) or not math.isfinite(float(value.rstrip('nN'))):
                     need = ('a number with the explicit n (nm) suffix' if key in ('W', 'L')
-                            else 'a positive integer' if key == 'NF'
+                            else 'a positive integer' if key in ('NF', 'M') and patterns[key] != '1'
                             else '1, as emitted (a parallel copy has no drawn gate)' if key == 'M' else 'a plain number')
                     raise ValueError(f'{label}: {fields[0]} {key}={value[:40]} is not {need}')
                 params[key] = value
@@ -115,6 +119,16 @@ def read_cdl(label, subckt, text):
     repeated = sorted({i for i in ids if ids.count(i) > 1})
     if repeated:
         raise ValueError(f'{label}: duplicate MOS instance name(s) {", ".join(repeated)}')
+    parallel = [(fields[0], int(params['NF']), int(params['M']))
+                for fields, params in devices if params['M'] != '1']
+    if parallel:
+        placed = euler_v2.place(cell)
+        centers = euler_v2.audit_geometry(placed.cell, placed.columns)[2]
+        groups = {f'M{fingers[0].identity}'.lower(): (nf, len(fingers) // nf)
+                  for fingers, nf in euler_v2.cdl_groups(placed.columns, centers, selected)}
+        for identity, nf, m in parallel:
+            if groups.get(identity.lower()) != (nf, m):
+                raise ValueError(f'{label}: {identity} NF={nf} M={m} differs from the drawn Euler chains')
     return ports, devices
 
 
@@ -193,14 +207,14 @@ def audit_pair(name, svt, hvt):
 
 
 def expected_fingers(cdl):
-    """Physical gate fingers the CDL asks for: the sum of NF over every MOS instance (0 when MOS-free).
-    `read_cdl` admits M=1 only, so no parallel copy adds to it."""
+    """Count the physical gate fingers represented by the CDL."""
     total = 0
+    physical = kit_version() >= (6, 0)
     for fields in _devices(cdl):
         params = dict(token.upper().split('=', 1) for token in fields[6:] if '=' in token)
         if not re.fullmatch(r'[1-9][0-9]*', params.get('NF', '')):
             raise ValueError(f'{fields[0]}: NF= must be a positive integer')
-        total += int(params['NF'])
+        total += int(params['NF']) * (int(params['M']) if physical else 1)
     return total
 
 
@@ -284,11 +298,12 @@ def layout_problems(name, svt, placed):
         problems.append(f'{name}: netlist pin order differs from the cell')
     junctions = {identity: values for identity, *values in euler_v2.junctions_for(placed.columns, centers)}
     want = {}
-    for fingers in euler_v2.finger_groups(placed.columns, centers):
+    for fingers, nf in euler_v2.cdl_groups(placed.columns, centers):
         identity, model, drain, gate, source, body, width, length = fingers[0].device()
-        areas = zip(('AS', 'AD', 'PS', 'PD'), euler_v2.aligned_junctions(fingers, junctions), strict=True)
+        m = len(fingers) // nf
+        areas = zip(('AS', 'AD', 'PS', 'PD'), euler_v2.aligned_junctions(fingers, junctions, m), strict=True)
         want[f'M{identity}'] = ([drain, gate, source, body, model],
-                                dict(areas, W=width * len(fingers), L=length, NF=len(fingers), M=1))
+                                dict(areas, W=width * nf, L=length, NF=nf, M=m))
     have = {fields[0]: (fields[1:6], {key: Decimal(value.rstrip('nN')) for key, value in params.items()})
             for fields, params in devices}
     wrong = sorted(key for key in want.keys() | have.keys() if want.get(key) != have.get(key))

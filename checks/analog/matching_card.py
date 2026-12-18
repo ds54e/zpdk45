@@ -35,6 +35,13 @@ SCALE = 1000
 MAX_UNIT_DVT_V = 2e-6
 CORNERS = ("tt", "ss", "ff", "sf", "fs")
 TEMP_RANGE_C = (-40.0, 125.0)
+TAIL_A_PER_FINGER = 8e-6  # at W = 800 nm and L <= L_REF_NM
+L_REF_NM = 120.0  # longer channels scale the tail by L_REF_NM / L to hold the same overdrive
+MAX_FORWARD_BIAS_V = 1e-3
+
+
+class ForwardBiasError(ValueError):
+    """The simulated bias point forward-biases the source-body junction."""
 
 
 def _temperature(corner, temp_c):
@@ -62,7 +69,8 @@ def _spice_offsets(shifts, W, L, NF, device, ngspice, *, corner="tt", temp_c=27.
     pmos = device == "pfet_core"
     body, drain, bias, sense = (1, .2, .4, -1) if pmos else (0, .8, .6, 1)
     # Project test biases for all corners and temperatures. Per-finger injection resolves intra-unit gradients.
-    tail = sense * 8e-6 * NF * float(W) / 800
+    # The tail follows W/L beyond L_REF_NM, so long channels stay in saturation with the source at or above the body.
+    tail = sense * TAIL_A_PER_FINGER * NF * (float(W) / 800) * min(1.0, L_REF_NM / float(L))
     deck = ["Linear-gradient differential pair", f'.lib "{MODEL}" {corner}',
             f".temp {temp_c:.17g}", ".options reltol=1e-10 abstol=1e-15 vntol=1e-12",
             f"Vda da 0 {drain}", f"Vdb db 0 {drain}", f"Vbody b 0 {body}",
@@ -80,7 +88,10 @@ def _spice_offsets(shifts, W, L, NF, device, ngspice, *, corner="tt", temp_c=27.
             deck.extend(f"alter v{name} {delta * scale:.17g}" for name, delta in shifts.items())
         span = max(1e-7, 2 * scale * max(map(abs, shifts.values())))
         deck.extend((f"dc vdiff {-span:.17g} {span:.17g} {span / 64:.17g}",
-                     "let balance = i(vda)-i(vdb)", f"meas dc {label} find v(diff) when balance=0"))
+                     "let balance = i(vda)-i(vdb)", f"meas dc {label} find v(diff) when balance=0",
+                     # Source-body forward bias is v(b)-v(s) for nMOS and v(s)-v(b) for pMOS.
+                     f"let forward_{label} = vecmax({'v(s)-v(b)' if pmos else 'v(b)-v(s)'})",
+                     f"print forward_{label}"))
         if scale == 1:
             for name in shifts:
                 deck.extend((f"let shift_{name} = v(g{name[1]}) - v(g{name})",
@@ -91,6 +102,9 @@ def _spice_offsets(shifts, W, L, NF, device, ngspice, *, corner="tt", temp_c=27.
     values = dict(re.findall(r"(?m)^(\S+)\s*=\s*([-+.\deE]+)\s*$", run.stdout))
     if re.search(r"(?im)^\s*(?:error|fatal)\b", run.stdout + "\n" + run.stderr):
         raise ValueError("ngspice reported a DC sweep error")
+    forward = max(float(values[f"forward_{label}"]) for label in ("zero", "one", "large"))
+    if forward > MAX_FORWARD_BIAS_V:
+        raise ForwardBiasError(f"Source-body junction is forward-biased by {forward:.6g} V")
     injected = {side: [float(values[f"shift_{name}[64]"]) for name in shifts if name[1] == side]
                 for side in "ab"}
     measure = float(values["one"]) - float(values["zero"])
@@ -98,7 +112,7 @@ def _spice_offsets(shifts, W, L, NF, device, ngspice, *, corner="tt", temp_c=27.
     delta = (sum(injected["a"]) - sum(injected["b"])) / len(injected["a"])
     if not all(map(isfinite, (measure, large, delta))):
         raise ValueError("Non-finite ngspice measurement")
-    return dict(dvt_injected_v=delta, vos_spice_1x_v=measure, vos_spice_1000x_v=large)
+    return dict(dvt_injected_v=delta, vos_spice_1x_v=measure, vos_spice_1000x_v=large, forward_bias_v=forward)
 
 
 def _gradient_geometry(gates, gradient):
@@ -169,6 +183,12 @@ def _unsupported_gradient(receipt, summary):
                             "or the gradient until max_i |g*x_i| <= 2.0 uV and the reference passes."])
 
 
+def _forward_biased(receipt, error):
+    return _verdict(receipt, "UNSUPPORTED", f"{error}; the DC bias point is outside the rated range",
+                    limit_ids=[GRADIENT_LIMIT_ID],
+                    levers=["Choose W, L and NF whose DC bias keeps the source-body junction reverse-biased"])
+
+
 def _check_controls(controls, receipt, metric_suffix, control_id):
     abba, aabb = controls["ABBA"], controls["AABB"]
     large_control = aabb["vos_spice_1000x_v"]
@@ -232,7 +252,14 @@ def matching_card(gds, *, W, L, NF=1, device="nfet_core", gx=.75, gy=0, ngspice=
     try:
         receipt["metrics"].update(w_nm=float(W), l_nm=float(L), nf=int(NF),
                                   gx_v_per_m=float(gradient[0]), gy_v_per_m=float(gradient[1]))
-        gates, routing = read_gds(gds, **params)
+        try:
+            gates, routing = read_gds(gds, **params)
+        except ValueError as exc:
+            # Every reader rejection (split well, missing or ineffective body tap, several top cells, opens,
+            # shorts) is a defect of the layout, not of the probe. A missing file is an OSError or RuntimeError.
+            return _verdict(receipt, "FAIL", f"GDS is not one connected, body-tied pair: {exc}",
+                            levers=["Regenerate the pair with write_gds: one top cell, one shared body well, "
+                                    "a body tap and the S, B, GA, GB, DA and DB labels"])
         measured, shifts = _gradient_geometry(gates, gradient)
         receipt["metrics"].update(measured, **routing)
         with TemporaryDirectory() as temp:
@@ -262,6 +289,8 @@ def matching_card(gds, *, W, L, NF=1, device="nfet_core", gx=.75, gy=0, ngspice=
                     for pattern, (geometry, injected_shifts) in pair.items()}
             except KeyError as exc:
                 return _unsupported_gradient(receipt, f"Missing ngspice reference measurement {exc}")
+    except ForwardBiasError as exc:
+        return _forward_biased(receipt, exc)
     except (OSError, RuntimeError, ImportError, subprocess.SubprocessError, ValueError, KeyError, ArithmeticError) as exc:
         if not _in_envelope(receipt["metrics"].get("max_unit_dvt_v", 0), True):
             return _unsupported_gradient(receipt, f"Gradient exceeds the envelope and the reference ratio is unavailable: {exc}")
@@ -283,6 +312,8 @@ def matching_card(gds, *, W, L, NF=1, device="nfet_core", gx=.75, gy=0, ngspice=
         return _unsupported_gradient(receipt, "Requested gradient or reference is outside the rated envelope")
     try:
         measured.update(_spice_offsets(shifts, **params, ngspice=ngspice, **conditions))
+    except ForwardBiasError as exc:
+        return _forward_biased(receipt, exc)
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, OverflowError) as exc:
         return _inconclusive(receipt, exc)
     parity = (abs(closed - measured["dvt_injected_v"]) <= ABS_V

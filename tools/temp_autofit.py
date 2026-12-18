@@ -245,14 +245,15 @@ def _audit_candidate(path, base, model, params, length_nm):
 
 
 def _vsat_margin_ok(audit, minimum):
-    zero = audit['t_vsat_zero_c']
-    return audit['at_eff_m_s'] <= 0 or (zero is not None and zero >= minimum)
+    return diagnostics.vsat_margin_ok(audit['at_eff_m_s'], audit['t_vsat_zero_c'], minimum)
 
 
 def _stage_candidate(path, base, model, params, length_nm):
     _write_synced(path, _render_candidate(base, model, params))
     audit = _audit_candidate(path, base, model, params, length_nm)
     if not _vsat_margin_ok(audit, MIN_VSAT_ZERO_C):
+        if audit['at_eff_m_s'] is not None and audit['at_eff_m_s'] < 0:
+            raise ValueError(f"candidate Vsat zero at {audit['t_vsat_zero_c']} C is not below the -65 C cold margin")
         raise ValueError('candidate Vsat falls to zero below 150 C')
     return audit
 
@@ -369,9 +370,13 @@ def _target_metrics(samples, temperatures, targets, audit):
                                           max((residual for _, residual in errors), default=0.0))
         zero = audit['t_vsat_zero_c']
         minimum = target['vsat_zero_min_c']
-        checks['vsat_zero_min_c'] = ((0.0, 0.0) if audit['at_eff_m_s'] <= 0 else
-                                    (max(0.0, (minimum - zero) / minimum),
-                                     max(0.0, 1.02 - zero / minimum)))
+        shortfall = diagnostics.vsat_shortfall_c(audit['at_eff_m_s'], zero, minimum)
+        passes = diagnostics.vsat_margin_ok(audit['at_eff_m_s'], zero, minimum)
+        # A root exactly on the strict limit fails with the smallest positive error.
+        checks['vsat_zero_min_c'] = ((0.0, 0.0) if shortfall is None else
+                                    (1.0, 1.0) if shortfall == math.inf else
+                                    (max(shortfall / minimum, 0.0 if passes else math.ulp(1.0)),
+                                     max(0.0, 0.02 + shortfall / minimum)))
         if 'ss_ztc_policy' in target:
             # The input bindings have no slow-slow library. There is no SS verdict from TT data.
             checks['ss_ztc_policy'] = (2.0, 2.0)

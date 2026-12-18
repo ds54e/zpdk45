@@ -1,68 +1,6 @@
 # SPDX-FileCopyrightText: 2026 The ZPDK45 contributors
 # SPDX-License-Identifier: Apache-2.0
 """Render the published compact standard-cell limits and timing comparison records."""
-from hashlib import sha256
-import json
-
-
-# Sealed 20-path timing comparisons: verdict, paths, paths at a macro boundary.
-V50_STA_RECEIPTS={'fracn':('PASS',8,0),'ramp_ctrl':('PASS',8,0),'sram_ctrl':('INCONCLUSIVE',4,3)}
-# SHA-256 of the combined card that held the three receipts.
-V50_STA_CARD_SHA256='c8e4c80198d7083dcf4a2c26d9ddc045024a4d2cdd65915962df2bdae685ebf2'
-
-
-def v50_receipts(root):
-    """Read the sealed timing comparisons; refuse anything but the complete measured 20-path set.
-
-    Every counted or quoted number is recomputed from the observations. The three receipts together
-    are the combined card without their added digest field, so its bytes are rebuilt and hashed.
-    """
-    from checks.digital.sta_card import CONTROLS, GATE, judge
-    from checks.evidence_schema import validate_receipt
-    from tools.strict_io import parse_strict_json
-
-    receipts, sources = {}, set()
-    for design, (verdict, paths, boundary) in V50_STA_RECEIPTS.items():
-        name = f'models/lib/v50_receipts/sta_card_{design}.json'
-        try:
-            record = parse_strict_json((root/name).read_bytes(), name)
-            validate_receipt(record)
-            metrics, rows, source = record['metrics'], record['paths'], record['source_card_sha256']
-            stats = judge(rows)
-            judged = [row for row in stats['rows'] if not row['boundary']]
-            observed = {key: value for key, value in stats.items() if key not in ('rows', 'verdict')}
-            observed.update(
-                delta_raw_ps=dict(lower=min(row['delta_raw_ps'] for row in judged),
-                                  upper=max(row['delta_raw_ps'] for row in judged)),
-                min_optimism_margin_ps=min(row['t_max_wide_ps']-row['spice_ps'] for row in judged))
-            expected = dict(path_tier=20, path_count=paths, boundary_path_count=boundary,
-                            judged_path_count=paths-boundary, widen_fraction=0.1, waveform_bytes_retained=0,
-                            widened_false_optimism_count=0, widened_pessimism_count=0)
-            accepted = (
-                record['evidence_mode'] == 'measured-comparison' and record['verdict'] == verdict == stats['verdict']
-                and record['consumer_gate'] == GATE and record['case_id'] == f'sta_card_{design}_tier20'
-                # A row is a boundary row exactly when it has no simulated arrival.
-                and stats['rows'] == rows
-                and all(metrics[key] == value for key, value in (*expected.items(), *observed.items()))
-                and [item['control_id'] for item in record['negative_controls']] == list(CONTROLS)
-                and all(item['passed'] is True for item in record['negative_controls'])
-                and (not boundary or bool(record['indistinguishable_candidates'] and record['next_best_probe'])))
-        except (OSError, KeyError, TypeError, ValueError) as error:
-            raise ValueError(f'{name}: unreadable or incomplete timing receipt: {error!r}') from error
-        if not accepted:
-            raise ValueError(f'{name}: not the sealed measured 20-path timing receipt')
-        receipts[design] = record
-        sources.add(source)
-    # Field set and serialization of checks.digital.sta_card.sta_card and main.
-    verdicts = {record['verdict'] for record in receipts.values()}
-    card = dict(tier=20, evidence_mode='measured-comparison',
-                verdict=next((v for v in ('FAIL', 'UNSUPPORTED', 'INCONCLUSIVE') if v in verdicts), 'PASS'),
-                receipts={design: {key: value for key, value in record.items() if key != 'source_card_sha256'}
-                          for design, record in receipts.items()})
-    digest = sha256((json.dumps(card, indent=1, sort_keys=True)+'\n').encode()).hexdigest()
-    if not sources == {digest} == {V50_STA_CARD_SHA256}:
-        raise ValueError('The timing receipts are not the contents of the one combined card they name')
-    return receipts
 
 
 V50_CELL_LINES = (
@@ -94,10 +32,18 @@ V50_CELL_LINES = (
     'check timing or power; complete release 5.0 check results are recorded in docs/status.md.', '',
 )
 
+V60_TIMING_LINES = (
+    '**Standard-cell timing checks.** The six min/max views in `libs.ref/zpdk45_std/liberty_qualification/`',
+    'include minimum high and low clock pulse widths and `DLH_X1` setup and hold bounds from simulation.',
+    'Their characterization covers loads up to 16 fF. The digital flow loads the three Euler corner libraries',
+    'from `libs.ref/zpdk45_std/liberty/`. Those libraries extend to 128 fF and omit the pulse-width limits',
+    'and the measured `DLH_X1` capture bounds. Applying these checks in the digital flow requires separate',
+    'characterization on the Euler timing grid.', '',
+)
 
-def v50_lines(root):
+
+def v50_lines(receipts):
     """Quote the timing comparisons sealed for release 5.0."""
-    receipts = v50_receipts(root)
     lines = [
         '## Release 5.0 evidence cards', '',
         'The table quotes the records in `models/lib/v50_receipts/`; building this page does not',

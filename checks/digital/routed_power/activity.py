@@ -31,9 +31,13 @@ def window_vcd(text):
     def changes(sample):
         for row in sample.splitlines():
             match = re.fullmatch(r'b([01xz]+) (\S+)', row)
-            require(match is not None and match[2] in widths, 'activity', f'Invalid Yosys VCD update {row!r}')
+            error = f'Invalid Yosys VCD update {row!r}'
+            require(match is not None and match[2] in widths, 'activity', error)
             bits, code = match.groups()
-            yield code, f'{bits}{code}' if widths[code] == 1 else row
+            if widths[code] == 1:
+                require(not bits[:-1].strip('0'), 'activity', error)
+                row = f'{bits[-1]}{code}'
+            yield code, row
 
     initial = dict(changes(steps[0][1]))
     initial.update(changes(steps[1][1]))

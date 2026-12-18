@@ -8,6 +8,7 @@ import re
 from checks.common import guarded_spice_command
 from generators.io.views import LIBRARY
 from generators.klayout.manifest import executable
+from generators.klayout.release import kit_version
 
 
 CORNERS = ('tt', 'ss', 'ff', 'fs', 'sf')
@@ -64,6 +65,7 @@ class Spice:
     def __init__(self, work, pdk, corner, cdl):
         self.work = work
         self.corner = corner
+        self.kit_version = kit_version(pdk/'tech')
         self.work.mkdir(parents=True, exist_ok=True)
         models = pdk/'libs.tech/ngspice'
         mos = 'zpdk45_mc.lib' if corner == 'tt' else 'zpdk45_corner.lib'
@@ -237,6 +239,8 @@ def turn_off(spice):
 
 def leakage_and_clamps(spice):
     circuit, vectors, diode_vectors = [], [], []
+    # For BSIM4, ibd measures the drain-bulk junction and id measures the channel.
+    device, observable = ('m', 'ibd') if spice.kit_version >= (6, 0) else ('d', 'id')
     for data, a in (('0', '0'), ('1', 'VDD')):
         for rail, v in (('0', '0'), ('1', 'VDD')):
             tag = f'z{data}{rail}'
@@ -256,7 +260,7 @@ def leakage_and_clamps(spice):
                         f'R{node} s{node} {node} {CLAMP_RESISTANCE_OHM}',
                         f'X{node} 0 VDD {node} {ports} {name}']
             diode = 'vss' if side == 'lo' else 'vdd'
-            current = f'@d.x{node}.xclamp_{diode}.d_junction[id]'
+            current = f'@{device}.x{node}.xclamp_{diode}.{device}_junction[{observable}]'
             vectors += [f'v({node})', f'i(v{node})', current]
             diode_vectors.append(current)
     op = spice.run('pad-currents', '\n'.join(circuit), 'op', vectors, save=diode_vectors)

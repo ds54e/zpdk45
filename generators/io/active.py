@@ -108,16 +108,17 @@ def install(out, *, root=ROOT):
     symbol_dir = out/'libs.tech/xschem/zpdk45'
     for directory in (symbol_dir, *(library/view for view in ('gds', 'lef', 'cdl', 'spice', 'verilog'))):
         directory.mkdir(parents=True, exist_ok=True)
-    netlists, logic = [], []
+    netlists, logic = {}, []
     for name, cell in cells.items():
         spec = SPECS[name]
         if tuple(p.name for p in cell.terminals) != spec.pin_order:
             raise ValueError(f'{name}: drawing pin order disagrees with the catalog')
         write_gds(cell, library/'gds'/f'{name}.gds', root=root, library=LIBRARY)
-        (library/'lef'/f'{name}.lef').write_text(lef((cell,), root=root, specs=DIMENSIONS, uses=USES))
         text = circuit_cdl(cell, contracts, root=root)
         (library/'cdl'/f'{name}.cdl').write_text(text)
-        netlists.append(text)
+        netlists[name] = text
+        (library/'lef'/f'{name}.lef').write_text(
+            lef((cell,), root=root, specs=DIMENSIONS, uses=USES, cdls=netlists))
         if spec.kind not in PHYSICAL:
             symbol = io_symbols.shifter(name) if spec.kind == Kind.SHIFTER else io_symbols.pad(name)
             (symbol_dir/f'{name}.sym').write_text(symbol)
@@ -128,8 +129,9 @@ def install(out, *, root=ROOT):
         if name in PADS or name in CIRCUITS:
             circuit = (PADS | CIRCUITS)[name]
             (library/'spice'/f'{name}.spice').write_text(render(circuit, contracts, root=root))
-    (library/'lef'/f'{LIBRARY}.lef').write_text(lef(cells.values(), root=root, specs=DIMENSIONS, uses=USES))
-    (library/'cdl'/f'{LIBRARY}.cdl').write_text(''.join(netlists))
+    (library/'lef'/f'{LIBRARY}.lef').write_text(
+        lef(cells.values(), root=root, specs=DIMENSIONS, uses=USES, cdls=netlists))
+    (library/'cdl'/f'{LIBRARY}.cdl').write_text(''.join(netlists.values()))
     (library/'verilog'/f'{LIBRARY}.v').write_text('\n'.join(logic))
     return cells
 

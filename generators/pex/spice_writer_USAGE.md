@@ -79,7 +79,11 @@ separate two-port extraction at 1e-9 relative tolerance (a project value),
 check plate capacitances including omissions, short parasitics to compare
 device connectivity, and require identical repeated output bytes.
 Area-only and new netlists also run the unchanged analog benches; measurements
-are observations, not performance targets. The digital flow retains area-only RC.
+are observations, not performance targets.
+
+The digital flow (`openroad/rc.tcl` and `librelane/config.tcl`) uses the kit
+field solver's area and fringe capacitance per length for a minimum-width
+isolated wire over a full plane at the next conductor below, open above.
 
 The native writer invokes the pinned Python for numerical solves. Its optional
 `section_limit` argument defaults to 5,000; the user command exposes it as

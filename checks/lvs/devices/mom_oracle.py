@@ -7,7 +7,7 @@ from generators.pcells.tapvia import ROOT
 from generators.pcells.passive import PassiveInputs
 from checks.lvs.devices.oracle import inputs, union_area
 from checks.lvs.devices.res_oracle import boxes, intersection
-from checks.lvs.devices.dio_oracle import components, touch
+from checks.lvs.devices.dio_oracle import components, overlap, touch
 
 
 def expected_parameters(p):
@@ -38,7 +38,8 @@ def extracted(rectangles, labels=()):
               for k,row in enumerate(stack) if 'via_layer' in row for offset in (-1,1)}
     for a,(la,ra) in enumerate(nodes):
         for b,(lb,rb) in enumerate(nodes[:a]):
-            if (la == lb or frozenset((la,lb)) in adjacent) and touch(ra,rb):
+            if ((la == lb and touch(ra, rb))
+                    or (frozenset((la, lb)) in adjacent and overlap(ra, rb))):
                 parent[root(a)] = root(b)
     netnames = {}
     for layer,text,x,y in labels:

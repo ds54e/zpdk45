@@ -10,6 +10,7 @@ import unittest
 from unittest.mock import patch
 
 from generators.digital.liberty import bench, config, run
+from generators.klayout import release
 
 # Regenerate from the repository root with the selected Python:
 # python -c 'from tests.test_liberty_shipped_decks import capture; print(capture())'
@@ -82,6 +83,7 @@ def capture(grid=config.SHIPPED_GRID, corners=tuple(config.CORNERS), names=confi
             return SimpleNamespace(returncode=0, stdout=log)
 
         with TemporaryDirectory() as directory, \
+                patch.object(release, 'kit_version', return_value=(5, 5)), \
                 patch.object(run.subprocess, 'run', new=native), \
                 patch.object(bench, 'independent_constraint', new=search), \
                 patch.object(bench, 'dff_deck', new=altered_step if dff_step else original_dff_deck):

@@ -21,11 +21,70 @@ import stat
 import sys
 import zlib
 
-from checks.evidence_schema import CAPABILITIES, VERDICTS, validate_receipt
+from checks.evidence_schema import CAPABILITIES, VERDICTS, _number, validate_receipt
 from tools.strict_io import atomic_write_file, canonical_json, parse_strict_json, safe_path
 
 GATE, SIMULATOR, MAX_BYTES = 'v55-digital-harvest-replay', 'ngspice-44.2', 32 << 20
 TT_FIELDS = dict(corner='tt', pvt_corner='tt_1p00V_27C')
+
+
+# Sealed 20-path timing comparisons: verdict, paths, paths at a macro boundary.
+V50_STA_RECEIPTS={'fracn':('PASS',8,0),'ramp_ctrl':('PASS',8,0),'sram_ctrl':('INCONCLUSIVE',4,3)}
+# SHA-256 of the combined card that held the three receipts.
+V50_STA_CARD_SHA256='c8e4c80198d7083dcf4a2c26d9ddc045024a4d2cdd65915962df2bdae685ebf2'
+
+
+def v50_receipts(root):
+    """Read the sealed timing comparisons; refuse anything but the complete measured 20-path set.
+
+    Every counted or quoted number is recomputed from the observations. The three receipts together
+    are the combined card without their added digest field, so its bytes are rebuilt and hashed.
+    """
+    from checks.digital.sta_card import CONTROLS, GATE, judge
+    from tools.strict_io import parse_strict_json
+
+    receipts, sources = {}, set()
+    for design, (verdict, paths, boundary) in V50_STA_RECEIPTS.items():
+        name = f'models/lib/v50_receipts/sta_card_{design}.json'
+        try:
+            record = parse_strict_json((root/name).read_bytes(), name)
+            validate_receipt(record)
+            metrics, rows, source = record['metrics'], record['paths'], record['source_card_sha256']
+            stats = judge(rows)
+            judged = [row for row in stats['rows'] if not row['boundary']]
+            observed = {key: value for key, value in stats.items() if key not in ('rows', 'verdict')}
+            observed.update(
+                delta_raw_ps=dict(lower=min(row['delta_raw_ps'] for row in judged),
+                                  upper=max(row['delta_raw_ps'] for row in judged)),
+                min_optimism_margin_ps=min(row['t_max_wide_ps']-row['spice_ps'] for row in judged))
+            expected = dict(path_tier=20, path_count=paths, boundary_path_count=boundary,
+                            judged_path_count=paths-boundary, widen_fraction=0.1, waveform_bytes_retained=0,
+                            widened_false_optimism_count=0, widened_pessimism_count=0)
+            accepted = (
+                record['evidence_mode'] == 'measured-comparison' and record['verdict'] == verdict == stats['verdict']
+                and record['consumer_gate'] == GATE and record['case_id'] == f'sta_card_{design}_tier20'
+                # A row is a boundary row exactly when it has no simulated arrival.
+                and stats['rows'] == rows
+                and all(metrics[key] == value for key, value in (*expected.items(), *observed.items()))
+                and [item['control_id'] for item in record['negative_controls']] == list(CONTROLS)
+                and all(item['passed'] is True for item in record['negative_controls'])
+                and (not boundary or bool(record['indistinguishable_candidates'] and record['next_best_probe'])))
+        except (OSError, KeyError, TypeError, ValueError) as error:
+            raise ValueError(f'{name}: unreadable or incomplete timing receipt: {error!r}') from error
+        if not accepted:
+            raise ValueError(f'{name}: not the sealed measured 20-path timing receipt')
+        receipts[design] = record
+        sources.add(source)
+    # Field set and serialization of checks.digital.sta_card.sta_card and main.
+    verdicts = {record['verdict'] for record in receipts.values()}
+    card = dict(tier=20, evidence_mode='measured-comparison',
+                verdict=next((v for v in ('FAIL', 'UNSUPPORTED', 'INCONCLUSIVE') if v in verdicts), 'PASS'),
+                receipts={design: {key: value for key, value in record.items() if key != 'source_card_sha256'}
+                          for design, record in receipts.items()})
+    digest = hashlib.sha256((json.dumps(card, indent=1, sort_keys=True)+'\n').encode()).hexdigest()
+    if not sources == {digest} == {V50_STA_CARD_SHA256}:
+        raise ValueError('The timing receipts are not the contents of the one combined card they name')
+    return receipts
 
 
 def body_digest(value):
@@ -56,7 +115,9 @@ def fields(value):
 def variation_and_hvt(pairs):
     """Whether a receipt carries variation (LVF, OCV) data, and whether it names a high-threshold flavour or cell."""
     words = [key for key, _ in pairs] + [str(v) for k, v in pairs if k in ('case_id', 'consumer_gate', 'control_id')]
-    names = ' '.join(str(v) for k, v in pairs if k in ('case_id', 'cell', 'vt_family', 'vt_flavor'))
+    names = ' '.join(str(v) for k, v in pairs
+                     if k in ('case_id', 'consumer_gate', 'cell', 'vt_family', 'vt_flavor', 'device_family',
+                              'sensitivity_vt_family'))
     return (bool(re.search('lvf|ocv|sigma|variation|mc_formula_id', ' '.join(words).lower())),
             'hvt' in re.split('[^a-z0-9]+', names.lower()))
 
@@ -81,6 +142,41 @@ def read_bounded(name, dir_fd):
     return bytes(data)
 
 
+def _hvt_evidence_fault(record, pairs):
+    from checks.probes import hvt_lvf_gate as gate
+
+    stages = record.get('stages')
+    if (not isinstance(stages, dict) or not {'b1', 'b2', 'b3', 'provenance'} <= stages.keys()
+            or any(not isinstance(v, dict) or any(stage != 'PASS' for stage in v.values())
+                   for k, v in pairs if k == 'stages')):
+        return 'HVT LVF requires passing B1, B2, B3 and provenance stages'
+    identity = record.get('identity')
+    if (not isinstance(identity, dict)
+            or not gate._card_matches(identity.get('expanded_model_sha256'), gate._tt_model_digests())
+            or not isinstance(digest := identity.get('sensitivity_json_sha256'), str)
+            or not re.fullmatch('[0-9a-f]{64}', digest)):
+        return 'HVT LVF requires TT model and HVT sensitivity digests'
+    try:
+        shipped = gate.SVT_CALIBRATION.read_bytes()
+        canonical = canonical_json(parse_strict_json(shipped, 'SVT calibration'))
+    except (OSError, ValueError):
+        return 'HVT LVF cannot verify the shipped SVT calibration digests'
+    if digest in (hashlib.sha256(shipped).hexdigest(), hashlib.sha256(canonical).hexdigest()):
+        return 'HVT LVF uses a shipped SVT calibration digest'
+    if ('sensitivity_record' not in record or
+            any(not gate.verify_hvt_sensitivity_provenance(v, digest=digest)
+                for k, v in pairs if k == 'sensitivity_record')):
+        return 'HVT LVF requires consistent HVT sensitivity records'
+    delta = record['metrics'].get('arrival_delta_ps')
+    if not _number(delta) or delta <= gate.POCV_MIN_DELTA_PS:
+        return 'HVT LVF requires a B3 arrival delta above the minimum'
+    if not any(control['control_id'] == 'all_zero_sigma_table'
+               and control['expected'] == control['observed'] == 'FAIL' and control['passed'] is True
+               for control in record['negative_controls']):
+        return 'HVT LVF requires a passing all-zero sigma negative control'
+    return None
+
+
 def replay(roots, *, allow_hvt_lvf=False):
     known = parse_strict_json(CAPABILITIES.read_bytes(), 'capabilities')
     count, cases, limits, failures, formulas = Counter(), {}, set(), [], set()
@@ -89,7 +185,17 @@ def replay(roots, *, allow_hvt_lvf=False):
         failures.append(message[:300])
 
     def accept(raw, label):
-        record, inexact = validate_receipt(parse_strict_json(raw, 'receipt'), known), inexact_numbers(raw)
+        record = parse_strict_json(raw, 'receipt')
+        try:
+            validate_receipt(record, known)
+        except ValueError:
+            # A malformed digital receipt can still identify itself as HVT LVF.
+            if (allow_hvt_lvf and isinstance(record, dict) and record.get('domain') == 'digital'
+                    and all(variation_and_hvt(list(fields(record))))):
+                count['hvt_lvf'] += 1
+                count['hvt_lvf_quarantined'] += 1
+            raise
+        inexact = inexact_numbers(raw)
         if record['domain'] != 'digital':  # evidence from another domain is neither counted nor merged
             raise ValueError('domain is not digital')
         seen,digest = cases.setdefault(record['case_id'], set()), body_digest(raw.hex() if inexact else record)
@@ -113,8 +219,16 @@ def replay(roots, *, allow_hvt_lvf=False):
             at_tt = TT_FIELDS.keys() & record.keys() and all(v == TT_FIELDS[k] for k, v in pairs if k in TT_FIELDS)
             fault = ('release 5.5 allows no HVT LVF receipt' if hvt and not allow_hvt_lvf else
                      'HVT LVF is not stated at the TT corner' if hvt and not at_tt else
+                     'HVT LVF requires a passing B1-B3 gate' if hvt and (
+                         record.get('b1b3_gate_verdict') != 'PASS'
+                         or any(v != 'PASS' for k, v in pairs if k == 'b1b3_gate_verdict')) else
+                     'HVT LVF requires HVT-native sensitivity' if hvt and (
+                         record.get('sensitivity_vt_family') != 'hvt'
+                         or any(v != 'hvt' for k, v in pairs if k == 'sensitivity_vt_family')) else
                      'variation receipt names no mc_formula_id'
                      if allow_hvt_lvf and (type(formula) is not str or not formula.strip()) else None)
+            if hvt and allow_hvt_lvf and not fault:
+                fault = _hvt_evidence_fault(record, pairs)
             if fault:
                 refuse('hvt_lvf_quarantined', f'{label}: {fault}')
         retained = record['metrics'].get('waveform_bytes_retained')

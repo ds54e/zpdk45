@@ -35,7 +35,7 @@ from generators.sram.contract import load_contract, member_names, resolve_member
 from generators.sram.timing.pieces import piece_key, qualified_inputs
 from generators.sram.timing.stimulus import (
     Constraint, Point, Stimulus, Waveform, READBACK_OPEN_PS, SETTLED_HIGH, SETTLED_LOW,
-    TIME_TOLERANCE_PS, _ramp, _spice_nodes, capture_evidence, checkerboards, endpoint_bits,
+    TIME_TOLERANCE_PS, _ramp, _spice_nodes, capture_evidence, checkerboards, endpoint_bits, input_check_modes,
     observed_pins, ports_by_role, readback_windows, spice_deck, validate_evidence, word_bits,
 )
 
@@ -150,7 +150,7 @@ def pin_modes(contract):
             elif pin == roles['select']['name']:
                 modes = ('read', 'write')
             else:
-                modes = check['modes']
+                modes = input_check_modes(contract, check)
             for mode in modes:
                 yield pin, mode
 

@@ -3,6 +3,7 @@
 """Qualify saved-layout wire extraction against separate electrical measurements."""
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
+from itertools import combinations
 import json
 import math
 import os
@@ -132,7 +133,22 @@ def compare_capacitances(deck, typical, multiplier):
             raise ValueError(f'capacitor {pair}: {exc}') from exc
 
 
-def compare_resistances(deck, case, expected):
+def terminal_pairs(landings):
+    """List unordered terminal pairs on each named net."""
+    by_net = {}
+    for name, ports in sorted(landings.items()):
+        for terminal, (net, _) in sorted(ports.items()):
+            by_net.setdefault(net, []).append((name, terminal))
+    for net, terminals in by_net.items():
+        for a, b in combinations(terminals, 2):
+            yield net, a, b
+
+
+def pair_name(a, b):
+    return f'{a[0]}.{a[1]} to {b[0]}.{b[1]}'
+
+
+def compare_resistances(deck, case, expected, *, pairs=None):
     if set(expected) != set(case.devices):
         raise ValueError('native resistance measurement inventory differs')
     for name, (_, _, _, ports) in case.devices.items():
@@ -145,6 +161,18 @@ def compare_resistances(deck, case, expected):
                 compare_ratio(actual, expected[name][terminal])
             except ValueError as exc:
                 raise ValueError(f'{case.cell} {name}.{terminal} on {net}: {exc}') from exc
+    if pairs is None:
+        return
+    required = list(terminal_pairs({name: row[3] for name, row in case.devices.items()}))
+    if pairs.keys() != {pair_name(a, b) for _, a, b in required}:
+        raise ValueError('native terminal-pair resistance measurement inventory differs')
+    for net, a, b in required:
+        pair = pair_name(a, b)
+        first, second = (deck.terminals[name]['DGSB'.index(term)] for name, term in (a, b))
+        try:
+            compare_ratio(netlist_oracle.resistance(deck.text, first, second), pairs[pair])
+        except ValueError as exc:
+            raise ValueError(f'{case.cell} {pair} on {net}: {exc}') from exc
 
 
 def oracle_request(case, inputs):
@@ -156,10 +184,35 @@ def oracle_request(case, inputs):
                           for name, (_, _, _, ports) in case.devices.items()})
 
 
+def native_port_measurement(geometry, ports, tech):
+    """Solve pairs on one native network with all its physical contacts present."""
+    import pya
+    from generators.pex import extract
+
+    polygons, keys = {}, {}
+    for port in ports:
+        layer = tech['layers'][port.layer]['id']
+        on_layer = polygons.setdefault(layer, [])
+        keys[port.key] = (layer, len(on_layer))
+        on_layer.append(pya.Polygon(pya.Box(*port.rect)))
+    masks = {tech['layers'][layer]['id']: region for layer, region in geometry.items()}
+    network = pya.RNetExtractor(tech['dbu_nm'] / 1000).extract(
+        extract.native_technology(tech), masks, {}, polygons)
+    node_ids = {(node.layer(), node.port_index()): node.object_id() for node in network.each_node()
+                if node.type() == pya.RNode.PolygonPort}
+    if not set(keys.values()) <= node_ids.keys():
+        raise extract.OpenCircuit('native network omitted a port')
+
+    def measure(first, second):
+        return extract._network_resistance(network, (node_ids[keys[first]], node_ids[keys[second]]))
+
+    return measure
+
+
 def measure_native(job):
     """Measure two-port R in the application from saved shapes and the policy."""
     import pya
-    from generators.pex import extract
+    from generators.pex import extract, layout_rc
 
     extract.application_version(pya.Application.instance().version())
     kit = Path(job['kit'])
@@ -177,6 +230,15 @@ def measure_native(job):
         index = native.find_layer(*nominal['layers'][layer]['gds'])
         if index is not None:
             geo[layer] = pya.Region([shape.box for shape in top.shapes(index).each()]).merged()
+    landings = job['landings']
+    anchors = {net: dict(net=net, layer=layer,
+                         rect=layout_ports._label_rect(pya, geo[layer], rect[0], rect[1], rect[2] - rect[0]))
+               for net, (layer, rect) in job['labels'].items()}
+    instances = {name: dict(terminals={term: dict(net=net, layer='metal1', rect=rect)
+                                       for term, (net, rect) in ports.items()})
+                 for name, ports in landings.items()}
+    ports_by_net = layout_rc.wire_ports(dict(nets=anchors, instances=instances))
+    regions = layout_rc.named_regions(geo, anchors, nominal)
 
     results = {}
     for selector in CORNERS:
@@ -193,14 +255,14 @@ def measure_native(job):
                     value = row['res_per_cut_ohm']['value'] * float(corner.via_r_per_cut_multiplier) * cut_area_um2
                 resistances[layer] = {**nominal['layers'][layer], 'resistance': value}
         tech = {**nominal, 'layers': resistances}
-
-        def measure(net, landing):
-            layer, anchor = job['labels'][net]
-            ports = [(layer, pya.Polygon(pya.Box(*anchor))), ('metal1', pya.Polygon(pya.Box(*landing)))]
-            return extract.net_resistance(geo, ports, tech)
-
-        results[selector] = {name: {term: measure(net, rect) for term, (net, rect) in ports.items()}
-                             for name, ports in job['landings'].items()}
+        measure = {net: native_port_measurement(regions[net], ports, tech)
+                   for net, ports in ports_by_net.items()}
+        expected = {name: {term: measure[net](f'pin.{net}', f'{name}.{term}')
+                           for term, (net, _) in ports.items()}
+                    for name, ports in landings.items()}
+        pairs = {pair_name(a, b): measure[net]('.'.join(a), '.'.join(b))
+                 for net, a, b in terminal_pairs(landings)}
+        results[selector] = dict(expected=expected, pairs=pairs)
     return results
 
 
@@ -484,11 +546,12 @@ def run(work):
     coupled = add_coupled_pair(db, guide, work, inputs)
     via = add_signal_via(db, guide, work, inputs)
 
-    references = native_references((guide, chain, via), inputs, kit, work)
+    cases = (('guide', guide, CORNERS), ('two-stage', chain, CORNERS), ('via', via, CORNERS),
+             ('short', short, CORNERS), ('long', long, CORNERS), ('coupled', coupled, ('typ',)))
+    references = native_references((case for _, case, _ in cases), inputs, kit, work)
     results = {}
-    for name, case, selectors in (('guide', guide, CORNERS), ('two-stage', chain, CORNERS),
-                                  ('via', via, CORNERS), ('short', short, CORNERS),
-                                  ('long', long, CORNERS), ('coupled', coupled, ('typ',))):
+    resistance_comparisons = 0
+    for (name, case, selectors), measurements in zip(cases, references, strict=True):
         decks, reports = {}, {}
         for selector in selectors:
             path = work/f'{name}-{selector}.spice'
@@ -497,14 +560,13 @@ def run(work):
                 decks[selector], reports[selector] = verify_extraction(result, path, case, selector, kit, inputs)
                 corner = corners.load_corner(selector, kit_root=kit)
                 compare_capacitances(decks[selector], decks['typ'], float(corner.interconnect_c_multiplier))
+                reference = measurements[selector]
+                compare_resistances(decks[selector], case, **reference)
+                resistance_comparisons += len(reference['pairs']) + sum(
+                    len(terminals) for terminals in reference['expected'].values())
             except ValueError as exc:
                 raise AssertionError(f'{name} {selector}: {exc}. See {path.with_suffix(".log").name}.') from exc
         results[name] = decks, reports
-    for (name, case), measurements in zip((('guide', guide), ('two-stage', chain), ('via', via)),
-                                          references, strict=True):
-        for selector in CORNERS:
-            with check_step(f'{name} {selector} resistance comparison'):
-                compare_resistances(results[name][0][selector], case, measurements[selector])
     with check_step('isolated lead comparison'):
         lead = compare_lead(results['short'][0], results['long'][0], kit, inputs)
     pair = ('VDD', 'VSS')
@@ -524,8 +586,7 @@ def run(work):
         with check_step('relocated kit recipe replay'):
             assert recipe(relocated_case, relocated_work, relocated, work) == results['guide'][0]['typ']
     return dict(counts={'saved layouts': len(results), 'corners': len(CORNERS),
-                        'two-port resistance comparisons': 3 * sum(
-                            len(case.devices) * 4 for case in (guide, chain, via)),
+                        'two-port resistance comparisons': resistance_comparisons,
                         'recipe replays': 2, 'negative controls': refused},
                 measurements=dict(isolated_lead=lead, coupled_pair_F=mutual('coupled')),
                 tool_versions={'klayout': db.__version__})

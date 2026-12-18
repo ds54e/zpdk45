@@ -64,6 +64,20 @@ class Oracle:
         values = [(t, ramp(t,centers[0])-ramp(t,centers[1])) for t in times]
         return self.pwl([(t,v if rising else 1-v) for t,v in values])
 
+    def latch_stimulus(self, rising, setup, hold, slew, gate_slew):
+        return {
+            'D': self.pulse(rising, setup, hold, slew),
+            'G': self.wave(1, [(2000, 0)], gate_slew),
+        }
+
+    def latch_capture(self, name, spec, rising, setup, hold, slew, gate_slew, load, label):
+        """Measure Q through closing and after D returns to its initial rail."""
+        signals = self.latch_stimulus(rising, setup, hold, slew, gate_slew)
+        wave = self.capture(name, spec['inputs'], spec['output'], signals, load, 'D', label, step_ps=.1)
+        return dict(q_peak=max(row[2] for row in wave if 1.5e-9 <= row[0] <= 4e-9),
+                    y_after=interpolate(wave, 2, 4e-9),
+                    q_late=interpolate(wave, 2, 4.9e-9))
+
     def capture(self, name, inputs, output, signals, load, observed, label, *, stop=5e-9, step_ps=.05):
         stop_text = '5n' if stop == 5e-9 else format(stop, '.17g')
         lines = ['Independent Liberty verification', '.include '+name+'.cdl',
@@ -89,12 +103,14 @@ class Oracle:
         raw.unlink()
         return samples
 
-    def timing(self, name, spec, arc, edge, slew, load, clock, label, setup=512, hold=512):
+    def timing(self, name, spec, arc, edge, slew, load, clock, label, setup=512, hold=512, *, clk_low=False):
         rising = edge == 'rise'
         v = self.voltage
         fixed = lambda bit: format(bit*v, '.17g')
         trigger, direction, after = arc['source'], True, 1300.
         method = arc.get('measurement')
+        if type(clk_low) is not bool or (clk_low and method != 'clear'):
+            raise ValueError('Clock phase selection requires a clear measurement')
         if method is None:
             # A start-at-1-ns ramp has its 50% point half a ramp later.
             direction = rising == arc['positive']
@@ -114,10 +130,11 @@ class Oracle:
                            G=self.wave(1,[(800,0),(2000,1)],clock))
             trigger = 'G'
         elif method == 'capture':
-            signals = dict(D=self.pulse(rising,setup,hold,slew),G=self.wave(1,[(2000,0)],clock))
+            signals = self.latch_stimulus(rising, setup, hold, slew, clock)
             trigger, direction = 'D', rising
         elif method == 'clear':
-            signals = dict(D=fixed(1),CLK=self.wave(0,[(500,1)],clock),RN=self.wave(1,[(2000,0)],slew))
+            events = [(500, 1), (1000, 0)] if clk_low else [(500, 1)]
+            signals = dict(D=fixed(1),CLK=self.wave(0,events,clock),RN=self.wave(1,[(2000,0)],slew))
             trigger, direction = 'RN', False
         elif method == 'recovery':
             signals = dict(D=fixed(1),CLK=self.wave(0,[(2000,1)],clock),RN=self.wave(0,[(2000-setup,1)],slew))

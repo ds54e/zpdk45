@@ -21,6 +21,7 @@ from generators.fill import FillEngine
 from generators.fill.gds import MAX_FILE_BYTES, REFUSALS, layer_selection
 from generators.klayout.generate import load_tech
 from generators.klayout.manifest import executable
+from tools.strict_io import parse_strict_json
 from tools.zpdk45_drc import Parser, CLIError, add_timeout_argument, run_tool
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -82,7 +83,7 @@ def run(layout, output, report, layers, top=None, keepouts=None, *, timeout=None
     if keepouts is not None:
         if keepouts.stat().st_size > MAX_FILE_BYTES:
             raise CLIError('Keepouts exceed the supported file size')
-        blocks = json.loads(keepouts.read_text())
+        blocks = parse_strict_json(keepouts.read_bytes(), 'keepouts')
     # Staging beside the output makes the final GDS replacement atomic.
     with tempfile.TemporaryDirectory(prefix='.zpdk45-fill-', dir=output.parent) as temporary:
         work = Path(temporary)

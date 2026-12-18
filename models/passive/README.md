@@ -71,9 +71,14 @@ interlayer capacitance are omitted.
 Diodes use the same-polarity tt drain junction capacitance and nominal
 temperature, plus the stated BSIM4 defaults for omitted junction quantities.
 Area is W*L; the gate-free perimeter is entirely isolation sidewall. There is
-no gate-edge capacitance term. MOM and diodes are identical in all three
-passive sections. These models are predictive estimates, not extracted or
-silicon-validated values.
+no gate-edge capacitance term. The legacy diode model gives the same
+small-signal capacitance as the corresponding BSIM4 junction at zero and
+reverse bias. Its forward-bias capacitance follows ngspice's diode equation.
+For a 1 µm × 2 µm junction at +0.4995 V, 27 °C and 1 MHz, `dio_np` gives
+3.996 fF versus 3.559 fF from BSIM4, and `dio_pn` gives 3.713 fF versus
+3.309 fF. Release 6.0 uses the BSIM4 junction equation and agrees with
+those BSIM4 values at this forward-bias point. MOM and diodes are identical
+in all three passive sections. All values are predictive estimates.
 
 The typical two-finger M4–M5 `cap_mom_v40` at `L = 280 nm` gives 24.93 aF
 differential, 33.0% below the 37.19 aF direct-gap lower bound. Before release 6.0,

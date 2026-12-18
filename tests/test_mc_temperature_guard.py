@@ -133,6 +133,68 @@ def build(circuit):
 
 
 class MonteCarloTemperatureTests(unittest.TestCase):
+    def test_continued_cards_are_checked_after_folding(self):
+        for circuit, message in (
+            ('.model\n+ nfet_core.1 nmos (level=54)', 'self-contained'),
+            ('.MoDeL,\n  * model name follows\n  + NFeT_CORE.1 nmos (level=54)', 'self-contained'),
+            ('.param sample = {agauss\n+ (0, 0.1, 3)}', 'self-contained'),
+            ('.temp\n+ 85', 'fixes temperature at 27 C'),
+            ('.control\n+ echo example', 'Reserved SPICE statement'),
+            *((f'.param sample = {{{name}\n* arguments follow\n+ (0, 0.1, 3)}}', 'self-contained')
+              for name in ('agauss', 'gauss', 'aunif', 'unif', 'limit', 'rnd', 'sunif', 'sgauss')),
+        ):
+            with self.subTest(circuit=circuit), self.assertRaisesRegex(ValueError, message):
+                circuit_body(circuit, monte_carlo=True)
+
+    def test_continued_model_directive_prefixes(self):
+        for directive in ('.MoDeLx', '.model:', '.models'):
+            for name in ('nfet_core.1', 'zpdk45_nfet_core.1', 'nfet_core.2'):
+                circuit = f'{directive}\n* model name follows\n\t+ {name} nmos (level=54)'
+                with self.subTest(circuit=circuit), self.assertRaisesRegex(ValueError, 'self-contained'):
+                    circuit_body(circuit, monte_carlo=True)
+            local = f'{directive}\n* model name follows\n\t+ localmod nmos (level=54)'
+            with self.subTest(circuit=local):
+                self.assertEqual(circuit_body(local, monte_carlo=True), local)
+
+    def test_continuations_keep_comments_and_semicolon_card_boundaries(self):
+        for circuit in (
+            '.model,\n* .model nfet_core.1 nmos (level=54)\n+ localmod R (rsh=100)',
+            '.model\n; standalone card\n+ nfet_core.1 nmos (level=54)',
+            '.param sample = 1\n; standalone card\n+ agauss(0, 0.1, 3)',
+            '.param sample =\n* ignored agauss(0, 0.1, 3)\n+ {abs(1)}',
+        ):
+            with self.subTest(circuit=circuit):
+                self.assertEqual(circuit_body(circuit, monte_carlo=True), circuit)
+
+    def test_body_initial_continuation_cards_are_rejected(self):
+        # The runner injects mismatch cards before the body, so a leading plus would fold onto them.
+        for circuit in ('+ delvto=0', '+ m=2\nRload a b 1', '* note\n+ m=2', '.title t\n+ m=2',
+                        '.title t\n* note\n+ m=2', '\u00a0+ m=2', '* note\n\u00a0+ m=2'):
+            with self.subTest(circuit=circuit), self.assertRaises(ValueError):
+                circuit_body(circuit, monte_carlo=True)
+
+    def test_swallowed_card_then_implicit_continuation_is_rejected(self):
+        # A raw trailing backslash pair on a card that adds no body card still folds the next line.
+        for head in ('// note \\\\', '# note \\\\', '\\\\', '\u00a0* note \\\\'):
+            for tail in ('m=2', 'delvto=0', '+ m=2'):
+                with self.subTest(head=head, tail=tail), self.assertRaises(ValueError):
+                    circuit_body(f'{head}\n{tail}', monte_carlo=True)
+        with self.assertRaises(ValueError):
+            build('// note \\\\\nm=2')
+
+    def test_implicit_continuation_after_real_or_semicolon_card_remains_accepted(self):
+        for circuit in ('Rload a b 1 \\\\\ntc1=0.01', '; standalone\n+ m=2', ';\n+ m=2\nRload a b 1',
+                        'Rload a b 1\n// note \\\\'):
+            with self.subTest(circuit=circuit):
+                circuit_body(circuit, monte_carlo=True)
+                build(circuit)
+
+    def test_ordinary_and_semicolon_leading_cards_remain_accepted(self):
+        for circuit in ('Rload a b 1\n+ tc1=0.01\n+ m=2', '* note\nRload a b 1\n* c\n+ tc1=0.01',
+                        '.title t\nRload a b 1\n+ tc1=0.01', '; standalone\n+ m=2\nRload a b 1'):
+            with self.subTest(circuit=circuit):
+                self.assertEqual(circuit_body(circuit, monte_carlo=True), circuit)
+
     def test_inline_comment_boundaries_match_ngspice(self):
         for quote in ('"', "'"):
             quoted = f'.options reltol={quote}1e-4{quote}'

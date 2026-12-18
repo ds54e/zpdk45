@@ -41,7 +41,7 @@ from tests.hvt_fit_fixture import (
 from tests.release_support import (DEVELOPMENT, FUTURE, NEWER, NEWER_NUMBER, NONCANONICAL_NEWER, OBSOLETE, OLDER,
     OLDER_NUMBER, REFUSED_VERSIONS, SELECTABLE, SELECT_MESSAGE, THIN_NUMBER, THIN_RELEASE)
 from tests.test_kit_release import (InstalledKitFixture, ReleasePagesFixture, SharedKitFixture,
-                                    assert_installed_receipt_commands, make_command)
+                                    assert_installed_receipt_commands, assert_sram_receipt, make_command)
 
 
 LOADED_RANGE = 'devices/thkox/loaded_range.json'
@@ -1921,14 +1921,14 @@ class ReleaseSwitchSignalCommandTests(_ReleaseCommandBase, unittest.TestCase):
         kit = root/'build/pdk'
         config = json.loads(marker.read_bytes())
         pair = config['selectable_versions']
-        self.assertEqual(pair, ['4.5', '5.0', '5.5'])
+        self.assertEqual(pair, ['4.5', '5.0', '5.5', '6.0'])
         refused_versions = (*REFUSED_VERSIONS, '4.0', '3.0', '2.0', '2.2', '2.1', '1.7', '1.2')
         self.assertIsInstance(pair, list)
-        self.assertEqual(len(pair), 3)
+        self.assertEqual(len(pair), 4)
         for tag in pair:
             self.assertRegex(tag, r'\A(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\Z')
-        older, published, newer = map(release.version, pair)
-        self.assertTrue(older < published < newer)
+        older, published, sealed, newer = map(release.version, pair)
+        self.assertTrue(older < published < sealed < newer)
         self.assertEqual(config['version'], DEVELOPMENT)
         self.assertIn(DEVELOPMENT, pair)
         self.assertTrue(release.reached('1.2', NEWER_NUMBER), 'The newer kit must reach the 1.2 devices')
@@ -1956,7 +1956,8 @@ class ReleaseSwitchSignalCommandTests(_ReleaseCommandBase, unittest.TestCase):
                              kit_select.LEGACY if tag == OLDER else kit_select.EULER_V2)
             advertised = {value for page in (root/'README.md', *root.glob('docs/**/*.md'))
                           for value in re.findall(r'kit-version\s+VERSION=([^\s`]+)', page.read_text())}
-            self.assertEqual(advertised, {OLDER: {'<version>'}, '5.0': {OLDER, '5.0'}, NEWER: set(pair)}[tag])
+            self.assertEqual(advertised, {OLDER: {'<version>'}, '5.0': {OLDER, '5.0'},
+                                          '5.5': {OLDER, '5.0', '5.5'}, NEWER: set(pair)}[tag])
             selected_config = json.loads(marker.read_bytes())
             self.assertEqual(selected_config['selectable_versions'], pair)
             self.assertEqual(selected_config['version'], tag)
@@ -1988,6 +1989,9 @@ class ReleaseSwitchSignalCommandTests(_ReleaseCommandBase, unittest.TestCase):
             check_euler_areas(kit)
         lef.write_bytes(intact)
         check_euler_areas(kit)
+        select_and_build('5.5')
+        self.assertEqual(sum(path.is_file() for path in kit.rglob('*')), 775)
+        self.assertEqual(installed_digest(kit), 'f3332dc43b71cbade44d756f3f1617df224464a7cf038016ccfd8bd3bb7223cb')
         obsolete = [archive/f'{OBSOLETE}{suffix}' for suffix in ('.md', '.toml', '.kit-sha256')]
         obsolete.append(archive/f'{NONCANONICAL_NEWER}.md')
         unrelated = [archive/name for name in ('notes.md', 'local.toml', 'latest.kit-sha256', f'{OBSOLETE}.md.bak')]
@@ -2019,23 +2023,44 @@ class ReleaseSwitchSignalCommandTests(_ReleaseCommandBase, unittest.TestCase):
         self.run_relocated_benches(kit)
 
     def run_relocated_benches(self, kit):
-        """Enter each bench from a copy of the kit alone, without circuit simulation."""
+        """Enter each bench from a copy of the kit alone and replay both SRAM sizes."""
         with tempfile.TemporaryDirectory() as folder:
             work, moved = Path(folder), Path(folder)/'kit'
             shutil.copytree(kit, moved)
             converter, memory = (release.read(moved/f'models/lib/v45_receipts/{name}_summary.json')
                                  for name in ('sar10b', 'sram_kib'))
-            (work/'sar.json').write_text(json.dumps(converter['reports'][1]))  # ss reads the corner library
+            sar_report = work/'sar.json'
+            sar_command = [sys.executable, '-I', '-B', 'generators/mixed/v45_sar10b.py',
+                           'verify', '--input', str(sar_report)]
+            for report in converter['reports']:
+                with self.subTest(bench='sar10b', corner=report['corner']):
+                    sar_report.write_text(json.dumps(report))
+                    result = subprocess.run(sar_command, cwd=moved, capture_output=True, text=True)
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            historical = moved/'models/lib/sar_replay/zpdk45_passive.lib'
+            original = historical.read_text()
+            changed = original.replace('.lib typ\n', '.lib typ\n* changed\n', 1)
+            self.assertNotEqual(changed, original)
+            historical.write_text(changed)
+            result = subprocess.run(sar_command, cwd=moved, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            self.assertIn('metrics, corner or simulation inputs differ', result.stderr)
             substrate = ("import sys\nsys.path.insert(0, '.')\nfrom checks.mixed.v45_dnwell_sub import main\n"
                          "main(['verify', '--help'])")
-            for command in (['generators/mixed/v45_sar10b.py', 'verify', '--input', str(work/'sar.json')],
-                            ['generators/sram/v45_sram_kib.py', 'compile', '--size', '64x16',
-                             '--out', str(work/'sram')],
-                            ['-c', substrate]):
-                result = subprocess.run([sys.executable, '-I', '-B', *command], cwd=moved,
-                                        capture_output=True, text=True)
-                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            self.assertIn(release.read(work/'sram/receipt.json'), memory['compile'])
+            result = subprocess.run([sys.executable, '-I', '-B', '-c', substrate], cwd=moved,
+                                    capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            for kind in ('compile', 'simulate'):
+                self.assertEqual([row['size'] for row in memory[kind]], ['64x16', '128x64'])
+                for record in memory[kind]:
+                    size = record['size']
+                    with self.subTest(bench='sram', kind=kind, size=size):
+                        bundle = work/f'{kind}-{size}'
+                        command = [sys.executable, '-I', '-B', 'generators/sram/v45_sram_kib.py',
+                                   kind, '--size', size, '--out', str(bundle)]
+                        result = subprocess.run(command, cwd=moved, capture_output=True, text=True)
+                        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                        assert_sram_receipt(self, moved, bundle, record)
 
     @staticmethod
     def interrupt_archive_cleanup(*, deliver_signal=False):

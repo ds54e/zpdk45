@@ -39,13 +39,14 @@ def calculate(request, provider=None, jobs=None, store=None, activity=None, guar
                                          store if store is not None else SectionStore(), activity, guarded)
     if model != 'present':
         raise ValueError(f'Unknown wire model {model!r}')
+    kit_version = tuple(request.get('kit_version', (0, 0)))
     provider.collect()
-    extract(*args)
+    extract(*args,kit_version=kit_version)
     provider.finish(min(6,job_budget()) if jobs is None else jobs, store=store)
     audit=request.get('audit_area')
     tiles=[] if audit else None
     substrate_edges=[] if audit else None
-    caps,report=extract(*args,area_tiles=tiles,substrate_edges=substrate_edges)
+    caps,report=extract(*args,area_tiles=tiles,substrate_edges=substrate_edges,kit_version=kit_version)
     report.update(provider.report(),extraction_seconds=time.monotonic()-start,refusals=0)
     if request.get('audit_sections') and store is not None:
         report['section_keys'] = provider.section_keys
@@ -77,7 +78,7 @@ def calculate_many(requests, directory=None, activity=None, guarded=None):
                 except GuardReached as stop:
                     if activity or stop.key in guarded:
                         raise
-                    guarded[stop.key] = dict(section=stop.section, peak=stop.peak, limit=stop.limit)
+                    guarded[stop.key] = dict(section=stop.section, key=stop.key, peak=stop.peak, limit=stop.limit)
                     provider = Coefficients(section_limit=request['section_limit'])
             bypass = provider.section_store_bypass
         else:

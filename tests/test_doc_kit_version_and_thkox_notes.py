@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 The ZPDK45 contributors
 # SPDX-License-Identifier: Apache-2.0
-"""Check kit selection instructions and documented thick-oxide support."""
+"""Check kit selection, thick-oxide support and digital wire RC documentation."""
 
 import hashlib
 import unittest
@@ -49,3 +49,13 @@ class KitDocumentationTests(unittest.TestCase):
         )
         self.assertRegex(readme, r'`zpdk45_pex\.py --design`[^.]*refuses thick-oxide devices')
         self.assertIn('[thick-oxide placement guide](../docs/guide/thick-oxide.md)', readme)
+
+    def test_spice_writer_usage_describes_digital_wire_capacitance(self):
+        page = (ROOT / 'generators/pex/spice_writer_USAGE.md').read_text(encoding='utf-8')
+        prose = ' '.join(page.lower().split())
+        self.assertNotIn('the digital flow retains area-only rc', prose)
+        self.assertIn(
+            "kit field solver's area and fringe capacitance per length "
+            'for a minimum-width isolated wire',
+            prose,
+        )

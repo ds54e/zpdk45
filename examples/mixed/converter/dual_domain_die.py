@@ -2,13 +2,14 @@
 # SPDX-License-Identifier: Apache-2.0
 """Build a four-rail converter from the routed controller and banked IO cells."""
 import argparse
-from collections import Counter
+from collections import Counter, defaultdict
 from dataclasses import dataclass
 import json
 import os
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
+from typing import Optional
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
@@ -23,6 +24,7 @@ from generators.io import active, segmented
 from generators.io.frame import Frame
 from generators.top.banked_assemble import BankedAssembly, ring
 from generators.top.description import Placement, ROTATIONS
+from generators.top.routing import Routing
 
 TOP = 'CONVERTER_DUAL_DOMAIN'
 GDS = 'converter_dual_domain.gds'
@@ -141,15 +143,37 @@ class Contact:
     metal: str
     pin: tuple[int, int]
     escape: tuple[int, int]
+    riser: Optional[tuple[int, int]] = None
+    landing: Optional[tuple[int, int]] = None
+    single_width: bool = False
 
 def terminals(path, cell, frame, ports):
     """Read the metal labels of the actual masters used in the assembly."""
+    return _terminals_and_bounds(path, cell, frame, ports)[0]
+
+def _controller_edge(shapes, point, bounds, port):
+    """Find the boundary touched by the labeled metal, including long pins near corners."""
+    import klayout.db as db
+    pin = db.Point(point.x, point.y)
+    touches = set()
+    for conductor in shapes.each_touching(db.Box(pin, pin)):
+        polygon = conductor.polygon
+        if polygon is None or not polygon.inside(pin): continue
+        box = conductor.bbox()
+        for side in ('left', 'right', 'bottom', 'top'):
+            if getattr(box, side) == getattr(bounds, side): touches.add(side)
+    if len(touches) != 1:
+        raise ValueError(f'ramp_ctrl.{port}: expected pin metal on one boundary edge')
+    return touches.pop()
+
+def _terminals_and_bounds(path, cell, frame, ports):
     import klayout.db as db
     layout = db.Layout()
     layout.read(str(path))
     master = layout.cell(cell)
     if master is None: raise ValueError(f'Missing layout master {cell}')
     labels = {port: [] for port in ports}
+    bounds, edges = master.bbox(), {}
     for metal, spec in frame.inputs.layers.items():
         if not metal.startswith('metal'): continue
         index = layout.find_layer(spec['gds_layer'], spec['purposes']['label'])
@@ -157,8 +181,57 @@ def terminals(path, cell, frame, ports):
         for shape in master.shapes(index).each():
             if shape.is_text() and shape.text.string in labels:
                 point = shape.text.trans.disp
-                labels[shape.text.string].append((metal, point.x, point.y))
-    return labels
+                port = shape.text.string
+                labels[port].append((metal, point.x, point.y))
+                if cell == 'ramp_ctrl' and port not in ('VDD', 'VSS'):
+                    drawing = layout.layer(spec['gds_layer'], spec['purposes']['drawing'])
+                    edges[port] = _controller_edge(master.shapes(drawing), point, bounds, port)
+    return labels, bounds, edges
+
+def controller_escapes(labels, bounds, edges, routing):
+    """Stagger turns outside the controller and keep via enclosures clear of passing leads."""
+    groups = defaultdict(list)
+    for index, port in enumerate(sorted(labels)):
+        if port not in edges: continue
+        (metal, x, y), = labels[port]
+        side = edges[port]
+        along = x if side in ('bottom', 'top') else y
+        groups[side, metal].append((along, index, port))
+
+    escapes, single_width = {}, set()
+    for (side, metal), pins in groups.items():
+        vertical = side in ('bottom', 'top')
+        # M2 turns onto a horizontal M3 row. Side pins go straight to M6.
+        level = int(metal[5:])
+        stack = routing.stack(level, 3 if vertical and level < 3 else 6)
+        landing_extent = -dict(stack)[metal][0 if vertical else 1]
+        width = int(routing.inputs.value('width', metal))
+        space = int(routing.inputs.value('space', metal))
+        clearance = width // 2 + space + landing_extent
+        # Turn the rightmost (or uppermost) lead first on crowded edges.
+        # This leaves room to shift its via away from the next longer lead.
+        pins.sort(reverse=True)
+        shifts = []
+        for (high, _, a), (low, _, b) in zip(pins, pins[1:]):
+            pitch = high - low
+            # Either lead could pass the other's via. Keep both at nominal
+            # width unless a double-width lead clears the larger footprint.
+            if pitch < width + space + max(width, landing_extent):
+                single_width.update((a, b))
+            shifts.append(max(0, clearance - pitch))
+        shifts.append(0)
+        slots = [index for _, index, _ in pins]
+        if any(shifts): slots.sort()  # Keep the original routes where the landings already fit.
+        for (along, _, port), slot, shift in zip(pins, slots, shifts, strict=True):
+            offset = 4000 + 2000*slot
+            column = bounds.right + offset
+            if vertical:
+                row = bounds.bottom - offset if side == 'bottom' else bounds.top + offset
+                escapes[port] = (along, row), (along + shift, row), (column, row)
+            else:
+                if side == 'left': column = bounds.left - offset
+                escapes[port] = (column, along), (column, along + shift), None
+    return escapes, single_width
 
 def contacts(spec, work, library, wires, frame):
     """Choose via access outside each pin row or at a controller power strap."""
@@ -177,26 +250,37 @@ def contacts(spec, work, library, wires, frame):
         prefix = p.instance+'.'
         ports = sorted(pin.removeprefix(prefix) for pin in needed if pin.startswith(prefix))
         if not ports: continue
-        labels = terminals(gds, p.cell, frame, ports)
+        labels, bounds, edges = _terminals_and_bounds(gds, p.cell, frame, ports)
+        single_width = set()
+        if edges:
+            escapes, single_width = controller_escapes(labels, bounds, edges, Routing(frame.inputs, spec['die_dbu']))
         transform = db.Trans(ROTATIONS.index(p.orientation), False, *p.origin)
+        def placed(point):
+            position = transform*db.Point(*point)
+            return position.x, position.y
+
         for i, port in enumerate(ports):
+            riser = landing = None
             anchors = sorted(labels[port])
             if not anchors: raise ValueError(f'{p.cell}.{port}: missing route access')
             if p.cell == 'ramp_ctrl' and port in ('VDD', 'VSS'):
                 metal, x, y = anchors[len(anchors)//2]
-                dx, dy = 0, 0
+                escape = (x, y)
             else:
                 (metal, x, y), = anchors
-                if p.cell == 'COMPARATOR': dx, dy = -12000-2000*i, 0
-                elif p.cell == 'ramp_ctrl': dx, dy = 14000+2000*i, 0
+                if p.cell == 'COMPARATOR':
+                    # Keep the stock IBIAS riser crossing the routed count[0] bus.
+                    depth = 4000 if port == 'IBIAS' and metal == 'metal2' else 12000+2000*i
+                    escape = (x-depth, y)
+                elif p.cell == 'ramp_ctrl':
+                    escape, landing, riser = escapes[port]
                 else:
                     # East pad risers need different columns. Other pads and
                     # shifters already have distinct access along the row.
                     depth = 10000+2000*pad['slot'] if pad and pad['side'] == 'east' else 10000
-                    dx, dy = 0, -depth
-            start = transform*db.Point(x, y)
-            end = transform*db.Point(x+dx, y+dy)
-            result[prefix+port] = Contact(metal, (start.x, start.y), (end.x, end.y))
+                    escape = (x, y-depth)
+            result[prefix+port] = Contact(metal, placed((x, y)), placed(escape), placed(riser) if riser else None,
+                                          placed(landing) if landing else None, port in single_width)
     return result
 
 def routed_net(name, pins, accesses, track):
@@ -206,12 +290,33 @@ def routed_net(name, pins, accesses, track):
     paths = []
     for target in targets:
         b = accesses[target]
-        points = [a.pin, a.escape, (a.escape[0], track), (b.escape[0], track), b.escape, b.pin]
-        metals = [a.metal, 'metal6', 'metal5', 'metal6', b.metal]
+        start, end = a.landing or a.escape, b.landing or b.escape
+        left, right = a.riser or start, b.riser or end
+        points = [a.pin, a.escape, start, left, (left[0], track), (right[0], track), right, end, b.escape, b.pin]
+        metals = [a.metal, a.metal, 'metal3', 'metal6', 'metal5', 'metal6', 'metal3', b.metal, b.metal]
         steps = [(q, metal) for p, q, metal in zip(points[:-1], points[1:], metals, strict=True) if p != q]
         paths.append({'from': source, 'to': target, 'points': [list(points[0]), *(list(q) for q, _ in steps)],
                       'segments': [metal for _, metal in steps]})
     return dict(name=name, pins=list(pins), layers=['metal5', 'metal6'], paths=paths)
+
+def _comparator_join(path, inputs):
+    """Fill the stock comparator's double-width M2 escape with two abutting passes."""
+    at_start = path['from'].startswith('comparator.')
+    points, segments = path['points'], path['segments']
+    # Compact M1 pins have their own fanout applied after description().
+    if not at_start and not path['to'].startswith('comparator.'): return
+    if segments[0 if at_start else -1] != 'metal2': return
+    x, y = points[0 if at_start else -1]
+    column = points[1 if at_start else -2][0]
+    half = int(inputs.value('width', 'metal2')) // 2
+    # The router extends each end by half a wire width. Trace both long
+    # edges of the original rectangle, then return to the via centerline.
+    left, right = column - half, x + half
+    turns = [[right, y], [right, y+half], [left, y+half],
+             [left, y-half], [right, y-half], [right, y]]
+    index = 1 if at_start else -1
+    points[index:index] = turns if at_start else turns[::-1]
+    segments[index:index] = ['metal2'] * len(turns)
 
 def description(work, library, *, wires=None):
     frame = Frame()
@@ -224,7 +329,13 @@ def description(work, library, *, wires=None):
     # Cover the full comparator bus width at its off-center label. This keeps
     # the pin join on-grid and avoids a narrow step at the minimum-width bus.
     for net in spec['nets']:
-        if any(pin.startswith('comparator.') for pin in net['pins']): net['width_multiple'] = 2
+        if not any(pin.startswith('comparator.') for pin in net['pins']): continue
+        if any(access[pin].single_width for pin in net['pins']):
+            # The assembler applies width_multiple to the entire net.
+            for path in net['paths']:
+                _comparator_join(path, frame.inputs)
+        else:
+            net['width_multiple'] = 2
     return spec
 
 def assemble(spec, work, library, out):

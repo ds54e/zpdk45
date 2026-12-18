@@ -54,7 +54,9 @@ def simulate(circuit, library, corner='tt', temperature_c=27):
             raise RuntimeError(f'ngspice failed:\n{log[-2000:]}')
         rows = [list(map(float, line.split())) for line in Path(work, 'ac.txt').read_text().splitlines()]
     printed = re.findall(r'(?m)^@(m\d)\[(\w+)\] = (\S+)', log)
-    op = {name: {key: abs(float(value)) for owner, key, value in printed if owner == name} for name in DEVICES}
+    # ngspice prints vds in the device's own polarity (PMOS forward = +): keep the sign, so reverse bias stays negative.
+    op = {name: {key: float(value) if key == 'vds' else abs(float(value)) for owner, key, value in printed
+                 if owner == name} for name in DEVICES}
     if any(set(values) != set(OP_NAMES) or not all(map(math.isfinite, values.values())) for values in op.values()):
         raise RuntimeError('incomplete operating point')
     return {**_response([(row[0], complex(row[1], row[2])) for row in rows]), 'devices': op,
@@ -64,10 +66,15 @@ def simulate(circuit, library, corner='tt', temperature_c=27):
 def _response(points):
     """Gain at the lowest frequency; unity crossing and phase margin, or None without one."""
     phase, previous = cmath.phase(low := points[0][1]), points[0]
-    result = {'gain_db': 20 * math.log10(abs(low)), 'gbw_hz': None, 'pm_deg': None}
+    result = {'gain_db': None, 'gbw_hz': None, 'pm_deg': None}
+    if not abs(low) > 0 or not math.isfinite(abs(low)):
+        return result  # No AC response at all: no metrics, not a math domain error.
+    result['gain_db'] = 20 * math.log10(abs(low))
     if abs(low) <= 1 or abs(phase) > 0.1:
         return result
     for frequency, value in points[1:]:
+        if not all(math.isfinite(x) and x > 0 for x in (previous[0], frequency, abs(previous[1]), abs(value))):
+            raise ValueError('nonfinite or zero AC point at unity crossing')  # Never a ZeroDivisionError.
         step = cmath.phase(value / previous[1])
         if abs(value) <= 1:
             t = math.log(abs(previous[1])) / math.log(abs(previous[1]) / abs(value))

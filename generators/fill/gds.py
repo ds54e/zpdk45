@@ -5,6 +5,7 @@
 Native geometry is imported only in the isolated command process. Policies
 below are project resource limits, not physical rule values.
 """
+from decimal import Decimal
 from fractions import Fraction
 import json
 from pathlib import Path
@@ -14,7 +15,7 @@ from env.python_requirement import require_python
 if __name__ == '__main__':
     require_python()
 
-from generators.fill import FillEngine, MAX_INPUT_RECTS
+from generators.fill import FillEngine, MAX_INPUT_RECTS, _number
 from generators.klayout.generate import load_tech
 from generators.klayout.manifest import check_python, check_version, validate_manifest
 
@@ -46,6 +47,43 @@ class ReaderRefusal(ValueError):
     pass
 
 
+class PlacementBounds(tuple):
+    """Grid-aligned placement bounds and the exact density boundary in DBU."""
+
+    def __new__(cls, drawing, grid):
+        x0, y0, x1, y1 = drawing
+        bounds = super().__new__(cls, (-(-x0 // grid) * grid, -(-y0 // grid) * grid,
+                                       (x1 // grid) * grid, (y1 // grid) * grid))
+        bounds.drawing = drawing
+        return bounds
+
+
+class GdsFillEngine(FillEngine):
+    """Use database units for exact areas while retaining the metal grid."""
+
+    def __init__(self, unit):
+        super().__init__()
+        unit_pm = unit * 1000
+        if unit_pm.denominator != 1 or unit_pm <= 0 or self.grid_pm % unit_pm:
+            raise ReaderRefusal('DATABASE_UNIT')
+        self.metal_grid_dbu = self.grid_pm // unit_pm
+        self.grid_pm = int(unit_pm)
+
+    def _units(self, value, name, positive=False):
+        units = super()._units(value, name, positive)
+        if units % self.metal_grid_dbu:
+            raise ValueError(f'{name}: off GRID.1')
+        return units
+
+    def _rectangle(self, rect, name):
+        if name == 'die' and isinstance(rect, PlacementBounds):
+            return rect
+        return super()._rectangle(rect, name)
+
+    def _windows(self, die, size, step):
+        return super()._windows(die.drawing, size, step)
+
+
 def layer_selection(names, doc):
     available = {l['name']: l for l in doc['layers.json']['layers']
                  if l['name'].startswith('metal') and 'fill' in l['purposes']}
@@ -54,10 +92,27 @@ def layer_selection(names, doc):
     return [available[n] for n in names]
 
 
-def validate_region(engine, region):
-    engine._rectangle(region, 'region')
-    if any(region[j+2]-region[j] > MAX_SIDE_NM for j in (0, 1)):
-        raise ReaderRefusal('EXTENT')
+def validate_region(engine, region, unit=None):
+    if not isinstance(region, (list, tuple)) or len(region) != 4:
+        raise ReaderRefusal('BOUNDARY')
+    if unit is None:
+        unit = Fraction(str(load_tech()['layers.json']['database_unit_nm']['value']))
+    dbu_nm = Decimal(unit.numerator) / unit.denominator
+    try:
+        coordinates = tuple(_number(value, 'region') for value in region)
+    except ValueError:
+        raise ReaderRefusal('BOUNDARY') from None
+    if coordinates[0] >= coordinates[2] or coordinates[1] >= coordinates[3]:
+        raise ReaderRefusal('BOUNDARY')
+    try:
+        if any(coordinates[i+2] - coordinates[i] > MAX_SIDE_NM for i in (0, 1)):
+            raise ReaderRefusal('EXTENT')
+        counts = tuple(value // dbu_nm for value in coordinates)
+    except ArithmeticError:
+        raise ReaderRefusal('EXTENT') from None
+    if any(count * dbu_nm != value for count, value in zip(counts, coordinates)):
+        raise ReaderRefusal('BOUNDARY')
+    return PlacementBounds(tuple(map(int, counts)), engine.grid_pm // (unit * 1000))
 
 
 def validate_metal(engine, rect):
@@ -120,8 +175,9 @@ def add_fill(job):
     if bbox is None or bbox.empty():
         raise ReaderRefusal('BOUNDARY')
     region = [float(v*unit) for v in (bbox.left,bbox.bottom,bbox.right,bbox.top)]
-    engine = FillEngine()
-    validate_region(engine, region)
+    metal_engine = FillEngine()
+    engine = GdsFillEngine(unit)
+    bounds = validate_region(metal_engine, region, unit)
     keepouts = job['keepouts']
     if not isinstance(keepouts, list):
         raise ReaderRefusal('KEEPOUTS')
@@ -129,17 +185,17 @@ def add_fill(job):
         raise ReaderRefusal('INPUT_COUNT')
     for rect in keepouts:
         try:
-            engine._rectangle(rect, 'keepout')
-        except ValueError:
+            metal_engine._rectangle(rect, 'keepout')
+        except (ValueError, ArithmeticError):
             raise ReaderRefusal('KEEPOUTS') from None
     for rectangles in rects.values():
         for rect in rectangles:
-            validate_metal(engine, rect)
+            validate_metal(metal_engine, rect)
     records = []
     for layer in selected:
-        name = layer['name']; ranges = engine.parameter_ranges(name)
-        before = engine.density(name, rects[name], region)
-        tiles, after = engine.fill(name, rects[name], region,
+        name = layer['name']; ranges = metal_engine.parameter_ranges(name)
+        before = engine.density(name, rects[name], bounds)
+        tiles, after = engine.fill(name, rects[name], bounds,
                                   ranges['tile_nm'][1], ranges['gap_nm'][0], keepouts=keepouts)
         # Never claim that a greedy deficit proves impossibility. Show exactly
         # the affected windows and which explicit keepouts intersect them.

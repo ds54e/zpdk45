@@ -3,14 +3,18 @@
 """Power tables on verified timing views. OpenSTA's energy unit is pJ."""
 from collections import defaultdict
 from dataclasses import dataclass
+from functools import lru_cache
 import math
 import re
 
 from generators.digital.liberty.parse import numbers, parse
+from generators.digital.stdcells import generate
+from generators.klayout.release import kit_version
 from ..inventory import Event, GRID, condition
 
 J_PER_TABLE_UNIT = 1e-12
 W_PER_LEAKAGE_UNIT = 1e-9
+J_PER_FEMTOJOULE = 1e-15
 
 INPUT = 'power_input'
 OUTPUT = 'power_output'
@@ -35,22 +39,93 @@ class Table:
         return OUTPUT if self.loads_ff else INPUT
 
 
-def payload(piece, spec):
+def power_points(tables):
+    for table in tables:
+        if table.values_j.keys() != set(EDGES):
+            raise ValueError(f'{table.owner}: incomplete internal_power edge inventory')
+        loads = table.loads_ff or (None,)
+        for edge in EDGES:
+            for slew, row in zip(table.slews_ps, table.values_j[edge], strict=True):
+                for load, value in zip(loads, row, strict=True):
+                    yield (table.owner, table.related, table.when, edge, slew, load), value
+
+
+def verify_energy(name, point, value):
+    if not math.isfinite(value) or value < -J_PER_FEMTOJOULE:
+        pin, related, when, edge, slew, load = point
+        raise ValueError(f'{name}: invalid internal_power at pin={pin}, related_pin={related!r}, '
+                         f'when={when!r}, edge={edge}, slew_ps={slew}, load_ff={load}, '
+                         f'value_fj={value / J_PER_FEMTOJOULE!r}')
+
+
+def verify_identical_netlist_power_parity(tables_a, tables_b, *, name_a, name_b, max_abs_diff_j=0.1e-15):
+    """Compare complete power grids for two cells with the same netlist."""
+    if not math.isfinite(max_abs_diff_j) or max_abs_diff_j < 0:
+        raise ValueError('Invalid internal_power parity tolerance')
+
+    def indexed(tables, name):
+        result = {}
+        for point, value in power_points(tables):
+            if point in result:
+                raise ValueError(f'{name}: duplicate internal_power grid point {point}')
+            result[point] = value
+        return result
+
+    left, right = indexed(tables_a, name_a), indexed(tables_b, name_b)
+    pair = f'{name_a}/{name_b}'
+    if left.keys() != right.keys():
+        missing = next(point for points, other in ((left, right), (right, left))
+                       for point in points if point not in other)
+        raise ValueError(f'{pair}: internal_power parity grid mismatch at {missing}')
+    for point, value in left.items():
+        difference = abs(value - right[point])
+        if not math.isfinite(difference) or difference > max_abs_diff_j:
+            raise ValueError(f'{pair}: internal_power parity at {point} differs by {difference/J_PER_FEMTOJOULE:g} fJ '
+                             f'(limit {max_abs_diff_j/J_PER_FEMTOJOULE:g} fJ)')
+
+
+@lru_cache(maxsize=None)
+def normalized_standard_cdl(name):
+    """Compare the port list and device lines independently of the cell name."""
+    lines = generate.cdl(generate.build(name)).splitlines()
+    return tuple(lines[1].split()[2:]), tuple(lines[2:-1])
+
+
+def verify_power_cells(cells):
+    identical = defaultdict(list)
+    for name, (tables, _) in cells.items():
+        for point, value in power_points(tables):
+            verify_energy(name, point, value)
+        if name in (*generate.ALL_NAMES, generate.SRAM_CLOCK_PROTOTYPE):
+            peers = identical[normalized_standard_cdl(name)]
+            for peer, peer_tables in peers:
+                verify_identical_netlist_power_parity(peer_tables, tables, name_a=peer, name_b=name)
+            peers.append((name, tables))
+
+
+def payload(piece, spec, *, selected=None):
+    guarded = (kit_version() if selected is None else selected) >= (6, 0)
+    name = piece.get('header', {}).get('cell', '<unknown cell>')
     points = defaultdict(lambda: defaultdict(lambda: defaultdict(dict)))
     control_samples = defaultdict(dict)
     for row in piece['events']:
         event = Event(**{**row['event'], 'before': tuple(map(tuple, row['event']['before']))})
+        owner, related = (spec['output'], event.pin) if event.switching else (event.pin, '')
+        point = (row['slew_ps'], row['load_ff'] if event.switching else None)
+        if guarded and not math.isfinite(row['internal_j']):
+            when = table_condition(event, spec, reset_data=guarded)
+            verify_energy(name, (owner, related, when, event.table_edge, *point), row['internal_j'])
         if event.kind in ('clock_input', 'gate_input'):
             before = dict(event.before)
             grid = control_samples[event.before, event.q0]
             if row['slew_ps'] in grid:
                 raise ValueError('Duplicate clock or gate energy point')
             grid[row['slew_ps']] = row['internal_j']
-            if before[active_data_pin(spec, before)] != event.q0:
-                continue
-        owner, related = (spec['output'], event.pin) if event.switching else (event.pin, '')
-        key = (owner, related, table_condition(event, spec))
-        point = (row['slew_ps'], row['load_ff'] if event.switching else None)
+            reset_clock = guarded and event.kind == 'clock_input' and before.get('RN') == 0
+            if not reset_clock:
+                if before[active_data_pin(spec, before)] != event.q0:
+                    continue
+        key = (owner, related, table_condition(event, spec, reset_data=guarded))
         variants = points[key][event.table_edge]
         if variants and event not in variants and not (
                 average_stored_states(event, spec) or scan_clock(event, spec)):
@@ -80,6 +155,9 @@ def payload(piece, spec):
         rows = {edge: tuple(tuple(mean_energy(edges.get(edge, {}), adjustments, (x, y)) for y in loads)
                             for x in slews) for edge in EDGES}
         result.append(Table(owner, related, when, slews, loads if related else (), rows))
+    if guarded:
+        for point, value in power_points(result):
+            verify_energy(name, point, value)
     leakage = []
     for row in piece['leakage']:
         inputs = dict(row['state'])
@@ -131,13 +209,16 @@ def control_adjustments(event, spec, samples):
     return ()
 
 
-def table_condition(event, spec):
+def table_condition(event, spec, *, reset_data=False):
     if event.kind == 'gate_input':
         return condition([(spec['output'], event.q0)])
     if event.kind == 'clock_input':
+        before = dict(event.before)
         data = set(spec['scan'][:2]) if 'scan' in spec else {'D'}
+        if reset_data and before.get('RN') == 0:
+            data.remove(active_data_pin(spec, before))
         sides = [(pin, bit) for pin, bit in event.before if pin not in data | {event.pin}]
-        if dict(sides).get('RN', 1):
+        if before.get('RN', 1):
             sides.append((spec['output'], event.q0))
         return condition(sides)
     if 'sequential' not in spec or (not event.switching and not average_stored_states(event, spec)):
@@ -221,8 +302,11 @@ def render_leakage(when, value):
     return '\n'.join((*lines, '    }'))+'\n'
 
 
-def overlay(text, cells, *, grid=GRID):
+def overlay(text, cells, *, grid=GRID, selected=None):
     """Keep the timing and capacitance byte sequences from the verified base."""
+    if (kit_version() if selected is None else selected) >= (6, 0):
+        verify_power_cells(cells)
+
     def add_power(match):
         name, body = match[1], match[0]
         if name not in cells:
@@ -263,7 +347,8 @@ def parse_axis(group, index):
     return values
 
 
-def read(text, names, *, grid=GRID):
+def read(text, names, *, grid=GRID, selected=None):
+    guarded = (kit_version() if selected is None else selected) >= (6, 0)
     root = parse(text)
     if any(root.attrs.get(k) != value for k, value in {
         'time_unit': '1ns', 'voltage_unit': '1V', 'capacitive_load_unit': ('1', 'pf'),
@@ -289,11 +374,15 @@ def read(text, names, *, grid=GRID):
                 raise ValueError('Unexpected internal-power cell')
             continue
         ordered_tables = []
+        seen_power = set()
         for pin in cell.children('pin'):
             for group in pin.children('internal_power'):
                 related = group.attrs.get('related_pin', '')
                 when = group.attrs.get('when', '')
                 template = OUTPUT if related else INPUT
+                if (pin.args[0], related, when) in seen_power:
+                    raise ValueError('Duplicate internal-power group')
+                seen_power.add((pin.args[0], related, when))
                 if (group.args or set(group.attrs)-{'related_pin', 'when'}
                         or (pin.attrs.get('direction') == 'output') != bool(related)
                         or [child.name for child in group.groups] != [e+'_power' for e in EDGES]):
@@ -314,7 +403,9 @@ def read(text, names, *, grid=GRID):
                     cols = child.attrs['values']
                     if not isinstance(cols, tuple):
                         raise ValueError('Wrong power table values')
-                    cols = tuple(tuple(n*J_PER_TABLE_UNIT for n in numbers(row)) for row in cols)
+                    # Preserve the physical coordinates of nonfinite values for the guard.
+                    cols = tuple(tuple(n*J_PER_TABLE_UNIT for n in (
+                        map(float, row.split(',')) if guarded else numbers(row))) for row in cols)
                     expected = (len(slews), len(loads)) if related else (1, len(slews))
                     if len(cols) != expected[0] or any(len(row) != expected[1] for row in cols):
                         raise ValueError('Wrong power table dimensions')
@@ -323,24 +414,35 @@ def read(text, names, *, grid=GRID):
                     raise ValueError('Power edge axes differ')
                 ordered_tables.append(Table(pin.args[0], related, when, *physical_axes[0], values))
         leakage = []
+        seen_when = set()
         for group in cell.children('leakage_power'):
             if (group.args or group.groups or 'value' not in group.attrs
                     or set(group.attrs)-{'value', 'when'}):
                 raise ValueError('Invalid state leakage group')
             value, = numbers(group.attrs['value'])
-            leakage.append((group.attrs.get('when', ''), value*W_PER_LEAKAGE_UNIT))
+            when = group.attrs.get('when', '')
+            if when in seen_when:
+                raise ValueError('Duplicate state leakage group')
+            seen_when.add(when)
+            leakage.append((when, value*W_PER_LEAKAGE_UNIT))
         name, = cell.args
         if name in result:
             raise ValueError('Duplicate power cell')
         result[name] = (tuple(ordered_tables), tuple(leakage))
     if result.keys() != set(names):
         raise ValueError('Missing power cell')
+    if guarded:
+        verify_power_cells(result)
     return result
 
 
+def table_key(table):
+    return table.owner, table.related, table.when
+
+
 def canonical(cells):
-    return {name: (tuple(render_table(t) for t in sorted(tables, key=lambda t: t.owner)),
-                   tuple(render_leakage(*row) for row in leakage))
+    return {name: (tuple(render_table(t) for t in sorted(tables, key=table_key)),
+                   tuple(render_leakage(*row) for row in sorted(leakage, key=lambda row: row[0])))
             for name, (tables, leakage) in cells.items()}
 
 
@@ -349,12 +451,14 @@ def wire_rounding(value, unit):
     return float(fmt(value/unit))*unit
 
 
-def verify(text, expected, *, grid=GRID):
-    actual = read(text, expected, grid=grid)
+def verify(text, expected, *, grid=GRID, selected=None):
+    actual = read(text, expected, grid=grid, selected=selected)
     for name, (expected_tables, leakage) in expected.items():
         observed_tables, observed_leakage = actual[name]
-        want = sorted(expected_tables, key=lambda table: table.owner)
-        got = sorted(observed_tables, key=lambda table: table.owner)
+        want = sorted(expected_tables, key=table_key)
+        got = sorted(observed_tables, key=table_key)
+        if len({table_key(t) for t in want}) != len(want) or len({row[0] for row in leakage}) != len(leakage):
+            raise ValueError(f'{name}: duplicate expected power group')
         if len(want) != len(got):
             raise ValueError(f'{name}: internal-power group count mismatch')
         for target, observed in zip(want, got, strict=True):
@@ -368,6 +472,8 @@ def verify(text, expected, *, grid=GRID):
             if ((observed.slews_ps, observed.loads_ff) != (target.slews_ps, target.loads_ff)
                     or observed.values_j != expected_values):
                 raise ValueError(f'{name}/{target.owner} when {target.when}: internal-power lookup mismatch')
-        if tuple((when, wire_rounding(value, W_PER_LEAKAGE_UNIT)) for when, value in leakage) != observed_leakage:
+        if tuple((when, wire_rounding(value, W_PER_LEAKAGE_UNIT))
+                 for when, value in sorted(leakage, key=lambda row: row[0])
+                 ) != tuple(sorted(observed_leakage, key=lambda row: row[0])):
             raise ValueError(f'{name}: state leakage mismatch')
     return actual

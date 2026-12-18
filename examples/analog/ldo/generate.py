@@ -52,5 +52,5 @@ def install(pdk):
     (out/'netlist/ldo.spice').write_text(netlist.render(design))
     lvs_spec = netlist.specification(design)
     (out/'netlist/ldo.json').write_text(netlist_ref.dumps(lvs_spec)+'\n')
-    write_gds(layout.build(design), out/'layout/ldo.gds')
+    write_gds(layout.build(design, kit=pdk), out/'layout/ldo.gds')
     shutil.copyfile(DESIGN.with_name('README.md'), out/'README.md')

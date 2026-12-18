@@ -7,6 +7,7 @@ require_python()
 
 import argparse
 from contextlib import contextmanager, suppress
+from fractions import Fraction
 from hashlib import sha256
 from itertools import product
 import json
@@ -29,9 +30,9 @@ from models.fit import assume
 
 CORNERS = ('tt', 'ss', 'ff', 'sf', 'fs', 'ff_125c')
 SCHEDULES = ('active', 'quiet_schedule')
-SAMPLE_NS = {'active': 18.02, 'quiet_schedule': 8.02}
+SAMPLE_NS = {'active': 18.02, 'quiet_schedule': 14.02}
 STEP_NS = .005
-TRACK_NS = {'active': 16.25, 'quiet_schedule': 6.25}
+TRACK_NS = {'active': 16.25, 'quiet_schedule': 12.25}
 CLOCK_BANKS = 8
 CLOCK_COPIES = 60
 SRAM_BANKS = 4
@@ -48,6 +49,7 @@ LIMITS = {'diagonal_dc_v': 1e-9, 'diagonal_relative_self_cap': 1e-9,
           'shapley_residual_v': 1e-12, 'hold_error_lsb': .002,
           'quiet_recovery_ratio_min_exclusive': 0.0}
 NGSPICE_VERSION = '44.2'
+RECEIPT_SCHEMA_VERSION = 2
 DOCUMENTS = ('causal_receipt.json', 'assumption_sensitivity.json', 'ecf_and_limits.json',
              'parasitic_ownership_ledger.json')
 SEAL = 'sha256.json'
@@ -81,8 +83,10 @@ class ParasiticOwnershipLedger:
 
 def shapley(values):
     """Return exact three-player Shapley values and their conservation residual."""
-    if values.keys() != set(MASKS) or not all(map(assume.finite_number, values.values())):
+    if not isinstance(values, dict) or values.keys() != set(MASKS) or not all(map(assume.finite_number, values.values())):
         raise ValueError('Expected one finite metric for each of the eight masks')
+    # Check conservation before rounding the shares for the JSON report.
+    exact = {mask: Fraction(value) for mask, value in values.items()}
     count = len(PATHWAYS)
     attribution = {}
     for index, pathway in enumerate(PATHWAYS):
@@ -91,14 +95,15 @@ def shapley(values):
             if mask[index] == '0':
                 with_path = mask[:index] + '1' + mask[index+1:]
                 others = mask.count('1')
-                weight = factorial(others)*factorial(count-others-1)/factorial(count)
-                contributions.append(weight*(values[with_path] - values[mask]))
-        attribution[pathway] = fsum(contributions)
-    endpoint = values['111'] - values['000']
-    residual = abs(fsum(attribution.values()) - endpoint)
-    if residual > LIMITS['shapley_residual_v']:
+                weight = Fraction(factorial(others)*factorial(count-others-1), factorial(count))
+                contributions.append(weight*(exact[with_path] - exact[mask]))
+        attribution[pathway] = sum(contributions)
+    endpoint = exact['111'] - exact['000']
+    residual = abs(sum(attribution.values()) - endpoint)
+    rounded = {path: float(value) for path, value in attribution.items()}
+    if residual or abs(fsum(rounded.values()) - float(endpoint)) > LIMITS['shapley_residual_v']:
         raise ValueError('Shapley conservation failed')
-    return attribution, residual
+    return rounded, float(residual)
 
 
 def validate_diagonals(rows):
@@ -152,9 +157,9 @@ def mos(section, name, kind, nodes, width_nm, copies=1):
     return f'{prefix}{name} {nodes} {model} w={width_nm}n l=50n m={copies}'
 
 
-def pwl(name, points):
+def pwl(name, points, reference='0'):
     times_and_values = ' '.join(f'{ns:.9g}n {value:.9g}' for ns, value in points)
-    return f'V{name} {name} 0 PWL({times_and_values})'
+    return f'V{name} {name} {reference} PWL({times_and_values})'
 
 
 def front_end(section, code, vin):
@@ -215,7 +220,7 @@ def aggressor(section, seed):
         for start in (6.9, 17.97):
             t = start + offset
             points.extend([(t, 0), (t+.014, 1), (t+.18, 1), (t+.196, 0)])
-        lines.append(pwl(f'clk{bank}', points))
+        lines.append(pwl(f'clk{bank}', points, 'digg'))
         for stage, gate in enumerate((f'clk{bank}', f'dig{bank}_0')):
             drain = f'dig{bank}_{stage}'
             lines.extend([
@@ -227,10 +232,12 @@ def aggressor(section, seed):
         q, qb, bl, blb, wl = (f'{stem}{bank}' for stem in ('q', 'qb', 'bl', 'blb', 'wl'))
         bit = (seed + bank) % 2
         for line, value in ((bl, bit), (blb, 1-bit)):
-            lines.append(pwl(line, [(0, value), (.55, value), (.57, 1)]))
+            # digv is held at 1 V. Shifting the levels preserves the BL/BLB
+            # waveforms and charges their supply current to Vdig.
+            lines.append(pwl(line, [(0, value-1), (.55, value-1), (.57, 0)], 'digv'))
         lines.append(pwl(wl, [(0, 1), (.4, 1), (.42, 0), (6.87, 0), (6.89, 1),
                               (7.05, 1), (7.07, 0), (17.94, 0), (17.96, 1),
-                              (18.12, 1), (18.14, 0)]))
+                              (18.12, 1), (18.14, 0)], 'digg'))
         for suffix, node, other, bitline in (('q', q, qb, bl), ('qb', qb, q, blb)):
             for group in range(SRAM_GROUPS):
                 copies = f'{bank}{suffix}{group}'
@@ -246,7 +253,9 @@ def transfer(tag, profile, ledger, guard):
     """Replay live aggressor currents into one-way package and substrate models."""
     stamp = ledger.add
     lines = [
-        f'Fpkg{tag} 0 pkg{tag} Vdig 1',
+        # Positive load current sinks into the replay network: pkg is
+        # V(local_vdd) - 1 V = -Z*I(Vdig), negative during droop.
+        f'Fpkg{tag} pkg{tag} 0 Vdig 1',
         stamp(f'Rpkg{tag}', 'package', (f'pkg{tag}', f'ind{tag}'), profile['package_r_ohm']),
         stamp(f'Lpkg{tag}', 'package', (f'ind{tag}', '0'), profile['package_l_h']),
         stamp(f'Cpkg{tag}', 'package', (f'pkg{tag}', '0'), profile['package_c_f']),
@@ -281,9 +290,11 @@ def victim(tag, mask, transfer_tag, profile, ledger):
 
 def comparator(section, tag):
     return [
+        # The buffer prevents reverse charge sharing with the floating CDAC.
+        f'Ebuf{tag} dac{tag} 0 cdac 0 1',
         f'Ecmp{tag} plus{tag} held victim{tag} 0 1',
         mos(section, f'cmp1{tag}', 'n', f'mirror{tag} plus{tag} tail{tag} 0', 360),
-        mos(section, f'cmp2{tag}', 'n', f'out{tag} cdac tail{tag} 0', 360),
+        mos(section, f'cmp2{tag}', 'n', f'out{tag} dac{tag} tail{tag} 0', 360),
         mos(section, f'cmp3{tag}', 'p', f'mirror{tag} mirror{tag} avdd avdd', 360),
         mos(section, f'cmp4{tag}', 'p', f'out{tag} mirror{tag} avdd avdd', 360),
         mos(section, f'cmp5{tag}', 'n', f'tail{tag} bias 0 0', 180),
@@ -291,7 +302,11 @@ def comparator(section, tag):
     ]
 
 
-def write_deck(work, corner, seed, bands, *, guard=True, broken_mask=False):
+def write_deck(work, corner, seed, bands, *, guard=True, broken_mask=False, masks=MASKS):
+    if not masks or len(set(masks)) != len(masks) or set(masks) - set(MASKS):
+        raise ValueError('Expected a nonempty selection of distinct F0 masks')
+    if broken_mask and '000' not in masks:
+        raise ValueError('The diagonal negative control requires mask 000')
     model, section, temperature = model_for(corner)
     model_bytes = model.read_bytes()
     # Copy the exact model bytes into the work directory so ngspice reads the
@@ -309,7 +324,7 @@ def write_deck(work, corner, seed, bands, *, guard=True, broken_mask=False):
     ledger = ParasiticOwnershipLedger()
     nominal = {name: band['nominal'] for name, band in bands.items()}
     lines += transfer('nom', nominal, ledger, guard)
-    for mask in MASKS:
+    for mask in masks:
         lines += victim(mask, mask, 'nom', nominal, ledger) + comparator(section, mask)
         lines.append(f'Iac{mask} 0 victim{mask} dc 0 ac 1')
     if broken_mask:
@@ -326,19 +341,19 @@ def write_deck(work, corner, seed, bands, *, guard=True, broken_mask=False):
     for index, (_, point) in enumerate(points):
         tag = f'a{index}'
         lines += transfer(tag, point, ledger, guard) + victim(tag, '111', tag, point, ledger)
-    vectors = [f'v(victim{tag})' for tag in (*MASKS, *(f'a{i}' for i in range(len(points))),
+    vectors = [f'v(victim{tag})' for tag in (*masks, *(f'a{i}' for i in range(len(points))),
                                            *control_tags)]
     lines += ['.control', 'set klu', 'set numdgt=17', 'set wr_singlescale', 'op',
-              'wrdata dc.dat ' + ' '.join(vectors[:8]) + ' i(vmonn) i(vmonp)',
+              'wrdata dc.dat ' + ' '.join(vectors[:len(masks)]) + ' i(vmonn) i(vmonp)',
               'ac lin 1 1meg 1meg']
-    for mask in MASKS:
+    for mask in masks:
         lines.append(f'let cap{mask} = imag(1/v(victim{mask}))/(2*pi*1e6)')
         lines.append(f'let g{mask} = real(1/v(victim{mask}))')
-    lines += ['wrdata ac.dat ' + ' '.join(f'{kind}{mask}' for kind in ('cap', 'g') for mask in MASKS),
+    lines += ['wrdata ac.dat ' + ' '.join(f'{kind}{mask}' for kind in ('cap', 'g') for mask in masks),
               f'tran {STEP_NS}n 18.2n 0 {STEP_NS}n']
     lines.extend(f'let sram{i} = v(q{i})-v(qb{i})' for i in range(SRAM_BANKS))
     lines.append('let track_vgs = v(gate)-v(vin)')
-    variables = [*vectors, 'v(held)', 'v(cdac)', *(f'v(out{mask})' for mask in MASKS),
+    variables = [*vectors, 'v(held)', 'v(cdac)', *(f'v(out{mask})' for mask in masks),
                  *(f'sram{i}' for i in range(SRAM_BANKS))]
     lines.append('linearize ' + ' '.join([*variables, 'track_vgs']))
 
@@ -354,7 +369,7 @@ def write_deck(work, corner, seed, bands, *, guard=True, broken_mask=False):
     deck = ('\n'.join(lines)+'\n').encode('ascii')
     (work/'f0.cir').write_bytes(deck)
     modeled_transistors = (CLOCK_BANKS*4*CLOCK_COPIES + SRAM_BANKS*6*SRAM_COPIES*SRAM_GROUPS
-                           + SAMPLING_COPIES + len(MASKS)*5)
+                           + SAMPLING_COPIES + len(masks)*5)
     return ledger.report(), points, {
         'model': model.name, 'model_sha256': sha256(model_bytes).hexdigest(),
         'deck_sha256': sha256(deck).hexdigest(), 'section': section, 'temperature_c': temperature,
@@ -445,7 +460,8 @@ def run_die(corner, seed, aggressor_mode, *, profile=None, guard=True, broken_ma
 
     active, quiet = (abs(runs[s]['masks']['111'] - runs[s]['masks']['000']) for s in SCHEDULES)
     if not active > quiet:
-        raise ValueError('Quiet scheduling did not recover any input-referred disturbance')
+        raise ValueError('Quiet scheduling did not recover any input-referred disturbance '
+                         f'(active {active:.6g} V, quiet {quiet:.6g} V)')
     recovery = (active - quiet)/active
     responses = {point: {f'{schedule}_input_disturbance_v': endpoint_metrics[schedule][point]
                          for schedule in SCHEDULES} for point, _ in points}
@@ -463,7 +479,7 @@ def run_die(corner, seed, aggressor_mode, *, profile=None, guard=True, broken_ma
                'The MOM CDAC uses a lumped three-terminal capacitance model.',
                'The uncertainty budget varies only declared passive bands; BSIM4 cards are fixed.',
            ]}
-    receipt = {'schema_version': 1, 'corner': corner, 'seed': seed, 'aggressor': aggressor_mode,
+    receipt = {'schema_version': RECEIPT_SCHEMA_VERSION, 'corner': corner, 'seed': seed, 'aggressor': aggressor_mode,
                'mask_order': PATHWAYS, 'metric': 'signed comparator input disturbance in volts',
                'sample_time_ns': SAMPLE_NS, 'runs': runs, 'quiet_recovery_ratio': recovery,
                'wall_seconds': monotonic() - start}
@@ -482,11 +498,49 @@ def _digest(document):
     return sha256(_canonical(document)).hexdigest()
 
 
+def _has_keys(value, keys):
+    return isinstance(value, dict) and value.keys() == set(keys)
+
+
+def _matches_number(value, expected):
+    return assume.finite_number(value) and isclose(value, expected, rel_tol=1e-9, abs_tol=1e-12)
+
+
 def _validate_disclosures(documents):
     assume.validate_defaults(documents['assumption_sensitivity.json']['undeclared_bsim4_default_pct'])
     count = documents['parasitic_ownership_ledger.json']['double_counted_edges']
     if type(count) is not int or count != 0:
         raise ValueError('Double-counted parasitic edge')
+    receipt = documents['causal_receipt.json']
+    if (not isinstance(receipt, dict) or type(receipt.get('schema_version')) is not int
+            or receipt['schema_version'] != RECEIPT_SCHEMA_VERSION):
+        raise ValueError('Invalid F0 receipt schema_version')
+    runs = receipt.get('runs')
+    if receipt.get('mask_order') != PATHWAYS or not _has_keys(runs, SCHEDULES):
+        raise ValueError('Invalid F0 mask order or schedule inventory')
+    for schedule, run in runs.items():
+        expected_phi, expected_residual = shapley(run.get('masks') if isinstance(run, dict) else None)
+        phi = run.get('shapley_v')
+        if not _has_keys(phi, PATHWAYS) or any(not _matches_number(phi[p], expected_phi[p]) for p in PATHWAYS):
+            raise ValueError(f'{schedule}: invalid F0 shapley_v')
+        if not _matches_number(run.get('conservation_residual_v'), expected_residual):
+            raise ValueError(f'{schedule}: invalid F0 conservation_residual_v')
+        outputs = run.get('comparator_output_v')
+        if not _has_keys(outputs, MASKS) or not all(map(assume.finite_number, outputs.values())):
+            raise ValueError(f'{schedule}: expected eight finite F0 comparator outputs')
+    active, quiet = (abs(runs[s]['masks']['111'] - runs[s]['masks']['000']) for s in SCHEDULES)
+    if not active > quiet or not _matches_number(receipt.get('quiet_recovery_ratio'), (active - quiet)/active):
+        raise ValueError('Invalid F0 quiet_recovery_ratio')
+    if 'substrate_guard_control' in receipt:
+        guard = receipt['substrate_guard_control']
+        if (not isinstance(guard, dict) or not _has_keys(guard.get('unguarded_shapley_v'), PATHWAYS)
+                or not all(map(assume.finite_number, guard['unguarded_shapley_v'].values()))
+                or not assume.finite_number(guard.get('conservation_residual_v'))):
+            raise ValueError('Invalid F0 substrate_guard_control')
+    ecf = documents['ecf_and_limits.json']
+    diagonal = ecf.get('diagonal_invariance') if isinstance(ecf, dict) else None
+    if not isinstance(diagonal, dict) or not _has_keys(diagonal.get('masks'), MASKS):
+        raise ValueError('Expected all eight F0 diagonal invariance masks')
 
 
 @contextmanager

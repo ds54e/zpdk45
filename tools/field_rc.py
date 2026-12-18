@@ -1018,32 +1018,37 @@ def indexed_segment_sites(records, pins, db):
     return sorted(sites)
 
 
+def longitudinal_axis(box):
+    x0, y0, x1, y1 = box
+    return 0 if x1 - x0 >= y1 - y0 else 1
+
+
 class CapacitanceNodes:
-    """Cache each contributing segment's closest native anchor."""
+    """Find routed nodes at the ends of a segment or its coupling span."""
 
     def __init__(self, design):
         self.design = design
-        self.dbu = 1000 / design.units
         self.groups = {}
         self.indexes = {}
         self.nodes = {}
 
-    def node(self, number):
-        segment = self.design.segments[number]
-        name = segment.net
-        if name not in self.design.anchors:
-            return 1
-        if number in self.nodes:
-            return self.nodes[number]
-
+    def index(self, name, layer):
         if name not in self.groups:
+            net = self.design.nets[name]
+            anchors = self.design.anchors.get(name)
+            if not anchors:
+                anchors = ((node, (p.x, p.y, p.layer)) for node, p in net.nodes.items())
+            roots = {}
+            if net.joins:
+                terminals = {t.name: t for t in self.design.inventory.nets[name].terminals}
+                roots = spef._wire(name, net, terminals, {}).roots
             by_layer = defaultdict(dict)
-            for node, (x, y, layer) in self.design.anchors[name]:
-                points = by_layer[layer]
+            for node, (x, y, level) in anchors:
+                node = roots.get(node, node)
+                points = by_layer[level]
                 points[x, y] = min(points.get((x, y), node), node)
             self.groups[name] = by_layer
         groups = self.groups[name]
-        layer = f'metal{segment.layer}'
         # If native reduction eliminated this layer, search all net anchors.
         layer = layer if layer in groups else None
         key = name, layer
@@ -1057,10 +1062,41 @@ class CapacitanceNodes:
             else:
                 points = groups[layer]
             self.indexes[key] = BoxIndex(((x, y, x, y), node) for (x, y), node in points.items())
-        x0, y0, x1, y1 = segment.box
-        node = self.indexes[key].nearest((x0 + x1) * self.dbu / 2, (y0 + y1) * self.dbu / 2, self.dbu)
-        self.nodes[number] = node
-        return node
+        return self.indexes[key]
+
+    def span_nodes(self, segment, other_box=None):
+        box = segment.box
+        axis = longitudinal_axis(box)
+        across = (box[1 - axis] + box[3 - axis]) / 2
+        start, end = box[axis], box[axis + 2]
+        if other_box is not None:
+            low, high = other_box[axis], other_box[axis + 2]
+            if axis != longitudinal_axis(other_box):
+                # The other centerline crosses this axis at one coordinate.
+                low = high = (low + high) / 2
+            # Intersect parallel spans or use the closest end beyond the span.
+            start, end = max(start, min(end, low)), max(start, min(end, high))
+        points = ((across, start), (across, end)) if axis else ((start, across), (end, across))
+        index = self.index(segment.net, f'metal{segment.layer}')
+        first = index.nearest(*points[0], 1)
+        return first, first if start == end else index.nearest(*points[1], 1)
+
+    def ends(self, number):
+        if number not in self.nodes:
+            self.nodes[number] = self.span_nodes(self.design.segments[number])
+        return self.nodes[number]
+
+    def paired_ends(self, first, second):
+        a, b = self.design.segments[first], self.design.segments[second]
+        return zip(self.span_nodes(a, b.box), self.span_nodes(b, a.box))
+
+
+def capacitance_shares(placements, total):
+    # Field corrections can be signed. Apply them at their landing first,
+    # then absorb any remaining negative shares into the pair's positive ones.
+    positive = [(ends, value) for ends, value in placements.items() if value > 0]
+    scale = total / fsum(value for _, value in positive)
+    return ((ends, value * scale) for ends, value in positive)
 
 
 def bracket_metrics(ground, mutual, opened, grounded):
@@ -1088,7 +1124,8 @@ def compute(design, corner, *, stripes=1, hash_bits=128, temp_c=27.0, tc1=0.0,
     contributions, hits = scan_field(design, stripes, hash_bits, corner.selector)
     segments = design.segments
     cap_factor = float(corner.interconnect_c_multiplier)
-    pairs = {}
+    pairs, placements = {}, defaultdict(lambda: defaultdict(float))
+    nodes = CapacitanceNodes(design)
     for number, terms in contributions:
         segment = segments[number]
         name = segment.net
@@ -1100,17 +1137,26 @@ def compute(design, corner, *, stripes=1, hash_bits=128, temp_c=27.0, tc1=0.0,
                 pair, landings = (name, other), (number, target)
             else:
                 pair, landings = (other, name), (target, number)
-            value, lo, hi, weight, location = pairs.get(pair, (0.0, 0.0, 0.0, -1.0, landings))
-            if term > weight:
-                weight, location = term, landings
-            pairs[pair] = value + term, lo + opened, hi + grounded, weight, location
+            value, lo, hi, weight = pairs.get(pair, (0.0, 0.0, 0.0, -1.0))
+            pairs[pair] = value + term, lo + opened, hi + grounded, max(weight, term)
+            if term:
+                active = [landing for net, landing in zip(pair, landings)
+                          if net is not None and design.nets[net].exclusion is None]
+                if len(active) == 1:
+                    ends = ((node,) for node in nodes.ends(active[0]))
+                elif len(active) == 2:
+                    ends = nodes.paired_ends(*active)
+                else:
+                    continue
+                bucket = placements[pair]
+                for end in ends:
+                    bucket[end] += term * 0.5
 
-    ground, coupling = defaultdict(list), defaultdict(float)
+    ground, ground_totals, coupling = defaultdict(lambda: defaultdict(float)), defaultdict(list), defaultdict(float)
     boundary_ground = defaultdict(lambda: [0.0, 0.0])
     boundary_mutual = defaultdict(lambda: [0.0, 0.0])
-    nodes = CapacitanceNodes(design)
     mutual = []
-    for pair, (value, opened, grounded, max_weight, positions) in pairs.items():
+    for pair, (value, opened, grounded, max_weight) in pairs.items():
         if value < -max_weight * 1e-12:
             raise ValueError(f'Negative local capacitance for {pair}')
         value *= cap_factor
@@ -1129,16 +1175,17 @@ def compute(design, corner, *, stripes=1, hash_bits=128, temp_c=27.0, tc1=0.0,
             boundary_ground[name][0] += opened
             boundary_ground[name][1] += grounded
             if value > 0:
-                node = nodes.node(positions[index])
-                ground[name].append(spef.Ground(node, value))
+                for (node,), farads in capacitance_shares(placements.pop(pair), value):
+                    ground[name][node] += farads
+                ground_totals[name].append(value)
         else:
             a, b = pair
             for name in pair:
                 boundary_mutual[name][0] += opened
                 boundary_mutual[name][1] += grounded
             if value > 0:
-                anode, bnode = (nodes.node(index) for index in positions)
-                mutual.append(spef.Mutual((a, anode), (b, bnode), value))
+                for (anode, bnode), farads in capacitance_shares(placements.pop(pair), value):
+                    mutual.append(spef.Mutual((a, anode), (b, bnode), farads))
                 coupling[a] += value
                 coupling[b] += value
 
@@ -1151,7 +1198,7 @@ def compute(design, corner, *, stripes=1, hash_bits=128, temp_c=27.0, tc1=0.0,
         resistors = net.resistors
         if temp_factor != 1:
             resistors = tuple(replace(edge, ohms=edge.ohms * temp_factor) for edge in resistors)
-        caps = tuple(ground.pop(name, ()))
+        caps = tuple(spef.Ground(node, value) for node, value in ground.pop(name, {}).items())
         nets[name] = replace(net, ground=caps, resistors=resistors)
         if name in design.anchors:
             # SPEF combines parallel edges after contracting ideal aliases.
@@ -1161,7 +1208,7 @@ def compute(design, corner, *, stripes=1, hash_bits=128, temp_c=27.0, tc1=0.0,
             resistance_sum = fsum(ohms for _, _, ohms in emitted.resistors)
         else:
             resistance_sum = fsum(edge.ohms for edge in resistors)
-        gnd, couple = fsum(cap.farads for cap in caps), coupling[name]
+        gnd, couple = fsum(ground_totals.get(name, ())), coupling[name]
         open_gnd, grounded_gnd = boundary_ground[name]
         open_mutual, grounded_mutual = boundary_mutual[name]
         within, pct = bracket_metrics(gnd, couple, (open_gnd, open_mutual), (grounded_gnd, grounded_mutual))

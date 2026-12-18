@@ -537,6 +537,8 @@ def _require_piece(piece, sources, label, shard=None):
 
 
 def _validate_cases(cases, sources, binaries, count, expected_count, contract):
+    from generators.sram.timing.sweep import Case, replay_target
+
     fields = {'expected_cases', 'completed_cases', 'verified_decks', 'verified_replay_bounds',
               'ngspice_binaries', 'replays'}
     if isinstance(cases, dict) and 'provisional' in cases:
@@ -577,9 +579,12 @@ def _validate_cases(cases, sources, binaries, count, expected_count, contract):
         _require_piece(replay['primary_piece'], sources, label, shard)
         if replay['piece'] == replay['primary_piece']:
             raise ValueError(f'{label}: independent and primary replay pieces are identical')
-        kind, _, endpoint = case['pin'].partition('-')
-        _case(replay['primary_case'], label, contract, kind=kind, corner=case['corner'])
-        if kind == 'read':
+        target = replay_target(contract, Case(**case))
+        primary_case = _case(replay['primary_case'], label, contract)
+        if Case(**primary_case) != target:
+            raise ValueError(f'{label}: primary case differs from replay target {target.label}')
+        _, _, endpoint = case['pin'].partition('-')
+        if target.kind == 'read':
             if replay['primary_endpoints'] is not None or replay['offset_ps'] is not None:
                 raise ValueError(f'{label}: read replay has a constraint endpoint')
         else:
@@ -915,7 +920,9 @@ def _power(rows, contract, grid, sources):
     return cap, leakage
 
 
-def _energy_ranges(rows, contract, grid, loads_over, sources):
+def _energy_ranges(rows, contract, loads_over, sources, read_shards):
+    from generators.sram.timing.sweep import Case
+
     entries = _point_entries(rows, product(CORNERS, ('read', 'write'), ('legal', 'overload')),
                              'access_energy', ('minimum', 'maximum'))
     for point, entry in entries.items():
@@ -926,12 +933,15 @@ def _energy_ranges(rows, contract, grid, loads_over, sources):
             label = f'access energy {point} {end}'
             _fields(sample, {'case', 'access', 'energy_fj', 'piece'}, label)
             case = _case(sample['case'], label, contract, corner=corner, kind='read')
-            _require_piece(sample['piece'], sources, label, _measurement_shard(case, contract))
-            load = case['load_ff']
-            if (sample['access'] != operation or case['clock_ps'] not in grid['slews_ps']
-                    or load not in grid['loads_ff'] or (load in loads_over) != (group == 'overload')):
+            shard = _measurement_shard(case, contract)
+            _require_piece(sample['piece'], sources, label, shard)
+            if (sample['access'] != operation or case['data_ps'] != case['clock_ps']
+                    or (case['load_ff'] in loads_over) != (group == 'overload')):
                 raise ValueError(f'{label}: mismatched release energy range')
-            values.append(_finite(sample['energy_fj'], label))
+            measured = Case(**case)
+            if measured not in read_shards.get(shard, ()):
+                raise ValueError(f'{label}: case {measured.label} was not swept in {shard}')
+            values.append(_finite(sample['energy_fj'], label, positive=True))
         if values[0] > values[1]:
             raise ValueError(f'access energy {point}: inverted energy range')
 
@@ -961,7 +971,7 @@ def _evidence_measurements(record, contract):
     _fields(brackets, used, 'record.json: brackets')
     clock = _clock_checks(bounds, clock_candidates, contract, grid, brackets, endpoints)
     cap, leakage = _power(bounds['power'], contract, grid, sources)
-    _energy_ranges(bounds['access_energy'], contract, grid, overload, sources)
+    _energy_ranges(bounds['access_energy'], contract, overload, sources, read_shards)
 
     return {corner: tuple(Measurements(corner, tables | input_checks[corner], clock[corner],
                                        cap[corner], leakage[corner])

@@ -48,7 +48,7 @@ def _quantity(actual, expected, label):
 
 
 def hand_oracle(text, corner='nominal', *, tap_resistance=1., coupling=1.):
-    readback = read_spef(text)
+    readback = read_spef(text, inventory=INVENTORY)
     r_scale, c_scale = CORNERS[corner]
     _coverage(readback.design, TOP, 'Design name')
     _coverage(readback.identity, {

@@ -179,10 +179,29 @@ def overlay_commands(devices, draw):
     return commands
 
 def zero_crossings(axis, values, rising):
-    """Interpolate signed crossings in the selected direction."""
+    """Find signed crossings, using the midpoint of any interior zero run."""
     direction = 1 if rising else -1
-    return [x - y * (right - x) / (nxt - y) for x, right, y, nxt in zip(axis, axis[1:], values, values[1:])
-            if direction * y < 0 <= direction * nxt]
+    roots = []
+    previous = None
+    for index, value in enumerate(values):
+        if value == 0:
+            continue
+        if previous is None:
+            if index > 0 and direction * value > 0:
+                roots.append(axis[0])
+        else:
+            left, prior = previous
+            if direction * prior < 0 < direction * value:
+                if index == left + 1:
+                    roots.append(axis[left] - prior * (axis[index] - axis[left]) / (value - prior))
+                else:
+                    roots.append((axis[left + 1] + axis[index - 1]) / 2)
+        previous = index, value
+    if previous is not None:
+        index, value = previous
+        if index < len(values) - 1 and direction * value < 0:
+            roots.append(axis[-1])
+    return roots
 
 def only_crossing(axis, values, rising):
     roots = zero_crossings(axis, values, rising)

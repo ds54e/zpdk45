@@ -6,9 +6,10 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from decimal import Decimal
 from fractions import Fraction
-import json
 import math
 import re
+
+from tools.strict_io import parse_strict_json
 
 # Parse the emitted syntax directly, without using the writer's name codec or
 # converting through its numerical representation.
@@ -128,7 +129,8 @@ def _read_wire(rows, total):
     return wire
 
 
-def read_spef(text):
+def read_spef(text, *, inventory=None):
+    """Read routed SPEF, using the inventory to verify ports on excluded nets."""
     rows = _Rows(text)
     rows.require('*SPEF "IEEE 1481-1998"')
     design = re.fullmatch(r'\*DESIGN "([A-Za-z_][A-Za-z0-9_]*)"', rows.take())
@@ -144,7 +146,9 @@ def read_spef(text):
     metadata = rows.take()
     if not metadata.startswith(_IDENTITY):
         raise ValueError('Missing SPEF identity')
-    identity = json.loads(metadata[len(_IDENTITY):])
+    identity = parse_strict_json(metadata[len(_IDENTITY):].encode('ascii'), 'Routed SPEF identity')
+    if not isinstance(identity, dict):
+        raise ValueError('Routed SPEF identity must be a JSON object')
 
     ports, wires = {}, {}
     if rows.row == '*PORTS':
@@ -164,7 +168,51 @@ def read_spef(text):
         _unique(wires, net, _read_wire(rows, total), 'Duplicate net name')
     if not wires:
         raise ValueError('Routed SPEF requires at least one included net')
+    _check_ports(ports, wires, identity, inventory=inventory)
     return Readback(design[1], ports, wires, identity, _audit_wires(wires))
+
+
+def _check_ports(ports, wires, identity, *, inventory=None):
+    connected = set()
+    for wire in wires.values():
+        for pin, attributes in wire.terminals.items():
+            if len(attributes) != 1:
+                continue
+            direction, = attributes
+            if pin not in ports:
+                raise ValueError(f'Missing SPEF *PORTS declaration for {pin}')
+            if ports[pin] != direction:
+                raise ValueError(f'Conflicting SPEF port direction for {pin}: {ports[pin]} versus {direction}')
+            connected.add(pin)
+    unused = ports.keys() - connected
+    if inventory is not None:
+        expected = {pin.name: pin.direction for net in inventory.nets.values()
+                    if net.kind == 'pg' or len(net.terminals) == 1
+                    for pin in net.terminals if pin.master is None}
+        missing = expected.keys() - unused
+        if missing:
+            raise ValueError(f'Missing SPEF *PORTS declarations on excluded nets: {sorted(missing)}')
+        for pin, direction in expected.items():
+            if ports[pin] != direction:
+                raise ValueError(f'Conflicting SPEF port direction for {pin}: {ports[pin]} versus {direction}')
+        unexpected = unused - expected.keys()
+    else:
+        unexpected = unused & wires.keys()
+        exclusions, kinds = identity.get('exclusions'), identity.get('nets')
+        excluded = {}
+        if isinstance(exclusions, dict) and isinstance(kinds, dict):
+            for name in exclusions.keys() - wires.keys():
+                kind, reason = kinds.get(name), exclusions[name]
+                if ((kind == 'pg' and reason == 'power-ground')
+                        or (kind in ('signal', 'clock') and reason == 'one-terminal-stub')):
+                    excluded[name] = kind
+        # Version 1 records excluded nets without identifying their ports. In a
+        # standalone read, each excluded stub can explain at most one unused port.
+        # An excluded power/ground net can have any number of ports.
+        if 'pg' not in excluded.values() and len(unused) > len(excluded):
+            unexpected = unused
+    if unexpected:
+        raise ValueError(f'Net coverage differs between SPEF *PORTS and *CONN *P; unused ports: {sorted(unexpected)}')
 
 
 def _wire_nodes(net, wire):

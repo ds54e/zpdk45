@@ -164,23 +164,70 @@ class CollectedReceiptTests(unittest.TestCase):
         self.expect('PASS', 'si', SI, [[], [('mode_stats', 'skew_m20ps', None), ('mode_stats', 'skew_p20ps', None)],
             [('negative_controls', 0, 'expected', '<= 1e-3 ps')]])
 
+    def test_collected_combinational_delay_crosses_zero(self):
+        arc = 'A_Y_uncond_fall:s160:l0.1'
+        entry = dict(arc_key=arc, cell='INV_X1', pin='Y', related_pin='A', edge='fall', slew_ps=160.0, load_ff=0.1,
+                     n_samples=32, delay_mean_ps=-12.5, delay_sigma_ps=0.4, slew_mean_ps=12.0, slew_sigma_ps=0.8)
+        direction = control('pmos_spatial_sign_ss_correlated', 'both_edges_slower_at_+20mV', True)
+        combinational = dict(LVF, case_id='lvf-combinational-inverter', lvf_tables={arc: entry},
+                             negative_controls=[LVF['negative_controls'][0], direction])
+        self.assertEqual(probe.check_lvf_tables(combinational['lvf_tables'], combinational['metrics']), 1)
+        # The same entry passes both collected formats, as do the sequential delay and constraint receipts.
+        coexisting = dict(combinational, rows=[entry.copy()])
+        for base in (combinational, coexisting, LVF_COEXIST, CONSTRAINT_LVF):
+            with self.subTest(case=base['case_id'], rows='rows' in base):
+                result = self.full_result('lvf', signed(base), gz=True)
+                self.assertEqual((result['verdict'], result['metrics']['lvf_rows'], result['source_case_id']),
+                                 ('PASS', 1, base['case_id']))
+                self.assertTrue(all(c['passed'] for c in result['negative_controls']))
+        for mean in (-500.0, -100.0, -20.0, 0.0, 1.2):
+            self.expect('PASS', 'lvf', combinational, [[('lvf_tables', arc, 'delay_mean_ps', mean)]])
+        for malformed in (123, None, []):
+            with self.subTest(entry=malformed), self.assertRaisesRegex(probe.AuditError, 'not an object'):
+                probe.check_lvf_tables({arc: malformed}, combinational['metrics'])
+            self.expect('FAIL', 'lvf', combinational, [[('lvf_tables', {arc: malformed})]])
+        sides = (('rows', 0), ('lvf_tables', arc))
+        self.expect('FAIL', 'lvf', coexisting, [[(*sides[0], 'delay_mean_ps', 1.2)]])
+        for field, values in (('delay_mean_ps', (-500.001, -1e6, -1e9, float('nan'), float('inf'), -float('inf'))),
+                              ('delay_sigma_ps', (0, -0.1)), ('slew_mean_ps', (0, -0.1)),
+                              ('slew_sigma_ps', (0, -0.1)), ('early_sigma_ps', (-0.1,)), ('late_sigma_ps', (-0.1,))):
+            for value in values:
+                with self.subTest(field=field, value=value), self.assertRaisesRegex(probe.AuditError, field):
+                    probe.check_lvf_tables({arc: dict(entry, **{field: value})}, combinational['metrics'])
+                self.expect('FAIL', 'lvf', combinational, [[(*sides[1], field, value)]])
+        self.expect('PASS', 'lvf', combinational,
+                    [[(*sides[1], field, 0) for field in ('early_sigma_ps', 'late_sigma_ps')]])
+        self.expect('FAIL', 'lvf', combinational, [[('metrics', 'zero_var_sigma_ps', 2e-6)],
+                                                   [('negative_controls', 0, 'observed', 2e-6)],
+                                                   [('negative_controls', 1, 'observed', False)]])
+
+    def test_collected_lvf_batch_covers_combinational_and_sequential_directions(self):
+        comb = dict(LVF, lvf_tables={'A_Y_fall:s160:l0.1': dict(LVF['lvf_tables'][ARC], delay_mean_ps=-12.5)},
+                    negative_controls=[LVF['negative_controls'][0],
+                                       control('pmos_spatial_sign_ss_correlated', 'both_edges_slower_at_+20mV', True)])
+        cases = [comb] * 71 + [LVF, LVF_ALT_DIR] * 17 + [CONSTRAINT_LVF]
+        for index, base in enumerate(cases):
+            case = dict(base, case_id=f'lvf-sample-{index}')
+            with self.subTest(case=case['case_id']):
+                result = self.full_result('lvf', signed(case))
+                self.assertEqual((result['verdict'], result['metrics']['lvf_rows']), ('PASS', 1))
+
     def test_lvf_mutations_fail(self):
-        zero, pmos, mobility = [('negative_controls', index) for index in range(3)]
-        limits = ('<=1e-2 ps', '<=100 ps', '<=1e-6', '<=1e-6 ns', '<1e-6 ps', '<=1e-6 ps or more',
-                  '<=1e999 ps', 0.0, 'FAIL')
-        fields = (
-            ('delay_sigma_ps', 0), ('delay_sigma_ps', -1.0), ('delay_mean_ps', 0), ('early_sigma_ps', -0.1),
-            ('late_sigma_ps', -0.1), ('slew_mean_ps', -1), ('slew_sigma_ps', float('nan')), ('slew_sigma_ps', None))
-        self.expect('FAIL', 'lvf', LVF, [
-            *single_edits(zero, [('observed', value) for value in (2e-6, -1e-9, True, '0')]),
-            *single_edits(zero, [('expected', value) for value in limits]),
-            *single_edits(pmos, [('observed', False), ('observed', 1), ('passed', False), ('expected', 'anything')]),
-            [(*pmos, 'expected', 'FAIL'), (*pmos, 'observed', 'FAIL')],
-            *single_edits(mobility, [('observed', -0.5), ('observed', 0), ('passed', False)]),
-            *single_edits(('lvf_tables', ARC), fields),
-            *single_edits(('metrics',), [('zero_var_sigma_ps', n) for n in (2e-6, -1e-9, None)]),
-            [('metrics', 'waveform_bytes_retained', 8)], [('verdict', None)], [('schema_version', None)],
-            [('schema_version', None), ('case_id', None)], [('lvf_tables', [])], [('rows', [{}])]])
+        zero, pmos, mobility = (('negative_controls', index) for index in range(3))
+        cases = [[(*zero, 'observed', value)] for value in (2e-6, -1e-9, True, '0')]
+        cases += [[(*zero, 'expected', value)] for value in (
+            '<=1e-2 ps', '<=100 ps', '<=1e-6', '<=1e-6 ns', '<1e-6 ps', '<=1e-6 ps or more', '<=1e999 ps', 0.0, 'FAIL')]
+        cases += [[(*pmos, key, value)] for key, value in (
+            ('observed', False), ('observed', 1), ('passed', False), ('expected', 'anything'))]
+        cases += [[(*pmos, 'expected', 'FAIL'), (*pmos, 'observed', 'FAIL')]]
+        cases += [[(*mobility, key, value)] for key, value in (('observed', -0.5), ('observed', 0), ('passed', False))]
+        cases += [[('lvf_tables', ARC, key, value)] for key, value in (
+            ('delay_sigma_ps', 0), ('delay_sigma_ps', -1.0), ('delay_mean_ps', float('nan')), ('early_sigma_ps', -0.1),
+            ('late_sigma_ps', -0.1), ('slew_mean_ps', -1), ('slew_sigma_ps', float('nan')), ('slew_sigma_ps', None))]
+        cases += [[('metrics', 'zero_var_sigma_ps', value)] for value in (2e-6, -1e-9, None)]
+        cases += [[('metrics', 'waveform_bytes_retained', 8)], [('verdict', None)], [('schema_version', None)],
+                  [('schema_version', None), ('case_id', None)], [('lvf_tables', [])], [('rows', [{}])]]
+        self.expect('FAIL', 'lvf', LVF, cases)
 
     def test_si_mutations_fail(self):
         modes = (('anti_phase_worst', 62.2471), ('anti_phase_worst', 50.0), ('in_phase_assist', 62.2471),

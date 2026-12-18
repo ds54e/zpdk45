@@ -3,6 +3,7 @@
 # Project values: clock period and transition, input and output delays, and output load.
 create_clock -name clk -period 2.0 [get_ports clk]
 set_clock_transition 0.04 [get_clocks clk]
+set_input_transition 0.04 [get_ports clk]
 set_load 0.004 [all_outputs]
 set_output_delay 0.0 -clock clk [all_outputs]
 set_input_delay 0.0 -clock clk [get_ports {n[*] rst_n}]

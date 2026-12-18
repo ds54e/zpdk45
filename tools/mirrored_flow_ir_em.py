@@ -24,12 +24,14 @@ from unittest.mock import patch
 
 from checks.common import single_thread_env
 from env.lock import load_lock
-from generators.digital.stdcells import generate as stdcells, lef as cell_lef, rail
+from generators.digital.stdcells import euler_v2, generate as stdcells, lef as cell_lef, rail
 from generators.digital.techlef.generate import generate as techlef, number
 from generators.klayout.manifest import check_version, executable, validate_manifest
+from generators.klayout.release import kit_version
 from generators.pcells.tapvia import Inputs
 from tools import mirrored_block_closure as block
 from tools import sram_tile_invariance as sram
+from tools.utility_cells import PORTS as UTILITY_PORTS
 from tools import zpdk45_drc as drc, zpdk45_lvs as lvs
 
 ROOT = block.ROOT
@@ -41,6 +43,8 @@ RAIL_NETS = ('VSS', 'VDD', 'VSS', 'VDD', 'VSS')
 VDD = 1.0  # Project fixture supply in volts.
 DEFAULT_PITCH_UM = 12.0  # Project fixture values.
 DEFAULT_CELL_UA = 12.0
+_DEFAULT_CUTS = object()
+M2_DENSITY = 'peak_m2_density_ma_per_um'
 # Each IR, Metal1 EM and Via1 EM limit is a "project value". See docs/limits.md
 # for the absence of foundry electromigration qualification.
 IR_LIMITS = {'total_ir_drop_pct': 2.5}
@@ -66,6 +70,23 @@ class PlacementPlan:
     @property
     def top(self):
         return len(self.rows) * self.height
+
+    @property
+    def stem_x(self):
+        """Local x in database units where both inverter stems meet their rails."""
+        cell = self.cells[ACTIVE]
+        pins, _ = cell_lef.abstract(cell)
+        centers = []
+        for net, edge, seam in (('VSS', 0, self.outer_rail),
+                                ('VDD', cell.height, cell.height - self.outer_rail)):
+            stems = [rect for rect in pins[net] if rect.y1 <= edge <= rect.y2
+                     and rect.y1 < seam < rect.y2]
+            if len(stems) != 1:
+                raise block.Regression(f'{ACTIVE}: expected one Metal1 stem at {net}')
+            centers.append(stems[0].x1 + stems[0].x2)
+        if centers[0] != centers[1] or centers[0] % 2:
+            raise block.Regression(f'{ACTIVE}: expected coincident stem centers on database units')
+        return centers[0] // 2
 
 
 @dataclass(frozen=True)
@@ -155,6 +176,7 @@ def mirrored_lef(plan):
     def um(dbu):
         return format(dbu * plan.dbu_um, 'f')
 
+    inputs = Inputs() if kit_version() >= (6, 0) else None
     site_width = plan.cells['FILL_X1'].width
     lines = ['VERSION 5.8 ;', 'BUSBITCHARS "[]" ;', 'DIVIDERCHAR "/" ;',
              'UNITS', f'  DATABASE MICRONS {int(1 / plan.dbu_um)} ;', 'END UNITS',
@@ -162,23 +184,64 @@ def mirrored_lef(plan):
              f'  SIZE {um(site_width)} BY {um(plan.height)} ;', f'END {SITE}', '']
     for name, cell in sorted(plan.cells.items()):
         kind = 'WELLTAP' if name == TAP else 'SPACER' if name.startswith('FILL_') else ''
+        if inputs is not None and name == 'ANTENNA_X1':
+            kind = 'ANTENNACELL'
         lines += [f'MACRO {name}', f'  CLASS CORE {kind} ;' if kind else '  CLASS CORE ;',
                   '  ORIGIN 0 0 ;', f'  SIZE {um(cell.width)} BY {um(cell.height)} ;',
                   '  SYMMETRY X Y ;', f'  SITE {SITE} ;']
-        pins, obs = cell_lef.abstract(cell)
-        obstructions = list(map(cell_lef.box, obs))
+        outputs = None
+        euler = False
+        if inputs is not None and name in UTILITY_PORTS:
+            pins, obstructions = utility_abstract(cell, inputs)
+            outputs = ('Y', 'GCK')
+        elif inputs is not None and name in euler_v2.NAMES and (
+                name in euler_v2.NEW_CELLS or any(
+                    (pin.layer, pin.datatype) == (inputs.layers['metal2']['gds_layer'],
+                                                 inputs.layers['metal2']['purposes']['pin'])
+                    for pin in cell.pins)):
+            euler = True
+            arch = euler_v2.architecture()
+            source = euler_v2.source_cell(name)
+            masks = euler_v2.drawing_masks(cell, arch)
+            landings = euler_v2.read_pins(cell, source.ports, masks, arch)
+            pins = {}
+            for net, bounds in landings.items():
+                layer = euler_v2.pin_layer(net)
+                pins[net] = layer, (inputs.rectangle(layer, bounds),)
+            obstructions = {layer: sorted(set(cell_lef.difference(sorted(masks[layer]), [
+                bounds for net, bounds in landings.items() if euler_v2.pin_layer(net) == layer])))
+                for layer in ('metal1', 'via1', 'metal2')}
+            outputs = source.outputs
+        else:
+            pin_metal, obs = cell_lef.abstract(cell)
+            pins = {net: ('metal1', rectangles) for net, rectangles in pin_metal.items()}
+            obstructions = {'metal1': list(map(cell_lef.box, obs))}
+        areas = mirrored_antenna_areas(cell, pins, inputs, plan.dbu_um) if inputs is not None and not euler else {}
         for net, use, lo in (('VSS', 'GROUND', 0), ('VDD', 'POWER', cell.height - plan.outer_rail)):
             outer = (0, lo, cell.width, lo + plan.outer_rail)
-            rectangles = list(map(cell_lef.box, pins.pop(net)))
-            if outer not in rectangles:
+            layer, shapes = pins.pop(net)
+            rectangles = list(map(cell_lef.box, shapes))
+            if layer != 'metal1' or outer not in rectangles:
                 raise block.Regression(f'{name}: missing {net} outer rail')
-            lines += lef_pin(net, 'INOUT', use, [outer], um)
-            obstructions.extend(cell_lef.difference(rectangles, [outer]))
-        for net, rectangles in pins.items():
-            direction = 'INPUT' if net == stdcells.topology(name)[0][0] else 'OUTPUT'
-            lines += lef_pin(net, direction, 'SIGNAL', map(cell_lef.box, rectangles), um)
-        if obstructions:
-            lines += ['  OBS', '    LAYER metal1 ;', *(lef_rect(box, um) for box in obstructions), '  END']
+            lines += lef_pin(net, 'INOUT', use, [outer], um,
+                             ['    SHAPE ABUTMENT ;'] if inputs is not None else ())
+            obstructions['metal1'].extend(cell_lef.difference(rectangles, [outer]))
+        for net, (layer, rectangles) in pins.items():
+            if inputs is None:
+                direction = 'INPUT' if net == stdcells.topology(name)[0][0] else 'OUTPUT'
+            else:
+                if outputs is None:
+                    outputs = stdcells.topology(name)[0][-3:-2]
+                direction = 'OUTPUT' if net in outputs else 'INPUT'
+            antenna = [f'    ANTENNA{kind}AREA {cell_lef.decimal(area)} ;'
+                       for kind, area in zip(('GATE', 'DIFF'), areas.get(net, ())) if area]
+            lines += lef_pin(net, direction, 'SIGNAL', map(cell_lef.box, rectangles), um, antenna, layer=layer)
+        if any(obstructions.values()):
+            lines.append('  OBS')
+            for layer, rectangles in obstructions.items():
+                if rectangles:
+                    lines += [f'    LAYER {layer} ;', *(lef_rect(box, um) for box in rectangles)]
+            lines.append('  END')
         lines += [f'END {name}', '']
     return '\n'.join([*lines, 'END LIBRARY', ''])
 
@@ -187,9 +250,56 @@ def lef_rect(box, um):
     return '      RECT ' + ' '.join(map(um, box)) + ' ;'
 
 
-def lef_pin(net, direction, use, rectangles, um):
-    return [f'  PIN {net}', f'    DIRECTION {direction} ;', f'    USE {use} ;', '    PORT',
-            '      LAYER metal1 ;', *(lef_rect(box, um) for box in rectangles), '    END', f'  END {net}']
+def lef_pin(net, direction, use, rectangles, um, attributes=(), *, layer='metal1'):
+    return [f'  PIN {net}', f'    DIRECTION {direction} ;', f'    USE {use} ;', *attributes, '    PORT',
+            f'      LAYER {layer} ;', *(lef_rect(box, um) for box in rectangles), '    END', f'  END {net}']
+
+
+def mirrored_antenna_areas(cell, pins, inputs, dbu_um):
+    metal1 = {net: shapes for net, (layer, shapes) in pins.items() if layer == 'metal1'}
+    areas = {net: tuple(area * dbu_um**2 for area in pair)
+             for net, pair in cell_lef.antenna_areas(cell, metal1, inputs).items()}
+    # Utility logic has signal buses on Metal3, with lower-layer escapes.
+    upper_pins = [net for net, (layer, _) in pins.items() if layer != 'metal1']
+    if upper_pins:
+        areas.update(cell_lef.cdl_antenna_areas(cell.cdl, cell.name, upper_pins))
+    return areas
+
+
+def utility_abstract(cell, inputs):
+    """Partition each utility-cell routing layer by the labelled pin components."""
+    pins, obstructions = {}, {}
+    for layer in ('metal1', 'metal2', 'metal3'):
+        entry = inputs.layers[layer]
+        gds, purposes = entry['gds_layer'], entry['purposes']
+        metal = [rect for rect in cell.rectangles
+                 if (rect.layer, rect.datatype) == (gds, purposes['drawing'])]
+        labels = [(name, x, y) for number, purpose, name, x, y in cell.labels
+                  if (number, purpose) == (gds, purposes['label'])]
+        unused = set(metal)
+        for pin in cell.pins:
+            if (pin.layer, pin.datatype) != (gds, purposes['pin']):
+                continue
+            names = {name for name, x, y in labels if pin.x1 <= x <= pin.x2 and pin.y1 <= y <= pin.y2}
+            if len(names) != 1 or names & pins.keys():
+                raise block.Regression(f'{cell.name}: missing or duplicate signal or rail label')
+            name = names.pop()
+            box = cell_lef.box(pin)
+            connected = {rect for rect in metal if cell_lef.intersection(cell_lef.box(rect), box) == box}
+            pending = list(connected)
+            while pending:
+                current = pending.pop()
+                neighbors = {rect for rect in metal if cell_lef.touches(current, rect)} - connected
+                connected.update(neighbors)
+                pending.extend(neighbors)
+            if not connected or not connected <= unused:
+                raise block.Regression(f'{cell.name}: missing or shorted {layer} for {name}')
+            unused -= connected
+            pins[name] = layer, tuple(rect for rect in metal if rect in connected)
+        obstructions[layer] = [cell_lef.box(rect) for rect in metal if rect in unused]
+    if pins.keys() != set(UTILITY_PORTS[cell.name]):
+        raise block.Regression(f'{cell.name}: incorrect pin inventory')
+    return pins, obstructions
 
 
 def finite_number(value):
@@ -201,9 +311,12 @@ def finite_number(value):
         return False
 
 
-def power_grid(plan, inputs, *, strap_pitch_um=DEFAULT_PITCH_UM, cuts_per_intersection=1):
+def power_grid(plan, inputs, *, strap_pitch_um=DEFAULT_PITCH_UM, cuts_per_intersection=_DEFAULT_CUTS):
     if not finite_number(strap_pitch_um) or strap_pitch_um <= 0:
         raise ValueError('Strap pitch must be positive and finite')
+    gate_metal2 = kit_version(inputs.root/'tech') >= (6, 0)
+    if cuts_per_intersection is _DEFAULT_CUTS:
+        cuts_per_intersection = 3 if gate_metal2 else 1
     if type(cuts_per_intersection) is not int or cuts_per_intersection < 1:
         raise ValueError('Via1 cut count must be a positive integer')
     pitch = Decimal(str(strap_pitch_um)) / plan.dbu_um
@@ -218,6 +331,9 @@ def power_grid(plan, inputs, *, strap_pitch_um=DEFAULT_PITCH_UM, cuts_per_inters
     cut_pitch = cut + cut_spacing
     cut_array = cut + (cuts_per_intersection - 1) * cut_pitch
     width = max(cut_array + 2 * enclosure, int(inputs.rule('METAL2.1')))
+    if gate_metal2 and cuts_per_intersection == 3:
+        # Add one manufacturing grid step per side for the 15 µm pitch.
+        width += 2 * int(inputs.grid)
     gap = int(max(
         [inputs.rule('METAL2.2')] +
         [inputs.rule_dbu(rule) for rule in inputs.rules
@@ -248,10 +364,13 @@ def resistive_corner(tech=ROOT/'tech'):
     metal_scale = number({'value': high['metal_sheet_r_multiplier']}, 'metal sheet R multiplier', positive=True)
     via_scale = number({'value': high['via_r_per_cut_multiplier']}, 'via R multiplier', positive=True)
     layers = {row.get('layer', row.get('via_layer')): row for row in stack['rows']}
-    return {name: scale * number(layers[name][field], name, positive=True)
-            for name, field, scale in (('metal1', 'sheet_res_ohm_sq', metal_scale),
-                                       ('metal2', 'sheet_res_ohm_sq', metal_scale),
-                                       ('via1', 'via_res_ohm', via_scale))}
+    result = {name: scale * number(layers[name][field], name, positive=True)
+              for name, field, scale in (('metal1', 'sheet_res_ohm_sq', metal_scale),
+                                         ('metal2', 'sheet_res_ohm_sq', metal_scale),
+                                         ('via1', 'via_res_ohm', via_scale))}
+    if any(not isfinite(value) or float(value) <= 0 for value in result.values()):
+        raise ValueError('Resistive corner values must be representable as positive finite numbers')
+    return result
 
 
 def rail_width(plan, index):
@@ -269,6 +388,7 @@ def mesh(plan, grid, *, cell_ua=DEFAULT_CELL_UA, fault=None):
     rail_xs = [{0, plan.width} for _ in RAIL_NETS]
     segments = []
     loads = []
+    stem_x = plan.stem_x
 
     for row_index, row in enumerate(plan.rows):
         vdd, vss = row_index, row_index + 1
@@ -277,11 +397,13 @@ def mesh(plan, grid, *, cell_ua=DEFAULT_CELL_UA, fault=None):
         current_ua = 2 * cell_ua if fault == OVERLOAD and vss in (0, len(RAIL_NETS) - 1) else cell_ua
         for entry in row:
             if entry.master == ACTIVE:
-                x = entry.x + plan.cells[ACTIVE].width // 2
+                x = entry.x + stem_x
                 rail_xs[vdd].add(x)
                 rail_xs[vss].add(x)
                 loads.append((f'row{vdd}_{x}', f'row{vss}_{x}', current_ua))
 
+    if not loads:
+        raise ValueError('Expected at least one active load in the mesh')
     for column, strap in enumerate(straps):
         previous, y = strap.net.lower(), plan.top
         width = strap.right - strap.left
@@ -367,12 +489,21 @@ def grid_metrics(plan, segments, rail_nodes, voltages):
     metrics['total_ir_drop_pct'] = (metrics['worst_vdd_drop_mv'] + metrics['worst_vss_bounce_mv']) / (10 * VDD)
     m2 = [(current, branch.width_um) for branch, current in currents_ma if branch.layer == 'metal2']
     metrics['max_m2_current_ma'] = max(current for current, _ in m2)
-    metrics['peak_m2_density_ma_per_um'] = max(current / width for current, width in m2)
+    metrics[M2_DENSITY] = max(current / width for current, width in m2)
     return {**metrics, 'rails': by_width}
 
 
-def limit_violations(metrics):
+def grid_limits():
     limits = IR_LIMITS | EM_LIMITS
+    if kit_version() >= (6, 0):
+        layers = {row.get('layer'): row for row in Inputs().stack}
+        t1, t2 = (number(layers[layer]['thickness_nm'], layer, positive=True) for layer in ('metal1', 'metal2'))
+        limits[M2_DENSITY] = EM_LIMITS['max_m1_current_density_ma_per_um'] * float(t2 / t1)
+    return limits
+
+
+def limit_violations(metrics, *, limits=None):
+    limits = grid_limits() if limits is None else limits
     for key in (*limits, 'worst_vdd_drop_mv', 'worst_vss_bounce_mv'):
         value = metrics.get(key)
         if not finite_number(value) or value < 0:
@@ -408,24 +539,32 @@ def check_ir_em_grid(directory, plan, grid, *, cell_ua=DEFAULT_CELL_UA, fault=No
     version = subprocess.run([binary, '--version'], capture_output=True, text=True, env=env, check=True, timeout=10)
     if not re.search(rf'\bngspice-{re.escape(pin)}(?![\w.])', version.stdout):
         raise ValueError(f'Expected pinned ngspice {pin}')
-    result = subprocess.run([binary, '-n', '-Dno_spinit', '-b', 'power-grid.cir'], cwd=work, env=env,
-                            capture_output=True, text=True, timeout=120)
-    (work/'ngspice.log').write_text(result.stdout + result.stderr, encoding='utf-8')
-    if (result.returncode or re.search(r'\b(?:error|fatal|singular matrix|failed)\b', result.stderr, re.I)
-            or re.findall(r'^No\. of Data Rows\s*:\s*(\d+)$', result.stdout, re.M) != ['1']):
-        raise block.Regression('ngspice operating point failed; see mesh/ngspice.log')
-    voltages = read_voltages((work/'voltages.dat').read_text(encoding='utf-8'), nodes)
+    data = work/'voltages.dat'
+    try:
+        result = subprocess.run([binary, '-n', '-Dno_spinit', '-b', 'power-grid.cir'], cwd=work, env=env,
+                                capture_output=True, text=True, timeout=120)
+        (work/'ngspice.log').write_text(result.stdout + result.stderr, encoding='utf-8')
+        if (result.returncode or re.search(r'\b(?:error|fatal|singular matrix|failed)\b', result.stderr, re.I)
+                or re.findall(r'^No\. of Data Rows\s*:\s*(\d+)$', result.stdout, re.M) != ['1']):
+            raise block.Regression('ngspice operating point failed; see mesh/ngspice.log')
+        voltages = read_voltages(data.read_text(encoding='utf-8'), nodes)
+    finally:
+        data.unlink(missing_ok=True)
+        for waveform in work.glob('*.raw'):
+            waveform.unlink(missing_ok=True)
     metrics = grid_metrics(plan, segments, rail_nodes, voltages)
-    violations = limit_violations(metrics)
+    limits = grid_limits()
+    violations = limit_violations(metrics, limits=limits)
     reason = None
     if violations:
         reason = 'ir_drop_exceeded' if violations[0] in IR_LIMITS else 'em_limit_exceeded'
     record = dict(schema=1, corner='high', ngspice_version=pin, passed=not violations, reason=reason,
-                  violations=violations, limits=IR_LIMITS | EM_LIMITS, limits_basis='project value',
-                  m2_gated=False, strap_pitch_um=grid.pitch_um,
+                  violations=violations, limits=limits, limits_basis='project value',
+                  m2_gated=M2_DENSITY in limits, strap_pitch_um=grid.pitch_um,
                   cuts_per_intersection=grid.cuts_per_intersection,
                   strap_pairs=1 if fault == MISSING_STRAPS else len(grid.straps) // 2,
                   vdd_v=VDD, cell_current_ua=cell_ua, fault=fault, load_sites=len(loads),
+                  stem_x_nm=float(plan.stem_x * plan.dbu_um * 1000),
                   resistances={layer: float(r) for layer, r in resistance.items()}, **metrics)
     atomic_json(directory/'ir-em-receipt.json', record)
     return record
@@ -581,7 +720,7 @@ def physical_controls(directory, inputs, plan, grid, deck, tech, tools, lvs_work
     }
 
 
-def run_closure(directory, *, strap_pitch_um=DEFAULT_PITCH_UM, cuts_per_intersection=1, cell_ua=DEFAULT_CELL_UA):
+def run_closure(directory, *, strap_pitch_um=DEFAULT_PITCH_UM, cuts_per_intersection=_DEFAULT_CUTS, cell_ua=DEFAULT_CELL_UA):
     """Run the native gates and their seeded controls in a new output directory."""
     import klayout.db as db
 
@@ -615,7 +754,7 @@ def run_closure(directory, *, strap_pitch_um=DEFAULT_PITCH_UM, cuts_per_intersec
     ir_em = check_ir_em_grid(directory, plan, grid, cell_ua=cell_ua)
     # Use the project fixture settings for the planted faults so changing a
     # caller's load or pitch does not change what the controls exercise.
-    control_grid = power_grid(plan, inputs)
+    control_grid = power_grid(plan, inputs, cuts_per_intersection=1)
     for fault, reason in ((MISSING_STRAPS, 'ir_drop_exceeded'), (OVERLOAD, 'em_limit_exceeded')):
         case = directory/fault
         case.mkdir()
@@ -640,7 +779,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument('--out', required=True, type=Path, help='new output directory')
     parser.add_argument('--strap-pitch-um', type=float, default=DEFAULT_PITCH_UM)
-    parser.add_argument('--cuts-per-intersection', type=int, default=1)
+    parser.add_argument('--cuts-per-intersection', type=int, default=_DEFAULT_CUTS)
     parser.add_argument('--cell-current-ua', type=float, default=DEFAULT_CELL_UA)
     args = parser.parse_args(argv)
     try:

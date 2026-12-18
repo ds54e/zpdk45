@@ -111,8 +111,11 @@ def truth_table(name):
     ports, rows = topology(name)
     if 'Y' not in ports:
         raise ValueError('Not a combinational cell')
-    pins = ports[:-3]
-    return tuple((bits, switch_value(rows, dict(zip(pins, bits)), 'Y'))
+    return _truth_table(rows, ports[:-3], 'Y')
+
+
+def _truth_table(rows, pins, output):
+    return tuple((bits, switch_value(rows, dict(zip(pins, bits)), output))
                  for bits in product((0, 1), repeat=len(pins)))
 
 
@@ -124,8 +127,10 @@ def logic_value(name, inputs):
 
 
 def function(name):
-    pins = topology(name)[0][:-3]
-    table = truth_table(name)
+    return _function(topology(name)[0][:-3], truth_table(name))
+
+
+def _function(pins, table):
     if all(v == table[0][1] for _, v in table):
         return str(table[0][1])
     # Canonical sum of products, with no second manually maintained truth table.
@@ -136,30 +141,51 @@ def function(name):
 
 @lru_cache(None)
 def _contract(name):
+    """Keep scalar output contracts and identify each arc target for multi-output cells."""
     scale = float(Inputs(ROOT).dbu_nm) / 1000
-    ports, rows = topology(name)
-    cell = build(name)
-    output = next((p for p in ports if p in ('Y', 'Q')), None)
-    spec = dict(inputs=[p for p in ports if p not in (output, 'VDD', 'VSS')],
+    scan = scan_selection(name)
+    if name in ('FA_X1', 'SDFFR_X1'):
+        from generators.digital.stdcells import euler_v2
+
+        source = euler_v2.source_cell(name)
+        ports, outputs = source.ports, source.outputs
+        rows = [(fet.identity, fet.polarity, fet.right, fet.gate, fet.left) for fet in source.fets]
+        cell = euler_v2.place(name).cell
+        if name == 'SDFFR_X1':
+            scan = ('DFFR_X1', 'D', 'SI', 'SE')
+    else:
+        ports, rows = topology(name)
+        cell = build(name)
+        outputs = tuple(p for p in ports if p in ('Y', 'Q'))
+    output = outputs if len(outputs) > 1 else next(iter(outputs), None)
+    spec = dict(inputs=[p for p in ports if p not in (*outputs, 'VDD', 'VSS')],
                 output=output, supplies=['VDD', 'VSS'],
                 area_um2=cell.width * cell.height * scale**2, arcs=[], measurements=[])
     if output is None:
         return spec
-    if output == 'Y':
-        spec['function'] = function(name)
-        for pin in spec['inputs']:
-            sides = [p for p in spec['inputs'] if p != pin]
-            for bits in product((0, 1), repeat=len(sides)):
-                side = dict(zip(sides, bits))
-                before = logic_value(name, dict(side, **{pin: 0}))
-                after = logic_value(name, dict(side, **{pin: 1}))
-                if before == after:
-                    continue
-                positive = after > before
-                spec['arcs'].append(dict(source=pin, side=side,
-                    when=' & '.join(('' if bit else '!') + p for p, bit in side.items()),
-                    sense='positive_unate' if positive else 'negative_unate',
-                    positive=positive))
+    if output != 'Q':
+        pins = spec['inputs']
+        functions = {}
+        for target in outputs:
+            table = truth_table(name) if target == 'Y' else _truth_table(rows, pins, target)
+            functions[target] = _function(pins, table)
+            values = dict(table)
+            for index, pin in enumerate(pins):
+                sides = pins[:index] + pins[index + 1:]
+                for bits in product((0, 1), repeat=len(sides)):
+                    before = values[bits[:index] + (0,) + bits[index:]]
+                    after = values[bits[:index] + (1,) + bits[index:]]
+                    if before == after:
+                        continue
+                    positive = after > before
+                    side = dict(zip(sides, bits))
+                    arc = dict(source=pin, side=side,
+                        when=' & '.join(('' if bit else '!') + p for p, bit in side.items()),
+                        sense='positive_unate' if positive else 'negative_unate', positive=positive)
+                    if len(outputs) > 1:
+                        arc['target'] = target
+                    spec['arcs'].append(arc)
+        spec['function'] = functions if len(outputs) > 1 else functions[output]
         return spec
     latch = 'G' in spec['inputs']
     clock = 'G' if latch else 'CLK'
@@ -168,28 +194,29 @@ def _contract(name):
     def arc(method, source, target, timing, edges=('rise', 'fall'), sense='non_unate', when=''):
         spec['measurements'].append(dict(measurement=method, source=source, target=target,
             timing=timing, edges=list(edges), sense=sense, when=when))
-    scan = scan_selection(name)
     if scan is not None:
         _, data, alternate, select = scan
-        if spec['inputs'] != [data, alternate, select, clock]:
+        reset = ['RN'] if 'RN' in spec['inputs'] else []
+        if spec['inputs'] != [data, alternate, select, clock, *reset]:
             raise ValueError(f'{name}: unexpected scan topology ports')
         spec['scan'] = [data, alternate, select]
         spec['state'] = f'IQ = (!{select} & {data}) | ({select} & {alternate})'
+        enabled = ' & RN' if reset else ''
         for condition in ('!'+select, select):
-            arc('clock', clock, 'Q', 'rising_edge', when=condition)
+            arc('clock', clock, 'Q', 'rising_edge', when=condition + enabled)
         for axis in ('setup_rising', 'hold_rising'):
-            arc('capture', clock, data, axis, when='!'+select)
-            arc('capture', clock, alternate, axis, when=select)
-            arc('capture', clock, select, axis, when=f'!{data} & {alternate}')
-            arc('capture', clock, select, axis, when=f'{data} & !{alternate}')
-        return spec
-    if latch:
-        arc('data', 'D', 'Q', 'combinational', sense='positive_unate')
-        arc('gate', clock, 'Q', 'rising_edge')
+            arc('capture', clock, data, axis, when='!'+select + enabled)
+            arc('capture', clock, alternate, axis, when=select + enabled)
+            arc('capture', clock, select, axis, when=f'!{data} & {alternate}' + enabled)
+            arc('capture', clock, select, axis, when=f'{data} & !{alternate}' + enabled)
     else:
-        arc('clock', clock, 'Q', 'rising_edge')
-    for axis in ('setup', 'hold'):
-        arc('capture', clock, 'D', axis + ('_falling' if latch else '_rising'))
+        if latch:
+            arc('data', 'D', 'Q', 'combinational', sense='positive_unate')
+            arc('gate', clock, 'Q', 'rising_edge')
+        else:
+            arc('clock', clock, 'Q', 'rising_edge')
+        for axis in ('setup', 'hold'):
+            arc('capture', clock, 'D', axis + ('_falling' if latch else '_rising'))
     if 'RN' in spec['inputs']:
         spec['clear'] = '!RN'
         arc('clear', 'RN', 'Q', 'clear', ('fall',), 'positive_unate')

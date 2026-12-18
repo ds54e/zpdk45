@@ -34,17 +34,20 @@ def with_polygons(name, device, layer, polygons):
 
 
 def cases():
-    for device, layer, cause in (
-            ('nfet_core', 'vth', 'UNSUPPORTED_VTH'),
-            ('nfet_core', 'thkox', 'UNSUPPORTED_THKOX'),
-            ('nfet_core', 'nwell', 'AMBIGUOUS_WELL'),
-            ('pfet_core', 'pwell', 'AMBIGUOUS_WELL'),
-            ('nfet_core', 'pimplant', 'BOTH_IMPLANTS')):
-        if layer == 'thkox' and not release.includes('devices/thkox'):
+    selected = release.kit_version()
+    for device, layer, gate_cause, diffusion_cause in (
+            ('nfet_core', 'vth', 'UNSUPPORTED_VTH', None),
+            ('nfet_core', 'thkox', 'UNSUPPORTED_THKOX', None),
+            ('nfet_core', 'nwell', 'AMBIGUOUS_WELL', 'MOS_ACTIVE_WELL'),
+            ('pfet_core', 'pwell', 'AMBIGUOUS_WELL', 'MOS_ACTIVE_WELL'),
+            ('nfet_core', 'pimplant', 'BOTH_IMPLANTS', 'MOS_SD_IMPLANT')):
+        if layer == 'thkox' and not release.includes('devices/thkox', selected):
             continue
+        # The separate polygons touch the gate but overlap adjacent diffusion.
+        touch_cause = diffusion_cause if selected >= (6, 0) else None
         for label, polygons, expected in (
-                ('pair', PAIR, None), ('single', PAIR[:1], None),
-                ('outline', (SNAPPED_OUTLINE,), cause)):
+                ('pair', PAIR, touch_cause), ('single', PAIR[:1], touch_cause),
+                ('outline', (SNAPPED_OUTLINE,), gate_cause)):
             name = f'slanted_{layer}_{label}'
             yield with_polygons(name, device, layer, polygons), expected
     yield with_polygons('slanted_lost_overlap', 'nfet_core', 'vth', LOST_OVERLAP), 'UNSUPPORTED_VTH'

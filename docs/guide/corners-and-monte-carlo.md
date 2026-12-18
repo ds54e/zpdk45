@@ -225,7 +225,7 @@ PYTHON
 
 | Samples | Mean (mV) | Sample standard deviation (mV) | Minimum (mV) | Maximum (mV) |
 | ---: | ---: | ---: | ---: | ---: |
-| 16 | 350.2 | 7.5 | 335.2 | 362.7 |
+| 16 | 351.3 | 3.9 | 345.1 | 359.6 |
 
 Compare the mean to the `tt` value at 27 °C. The sample standard
 deviation describes the spread around that mean. The minimum and

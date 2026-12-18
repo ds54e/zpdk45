@@ -302,11 +302,26 @@ processors available to the process, capped at 12. Empty or invalid values
 are errors. Standalone Python test runs use the full budget for their process
 pool. The complete run starts up to 12 checks at once and gives each check a
 share of the budget. At budgets of two or more, an initial share is at most
-half the budget, rounded down. From 16 slots, SRAM timing starts with five,
-the full Python tests and parallel extraction checks with six each, and
-Liberty with three. The runner starts the longest waiting checks that fit
+half the budget, rounded down. Initial shares at 16, 20 and 24 slots:
+
+| Check | 16 | 20 | 24 |
+| --- | --- | --- | --- |
+| `sram/timing`, `full-tests` | 8 | 10 | 12 |
+| `liberty`, `pex/complete` | 8 | 10 | 10 |
+| `pex`, `pex/field` | 6 | 6 | 6 |
+| `pex/io`, `pex/layout_ports`, `pex/layout_rc`, `pex/post_sim` | 1 | 1 | 1 |
+
+`sram/timing` and `full-tests` follow the half-budget rule up to 12 slots;
+`liberty` and `pex/complete` are capped at 10, and `pex` and `pex/field` at 6.
+The runner starts the longest waiting checks that fit
 and frees their slots when they finish.
-Once slots are reserved for every waiting check, the runner can give extra
-slots to SRAM timing for its replay simulations. These grants can grow up to
-the total budget and stay in place until SRAM timing finishes. The result
+`sram/timing` and `full-tests` are the elastic checks. Their initial shares
+can fill the whole budget, so a waiting check may have to wait for slots to
+free up. Extra slots are granted only from idle slots, one at a time, to the
+elastic check holding fewer slots (ties go to `full-tests`). Before granting,
+the runner subtracts the largest waiting share from the budget and grants
+extras only while the two elastic checks together hold fewer slots than that
+limit. Initial shares that already exceed the limit stay in place. Extras can
+reach the total budget once nothing is waiting, and
+they stay in place until that check finishes. The result
 table records the process budget beside the total wall time.

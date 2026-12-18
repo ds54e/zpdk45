@@ -14,6 +14,8 @@ import json
 from pathlib import Path, PureWindowsPath
 import re
 
+from generators.klayout import release
+
 from .generate import ROOT, contracts, library_interfaces, number, specifications, symbol
 from .bounds import response_bound
 
@@ -203,8 +205,8 @@ def generate(out, library, section="tt", root=ROOT, library_file=None):
     return dest
 
 
-def passive_deck(contract, values, library, section, root=ROOT):
-    """Project sampling: DC 0..1 V; MOM AC 1..1e6 Hz, at 27 C.
+def passive_deck(contract, values, library, section, root=ROOT, *, selected=None):
+    """Project sampling at 27 C, including the low-bias intrinsic diode sweep from 6.0.
 
     Acceptance includes finite, nonnegative magnitudes on the specified grid
     and a broad contract-derived response bound, not electrical target scoring.
@@ -225,8 +227,16 @@ def passive_deck(contract, values, library, section, root=ROOT):
     line = 'X1 ' + ' '.join(nets[t['name']] for t in contract['terminals']) + ' ' + name
     line += ''.join(' ' + k + '=' + number(v) for k, v in params.items())
     capacitor = name in ('cap_mom', 'var_nmos')
+    intrinsic = False
+    if name in ('dio_np', 'dio_pn'):
+        if selected is None:
+            selected = release.kit_version(Path(root)/'tech')
+        intrinsic = selected >= (6, 0)
     axis = 'frequency' if capacitor else 'v-sweep'
-    analysis = 'ac lin 101 1 1000000' if capacitor else 'dc VD 0 1 0.01'
+    # Project sampling for the bare junction, with 100 intervals as in the other benches.
+    grid = ([1, 1000000, 9999.99] if capacitor else
+            [0, 0.5, 0.005] if intrinsic else [0, 1, .01])
+    analysis = 'ac lin 101 1 1000000' if capacitor else 'dc VD ' + ' '.join(map(number, grid))
     quantity = 'real(imag(-vd#branch)/(2*pi*frequency))' if capacitor else 'abs(vd#branch)'
     lines = ['* zpdk45 passive finite-data bench; project sampling',
              f'.lib {library} {section}', '.temp 27', line,
@@ -237,12 +247,15 @@ def passive_deck(contract, values, library, section, root=ROOT):
     metadata = dict(contract=name, model=name, geometry=values, bench='ac_capacitance' if capacitor else 'dc_current',
                     section=section, instance_line=line, temperature_c=27,
                     sampling_label=SAMPLING_LABEL, sweeps=[dict(file='sweep0.dat', axis=axis,
-                    grid_v=[1, 1000000, 9999.99] if capacitor else [0, 1, .01], points=101)])
+                    grid_v=grid, points=101)])
+    if intrinsic:
+        lines[0] = '* zpdk45 intrinsic-junction-only smoke bench; project sampling'
+        metadata['device_scope'] = 'intrinsic junction only'
     metadata['response_bound'] = response_bound(metadata, root)
     return '\n'.join(lines), metadata
 
 
-def all_benches(root=ROOT):
+def all_benches(root=ROOT, *, selected=None):
     """Thirty guarded typical MOS decks and both sizes of every passive section."""
     from . import generate as symbols
     from .schematic import cases
@@ -265,7 +278,8 @@ def all_benches(root=ROOT):
             if record['flavor'] != 'passive':
                 continue
             contract = cs[record['contract']]
-            text, meta = passive_deck(contract, record['values'], case['library'], case['section'], root)
+            text, meta = passive_deck(contract, record['values'], case['library'], case['section'],
+                                      root, selected=selected)
             records.append((text, dict(meta, library=case['library'], values=record['values'],
                                       geometry_label=record['geometry_label'], flavor='passive',
                                       nets={t['name']: n for t, n in zip(contract['terminals'], ('a', 'b'))})))

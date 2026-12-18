@@ -124,7 +124,7 @@ def psd(amplitude, transimpedance=1.0):
 
 
 def measured_corner(samples):
-    """Interpolate F/B in log space between measured samples on opposite sides."""
+    """Find the unity crossing of decreasing F/B, interpolating in log space."""
     high = 0
     crossing = None
     previous = None
@@ -135,10 +135,15 @@ def measured_corner(samples):
             last_hz, last_ratio = previous
             if last_hz == hz:
                 raise ValueError('repeated frequency in crossing')
-            if last_ratio > 1 >= ratio:
+            if ratio >= last_ratio:
+                raise ValueError('measured flicker/white ratios must strictly decrease')
+            if last_ratio > 1 > ratio:
                 fraction = -math.log(last_ratio) / math.log(ratio / last_ratio)
-                crossing = hz if ratio == 1 else last_hz * (hz / last_hz)**fraction
-        high += ratio <= 0.05
+                crossing = last_hz * (hz / last_hz)**fraction
+        if ratio == 1:
+            crossing = hz
+        if crossing is not None and hz > crossing and ratio <= 0.05:
+            high += 1
         previous = hz, ratio
     if crossing is None:
         raise AssertionError('missing measured flicker/white crossing')

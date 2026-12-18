@@ -1,12 +1,14 @@
 # SPDX-FileCopyrightText: 2026 The ZPDK45 contributors
 # SPDX-License-Identifier: Apache-2.0
-"""Exercise LVS command controls, reference parsing and routed comparisons."""
+"""CLI stub checks, native resistor controls and relocated PCell smoke."""
 import contextlib
 import io
 import json
 import os
 from pathlib import Path
+import re
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -598,6 +600,67 @@ class HierarchicalCLI(unittest.TestCase):
                     self.assertEqual(cli.main(args), 2)
                     native.assert_not_called()
 
+    def test_refuses_implicit_subcircuit_ground_in_every_mode(self):
+        flat = MOS_TOP.replace(' S B nfet_core', ' gnd B nfet_core') + '.ends\n'
+        passive = '.subckt TOP a y\nXload y gnd res_poly W=1000 L=1000\n.ends\n'
+        mos = 'Ma (y a vdd GND) nfet_core W=400n L=100n'
+        paren = f'.subckt TOP a y vdd\n{mos}\n.ends\n'
+        hierarchical = ('.subckt TOP a y vdd\nXa a y vdd child\n.ends\n'
+                        + paren.replace('.subckt TOP', '.subckt child'))
+        continued = tuple(
+            f'Mn y a GND{marker}body\n+ GND{marker}body\n+ nfet_core W=400n L=100n'
+            for marker in ('//', ';', ' $ ')
+        )
+        mixed_case = paren.replace('Ma (y a vdd GND)', 'Mn y a GND gnd')
+        with tempfile.TemporaryDirectory() as directory:
+            layout, source, report, setup = (Path(directory)/name for name in ('layout', 'cdl', 'out', 'setup'))
+            layout.touch()
+            setup.touch()
+            args = ['--layout', str(layout), '--cell', 'TOP', '--report', str(report)]
+            prototype = ('--routed-io-prototype',)
+            for mode, extra, decks in (('--netlist', (), (flat, passive, paren, hierarchical)),
+                                       ('--mixed-netlist', (), (flat, passive, hierarchical)),
+                                       ('--routed-netlist', ('--netgen-setup', str(setup)), (flat, hierarchical)),
+                                       ('--routed-netlist', prototype, (flat, passive, mixed_case))):
+                fixtures = (paren,) if extra == prototype else (paren, hierarchical)
+                annotated = (fixture.replace(mos, card) for fixture in fixtures for card in continued)
+                for deck in (*decks, *annotated):
+                    for text in dict.fromkeys((deck, deck.replace('gnd', 'GND'))):
+                        source.write_text(text)
+                        kit = CANDIDATE_ROOT if extra == prototype else None
+                        with (self.subTest(mode=mode, extra=extra, text=text),
+                              patch.object(cli, 'selected_kit', return_value=kit),
+                              patch.object(cli, 'run') as native, patch.object(cli, 'lvs_invoke') as invoke,
+                              contextlib.redirect_stderr(io.StringIO()) as errors):
+                            self.assertEqual(cli.main([*args, mode, str(source), *extra]), 2)
+                            self.assertEqual(errors.getvalue(), 'Error: IMPLICIT_SUBCKT_GND\n')
+                            native.assert_not_called()
+                            invoke.assert_not_called()
+
+    def test_explicit_ground_ports_and_unsupported_spice_ground(self):
+        from generators.klayout import netlist_ref
+        flat = '.subckt TOP a y vdd gnd\nMa (y, a, GND, gnd) nfet_core W=1u L=1u\n.ends\n'
+        hierarchy = ('.subckt TOP a y vdd gnd\nXa a y vdd GND CHILD\n.ends\n'
+                     + flat.replace('.subckt TOP', '.subckt CHILD'))
+        for text, reader in ((flat, netlist_ref.parse), (hierarchy, netlist_ref.parse_hierarchical)):
+            spec, _ = reader(text, 'TOP')
+            self.assertEqual(spec['devices'][0]['terminals']['S'], 'gnd')
+            spice, ports = cli.netgen_reference_spice(text, 'TOP')
+            self.assertEqual(ports, ['a', 'y', 'vdd', 'gnd'])
+            self.assertIn('y a gnd gnd nfet_core', spice)
+            include = '.include "models//local;tt $ typical.lib" ; comment'
+            _, ignored = reader(include + '\n' + text, 'TOP')
+            self.assertEqual(ignored, ['.include "models//local;tt $ typical.lib"'])
+        for text, token in ((flat + '.global gnd\n', 'UNSUPPORTED_OUTSIDE_CARD'),
+                            (flat.replace('.ends', '.global gnd\n.ends'), 'UNSUPPORTED_DOT_CARD')):
+            for reader in (netlist_ref.parse, netlist_ref.flatten):
+                with self.assertRaisesRegex(ValueError, f'^{token}$'):
+                    reader(text, 'TOP')
+        with self.assertRaisesRegex(ValueError, '^UNSUPPORTED_SPICE_GROUND$'):
+            netlist_ref.flatten(hierarchy.replace('GND CHILD', '0 CHILD'), 'TOP')
+        with self.assertRaisesRegex(ValueError, '^IMPLICIT_SUBCKT_GND$'):
+            netlist_ref.flatten(hierarchy.replace('vdd gnd\n', 'vdd vss\n', 1), 'TOP')
+
 
 class RoutedBusNames(unittest.TestCase):
     def test_bus_bijection_and_missing_duplicate_controls(self):
@@ -676,43 +739,376 @@ class RoutedNormalizerHierarchy(unittest.TestCase):
             self.check_policy(self.fixture(wrong))
 
 
+def live_routed_run(binary, paths, drawn_default=None):
+    """Run the CLI with live Netgen, or with a stub that replays a report; mocks only the extraction."""
+    from subprocess import CompletedProcess
+    layout, report, setup, kit, source, stub = paths
+    pin = cli.validate_manifest()['tools']['netgen']['version']
+    normalized = CompletedProcess([], 0, 'ZPDK45_ROUTED_IO_UNMARKED\n', '')
+
+    def run(reference, drawn=None, replay=None):
+        source.write_text(reference)
+        executable = binary
+        if replay is not None:
+            stub.write_text('#!'+sys.executable+'\nimport pathlib,sys\n'
+                            'if len(sys.argv)==2:\n print('+repr('Netgen '+pin+' compiled fixture')+');'
+                            'sys.exit(0)\n'
+                            'pathlib.Path(sys.argv[-1]).write_text('+repr(replay)+')\n')
+            stub.chmod(0o755)
+            executable = stub
+        output = io.StringIO()
+        with (patch.object(cli, 'selected_kit', return_value=kit),
+              patch.object(cli, 'lvs_invoke', return_value=normalized),
+              patch.object(cli, 'run'),
+              patch.object(cli, 'extracted_spice', return_value='.model nfet_core nmos\n' + (drawn or drawn_default)),
+              contextlib.redirect_stdout(output), contextlib.redirect_stderr(output)):
+            code = cli.main(['--layout', str(layout), '--cell', 'TOP', '--report', str(report),
+                             '--routed-netlist', str(source), '--netgen-setup', str(setup),
+                             '--netgen', str(executable)])
+        return code, output.getvalue()
+    return run
+
+
+def routed_workspace(directory, selected):
+    """Return live_routed_run paths with the kit and Netgen setup of one release installed."""
+    from generators.klayout import pdk, release
+    names = ('layout.gds', 'netgen.rpt', 'setup.tcl', 'kit', 'reference.cdl', 'netgen')
+    paths = tuple(Path(directory)/name for name in names)
+    pdk.install_inputs(paths[3], release.Projection(selected=selected))
+    paths[0].touch()
+    paths[2].write_text(pdk.netgen_setup(selected=selected))
+    return paths
+
+
 class RoutedRunnerControls(unittest.TestCase):
     def test_unequal_parallel_lengths_match_in_both_reference_orders(self):
-        from subprocess import CompletedProcess
-        from generators.klayout import pdk, release
+        from generators.klayout import pdk
 
         binary = shutil.which(cli.validate_manifest()['tools']['netgen']['binary'])
         if binary is None:
             self.skipTest('The pinned Netgen executable is unavailable')
         with tempfile.TemporaryDirectory() as directory:
-            work = Path(directory)
-            layout, report, setup, kit = (work/name for name in ('layout.gds', 'netgen.rpt', 'setup.tcl', 'kit'))
-            pdk.install_inputs(kit, release.Projection(selected=(5, 5)))
-            layout.touch()
+            paths = routed_workspace(directory, (5, 5))
+            report = paths[1]
             for frozen in ((4, 0), (4, 5), (5, 0)):
                 self.assertNotIn('parallel disable', pdk.netgen_setup(selected=frozen))
-            setup.write_text(pdk.netgen_setup(selected=(5, 5)))
             short = 'M1 D G S B nfet_core W=240n L=100n NF=1 M=1\n'
             long = 'M2 D G S B nfet_core W=240n L=200n NF=1 M=1\n'
             template = '.subckt TOP D G S B\n{}.ends TOP\n'
-            drawn = '.model nfet_core nmos\n' + template.format(long + short)
+            run = live_routed_run(binary, paths, template.format(long + short))
+            for order, cards in [('ab', short + long), ('ba', long + short)]:
+                for expected in (0, 1):
+                    with self.subTest(order=order, expected=expected):
+                        code, text = run(template.format(cards if expected == 0 else cards.replace('L=200n', 'L=180n')))
+                        self.assertEqual(code, expected, text)
+                        verdict = cli.read_netgen_report(report.read_bytes(), 'TOP')
+                        self.assertEqual(verdict, dict(matches=expected == 0, layout_mos=2, reference_mos=2))
+
+    def test_core_symmetry_match_is_live_and_controls_refuse(self):
+        from subprocess import CompletedProcess
+        binary = shutil.which(cli.validate_manifest()['tools']['netgen']['binary'])
+        if binary is None:
+            self.skipTest('The pinned Netgen executable is unavailable')
+        card = 'M{} {} {} {} B nfet_core W=240n L=100n NF=1 M=1\n'
+        def netlist(second_leg, cell='TOP', pins='D G S B'):
+            rows = [card.format(1, 'D', 'G', 'mida'), card.format(2, 'mida', 'G', 'S'),
+                    card.format(3, *second_leg[:1], 'G', second_leg[1]),
+                    card.format(4, second_leg[1], 'G', second_leg[2])]
+            return f'.subckt {cell} {pins}\n' + ''.join(rows) + f'.ends {cell}\n'
+        drawn = '.model nfet_core nmos\n' + netlist(('D', 'midb', 'S'))
+        with tempfile.TemporaryDirectory() as directory:
+            layout, report, setup, kit, source, stub = routed_workspace(directory, (5, 5))
             args = ['--layout', str(layout), '--cell', 'TOP', '--report', str(report),
-                    '--netgen', binary, '--netgen-setup', str(setup)]
+                    '--routed-netlist', str(source), '--netgen-setup', str(setup)]
             normalized = CompletedProcess([], 0, 'ZPDK45_ROUTED_IO_UNMARKED\n', '')
-            with (patch.object(cli, 'selected_kit', return_value=kit),
-                  patch.object(cli, 'lvs_invoke', return_value=normalized),
-                  patch.object(cli, 'run'),
-                  patch.object(cli, 'extracted_spice', return_value=drawn)):
-                for order, cards in [('ab', short + long), ('ba', long + short)]:
-                    for expected in (0, 1):
-                        with self.subTest(order=order, expected=expected):
-                            source = work/f'{order}.cdl'
-                            source.write_text(template.format(cards if expected == 0 else
-                                                              cards.replace('L=200n', 'L=180n')))
-                            with contextlib.redirect_stdout(io.StringIO()):
-                                self.assertEqual(cli.main([*args, '--routed-netlist', str(source)]), expected)
-                            verdict = cli.read_netgen_report(report.read_bytes(), 'TOP')
-                            self.assertEqual(verdict, dict(matches=expected == 0, layout_mos=2, reference_mos=2))
+            def run(netgen, cdl, cell='TOP'):
+                source.write_text(cdl)
+                output = io.StringIO()
+                layout_spice = drawn if cell == 'TOP' else '.model nfet_core nmos\n' + netlist(('D', 'midb', 'S'), cell)
+                with (patch.object(cli, 'selected_kit', return_value=kit),
+                      patch.object(cli, 'lvs_invoke', return_value=normalized),
+                      patch.object(cli, 'run'),
+                      patch.object(cli, 'extracted_spice', return_value=layout_spice),
+                      contextlib.redirect_stdout(output), contextlib.redirect_stderr(output)):
+                    return cli.main([*args, '--cell', cell, '--netgen', str(netgen)]) if cell != 'TOP' else \
+                        cli.main([*args, '--netgen', str(netgen)]), output.getvalue()
+            code, text = run(binary, netlist(('D', 'midb', 'S')))
+            raw = report.read_bytes()
+            self.assertEqual(code, 0, text)
+            self.assertIn(b'Netlists match with 3 symmetries.\n', raw)
+            self.assertIn(b'Final result: Circuits match uniquely.\n', raw)
+            self.assertEqual(cli.read_netgen_report(raw, 'TOP'),
+                             dict(matches=True, layout_mos=4, reference_mos=4))
+            # A real connectivity difference is a mismatch, not a refused report.
+            code, text = run(binary, netlist(('D', 'midb', 'D')))
+            self.assertEqual(code, 1, text)
+            self.assertFalse(cli.read_netgen_report(report.read_bytes(), 'TOP')['matches'])
+            # Damaged or contradictory reports are refused with exit 2.
+            # Cell names that look like diagnostics stay data on a clean live report.
+            code, text = run(binary, netlist(('D', 'midb', 'S'), 'edge_mismatches'), 'edge_mismatches')
+            self.assertEqual(code, 0, text)
+            # A live extra reference pin is a mismatch; its pin evidence must not be transplanted.
+            code, text = run(binary, netlist(('D', 'midb', 'S'), pins='D G S B X'))
+            self.assertEqual(code, 1, text)
+            failed_pins = report.read_text()
+            self.assertIn('Netlists match with 3 symmetries.', failed_pins)
+            pin = cli.validate_manifest()['tools']['netgen']['version']
+            symmetric = raw.decode()
+            equivalent = 'Cell pin lists are equivalent.\n'
+            unpaired = next(s for s in failed_pins.splitlines() if '(no matching pin)' in s)
+            altered = next(s for s in failed_pins.splitlines() if 'altered to match.' in s)
+            rule = symmetric.split(equivalent)[0].splitlines()[-1]
+            final = 'Final result: Circuits match uniquely.\n.\n'
+            statement = 'Netlists match with 3 symmetries.\n'
+            summary_part, pin_part = symmetric.split('Subcircuit pins:\n')
+            pin_marker = 'Subcircuit pins:\n'
+            for damaged in (symmetric.replace(final, 'Circuits match uniquely with port errors.\n' + final),
+                            symmetric.replace(final, 'Subcell(s) failed matching.\n' + final),
+                            symmetric.replace(statement, 'Netlists match with 1 symmetries.\nNote: Netlists match uniquely.\n'),
+                            symmetric.replace(statement, statement + 'Netlists match\tuniquely.\n'),
+                            symmetric.replace(final, 'Unexpected text ' + final),
+                            summary_part + pin_marker + re.sub(r'^Circuit 1: TOP[ \t]*\|Circuit 2: TOP', 'Circuit 1: OTHER | Circuit 2: TOP',
+                                                               pin_part, count=1, flags=re.M),
+                            symmetric.replace(equivalent, unpaired + '\n' + equivalent),
+                            symmetric.replace(rule + '\n' + equivalent, unpaired + '\n' + rule + '\n' + equivalent),
+                            symmetric.replace(equivalent, altered + '\n' + equivalent),
+                            failed_pins.split('Device classes ')[0] + symmetric[symmetric.index(equivalent):],
+                            symmetric.replace(statement, statement + ' Netlists match with 2 symmetries.\n'),
+                            re.sub(r'\|Circuit 2: TOP', '|Circuit 2: OTHER extra', summary_part, count=1) + pin_marker + pin_part,
+                            symmetric.replace('|Number of nets: 6', '|Number of nets: 5'),
+                            symmetric.replace('Number of devices: 4', ' Number of devices: 4', 1),
+                            symmetric.replace('Number of nets: 6', 'Number of  nets: 6', 1),
+                            symmetric.replace('with 3 symmetries.', 'with 3 symmetry.'),
+                            symmetric.replace('with 3 symmetries.', 'with 1 symmetries.'),
+                            symmetric.replace('with 3 symmetries.', 'with 03 symmetries.'),
+                            symmetric.replace('Netlists match with 3', 'Netlists match uniquely.\nNetlists match with 3'),
+                            symmetric.replace('Netlists match with 3', 'Netlists match with 2 symmetries.\nNetlists match with 3'),
+                            symmetric.replace('with 3 symmetries.', 'with 3 symmetries.\nProperty errors were found.'),
+                            symmetric.replace('Cell pin lists are equivalent.\n', ''),
+                            symmetric.replace('Final result: Circuits match uniquely.\n.\n',
+                                              'Final result: Circuits match uniquely.\n'),
+                            re.sub(r'(\|Number of devices: )4', r'\g<1>5', symmetric),
+                            symmetric.replace('TOP', 'OTHER'),
+                            symmetric[:-3]):
+                stub.write_text('#!'+sys.executable+'\nimport pathlib,sys\n'
+                                'if len(sys.argv)==2:\n print('+repr('Netgen '+pin+' compiled fixture')+');sys.exit(0)\n'
+                                'pathlib.Path(sys.argv[-1]).write_text('+repr(damaged)+')\n')
+                stub.chmod(0o755)
+                with self.subTest(damaged=damaged[-120:]):
+                    self.assertNotEqual(damaged, symmetric)
+                    code, text = run(stub, netlist(('D', 'midb', 'S')))
+                    self.assertEqual(code, 2, text)
+                    self.assertFalse(report.exists(), 'A damaged report must not be published')
+
+    def test_native_failure_records_and_structure_are_refused_without_publication(self):
+        binary = shutil.which(cli.validate_manifest()['tools']['netgen']['binary'])
+        if binary is None:
+            self.skipTest('The pinned Netgen executable is unavailable')
+        def netlist(gate='G', pins='D G S B', width='240n'):
+            ports = pins.replace(' G ', f' {gate} ')
+            legs = (('M1', 'D', 'mida', width), ('M2', 'mida', 'S', '240n'),
+                    ('M3', 'D', 'midb', '240n'), ('M4', 'midb', 'S', '240n'))
+            return f'.subckt TOP {ports}\n' + ''.join(
+                f'{name} {drain} {gate} {source} B nfet_core W={w} L=100n NF=1 M=1\n'
+                for name, drain, source, w in legs) + '.ends TOP\n'
+        with tempfile.TemporaryDirectory() as directory:
+            paths = routed_workspace(directory, (5, 5))
+            report, source, stub = paths[1], paths[4], paths[5]
+            run = live_routed_run(binary, paths, netlist())
+            code, text = run(netlist())
+            self.assertEqual(code, 0, text)
+            good = report.read_text()
+            # A legal pin identifier that looks like a diagnostic is data on a genuine symmetry match.
+            code, text = run(netlist(gate='edge_mismatches'), drawn=netlist(gate='edge_mismatches'))
+            self.assertEqual(code, 0, text)
+            self.assertIn('Netlists match with 3 symmetries.', report.read_text())
+            self.assertIn('edge_mismatches', report.read_text())
+            # Real faults stay ordinary mismatches with their native evidence.
+            code, text = run(netlist(pins='D G S B midb'))
+            self.assertEqual(code, 1, text)
+            exposed = report.read_text()
+            code, text = run(netlist(pins='G S B'))
+            self.assertEqual(code, 1, text)
+            missing = report.read_text()
+            self.assertIn('(no pin, node is D)', missing)
+            code, text = run(netlist(width='250n'))
+            self.assertEqual(code, 1, text)
+            first_width = report.read_text()
+            code, text = run(netlist().replace('240n', '260n'))
+            self.assertEqual(code, 1, text)
+            wide = report.read_text()
+            self.assertIn('delta=8%', wide)
+            self.assertFalse(cli.read_netgen_report(wide.encode(), 'TOP')['matches'])
+            equivalent, classes = 'Cell pin lists are equivalent.', 'Device classes TOP and TOP are equivalent.'
+            final = 'Final result: Circuits match uniquely.\n.\n'
+            nets = next(row for row in good.splitlines() if row.startswith('Number of nets:'))
+            midpoint = next(row for row in exposed.splitlines() if '(no pin, node is ' in row)
+            width_row = next(row for row in first_width.splitlines() if 'circuit1:' in row)
+            table = good.split('Subcircuit pins:\n')[1].split(equivalent)[0]
+            left, right = good.split('Subcircuit pins:\n')
+            cases = {
+                'right-column missing pin': good.replace(equivalent, 'D' + ' '*20 + '|(no pin, node is D)\n' + equivalent),
+                'left-column missing pin': good.replace(equivalent, midpoint + '\n' + equivalent),
+                'unpaired pin': good.replace(equivalent, '(no matching pin)  |X\n' + equivalent),
+                'missing port with clean footer': missing.split('Cell pin lists for ')[0] + good[good.index(equivalent):],
+                'wrong width with clean verdicts': wide.split('Final result:')[0].replace(' with property errors.', '.') + good[good.index(final):],
+                'width failure record': good.replace(final, width_row + '\n' + final),
+                'property type record': good.replace(final, '(property type mismatch)\n' + final),
+                'global failure banner': good.replace(final, '   Networks match locally but not globally.\n' + final),
+                'subcell failure list': good.replace(final, 'The following subcells failed to match:\n TOP(1)\n' + final),
+                'pin length failure': good.replace(final, 'Pin lists are different length, cannot match pins!\n' + final),
+                'altered pin lists': good.replace(equivalent, 'Cell pin lists for TOP and TOP altered to match.\n' + equivalent),
+                'competing verdict': good.replace(final, 'Circuits match with 2 symmetries.\n' + final),
+                'competing plural verdict': good.replace(final, 'Circuits match with 3 symmetries.\n' + final),
+                'inline pin verdict': good.replace(equivalent, 'Unexpected text ' + equivalent),
+                'noted pin verdict': good.replace(equivalent, 'Note: ' + equivalent),
+                'inline class verdict': good.replace(classes, 'Note: ' + classes),
+                'competing class verdict': good.replace(classes, 'Device classes TOP and OTHER are equivalent.\n' + classes),
+                'duplicate class verdict': good.replace(classes, classes + '\n' + classes),
+                'pin table deleted': good.replace('Subcircuit pins:\n' + table, ''),
+                'pin table without rows': good.replace(table, table.splitlines()[0] + '\n'),
+                'pin title deleted': left + 'Subcircuit pins:\n' + '\n'.join(right.split('\n')[1:]),
+                'net count deleted': good.replace(nets + '\n', ''),
+                'net count repeated with another total': good.replace(nets, nets + '\n' + nets.replace('6', '5')),
+                'net count zero': good.replace(nets, nets.replace('6', '0')),
+                'net count unequal': good.replace('|Number of nets: 6', '|Number of nets: 5'),
+                'net count in the pin section': good.replace(nets + '\n', '').replace(equivalent, nets + '\n' + equivalent),
+            }
+            for label, damaged in cases.items():
+                with self.subTest(label=label):
+                    self.assertNotEqual(damaged, good)
+                    code, text = run(netlist(pins='G S B') if label == 'missing port with clean footer' else
+                                     netlist().replace('240n', '260n') if label.startswith('wrong width') else
+                                     netlist(), replay=damaged)
+                    self.assertEqual(code, 2, text)
+                    self.assertFalse(report.exists(), 'A damaged report must not be published')
+
+    def test_crossed_pin_rows_and_unmatched_ports_are_refused_without_publication(self):
+        binary = shutil.which(cli.validate_manifest()['tools']['netgen']['binary'])
+        if binary is None:
+            self.skipTest('The pinned Netgen executable is unavailable')
+        # Scalarized 41-character bus-port names fill Netgen's fixed-width pin columns.
+        data, gate = (cli.routed_reference.__globals__['re'].sub(r'^', 'B', name.encode().hex())
+                      for name in ('data_bus_segment[10]', 'gate_bus_segment[10]'))
+        self.assertEqual((len(data), len(gate)), (41, 41))
+        def netlist(drain=data, gate_pin=gate, extra='', spare=''):
+            legs = (('M1', drain, 'mida'), ('M2', 'mida', 'S'), ('M3', drain, 'midb'), ('M4', 'midb', 'S'))
+            return f'.subckt TOP {drain} {gate_pin} S B{extra}\n' + ''.join(
+                f'{name} {a} {gate_pin} {b} B nfet_core W=240n L=100n NF=1 M=1\n' for name, a, b in legs) + '.ends TOP\n'
+        with tempfile.TemporaryDirectory() as directory:
+            paths = routed_workspace(directory, (5, 5))
+            report, source, stub = paths[1], paths[4], paths[5]
+            run = live_routed_run(binary, paths, '')
+            code, text = run(netlist(), netlist())
+            self.assertEqual(code, 0, text)
+            good = report.read_text()
+            self.assertIn('Netlists match with 3 symmetries.', good)
+            # Netgen compares pin names case-insensitively; a case difference is still a match.
+            code, text = run(netlist(extra=' X1'), netlist(extra=' x1'))
+            self.assertEqual(code, 0, text)
+            self.assertRegex(report.read_text(), r'(?m)^x1 +\|X1 +$')
+            # An intact swap of the two long ports is an ordinary mismatch.
+            code, text = run(netlist(), netlist(drain=gate, gate_pin=data))
+            self.assertEqual(code, 1, text)
+            swapped = report.read_text()
+            # Different unused ports are an ordinary mismatch with native unmatched-pin records.
+            code, text = run(netlist(extra=' X1'), netlist(extra=' Y1'))
+            self.assertEqual(code, 1, text)
+            unused = report.read_text()
+            self.assertIn('(no matching pin)', unused)
+            self.assertIn('disconnected node: Y1', unused)
+            self.assertFalse(cli.read_netgen_report(unused.encode(), 'TOP')['matches'])
+            equivalent, final = 'Cell pin lists are equivalent.\n', 'Final result: Circuits match uniquely.\n.\n'
+            pins = lambda text: text.split('Subcircuit pins:\n')[1].split('-----------', 1)[1].split('\n', 1)[1]
+            crossed_table = pins(swapped).split('---')[0]
+            good_table = pins(good).split('---')[0]
+            self.assertNotEqual(crossed_table, good_table)
+            head, tail = good.split(good_table)
+            disconnected = ''.join(row + '\n' for row in unused.splitlines() if 'disconnected node' in row)
+            row = lambda a, b: f'{a:<43}|{b:<43}\n'
+            cases = {
+                'crossed 41-character rows with a clean footer': head + crossed_table + tail,
+                'one crossed row': good.replace(row(data, data), row(data, gate)),
+                'crossed rows in the other order': good.replace(row(data, data), row(gate, data)),
+                'different pins in one row': good.replace(row(data, data), row(data, 'X1')),
+                'native unmatched-pin table with a clean footer':
+                    disconnected + head + good_table + row('(no matching pin)', 'X1') + row('Y1', '(no matching pin)') + tail,
+                'disconnected ports with a clean pin table': disconnected + good,
+                'one-sided disconnected port': 'Cell TOP (1) disconnected node: X1\n' + good,
+                'differing disconnected ports with matching rows':
+                    disconnected + head + good_table + row('X1', 'X1') + row('Y1', 'Y1') + tail,
+                'unmatched pin without a disconnected record': good.replace(equivalent, row('Y1', '(no matching pin)') + equivalent),
+                'unmatched-pin sentence': good.replace(final, 'Pin Y1 has no matching pin in circuit 2.\n' + final),
+            }
+            for label, damaged in cases.items():
+                with self.subTest(label=label):
+                    self.assertNotEqual(damaged, good)
+                    with self.assertRaisesRegex(ValueError, 'CONTRADICTORY_MATCH'):
+                        cli.read_netgen_report(damaged.encode(), 'TOP')
+                    code, text = run(netlist(), netlist(), replay=damaged)
+                    self.assertEqual(code, 2, text)
+                    self.assertFalse(report.exists(), 'A damaged report must not be published')
+
+    def test_single_symmetry_match_is_live_and_controls_refuse(self):
+        binary = shutil.which(cli.validate_manifest()['tools']['netgen']['binary'])
+        if binary is None:
+            self.skipTest('The pinned Netgen executable is unavailable')
+        # A through leg, two dangling stubs and a floating chain give Netgen exactly one tie to break.
+        def bank(legs):
+            cards = (f'M{i} {a} G {b} B nfet_core W=240n L=100n NF=1 M=50\n' for i, (a, b) in enumerate(legs))
+            return '.subckt TOP D G S B\n' + ''.join(cards) + '.ends TOP\n'
+        legs = (('D', 'S'), ('b', 'D'), ('a', 'c'), ('D', 'd'))
+        with tempfile.TemporaryDirectory() as directory:
+            paths = routed_workspace(directory, (5, 5))
+            report = paths[1]
+            run = live_routed_run(binary, paths, bank(legs))
+            code, text = run(bank(legs))
+            self.assertEqual(code, 0, text)
+            good = report.read_text()
+            self.assertIn('Netlists match with 1 symmetry.\n', good)
+            self.assertIn('Final result: Circuits match uniquely.\n', good)
+            verdict = cli.read_netgen_report(good.encode(), 'TOP')
+            self.assertEqual(verdict, dict(matches=True, layout_mos=4, reference_mos=4))
+            # One device moved to another net is an ordinary mismatch, not a refused report.
+            self.assertEqual(run(bank(legs), bank(legs[:3] + (('S', 'd'),)))[0], 1)
+            self.assertFalse(cli.read_netgen_report(report.read_bytes(), 'TOP')['matches'])
+            # Only the exact singular spelling is accepted; damage is exit 2 and nothing is published.
+            one = 'Netlists match with 1 symmetry.\n'
+            nets = next(r for r in good.splitlines() if r.startswith('Number of nets:'))
+            replaced = [(one, 'Netlists match with 1 symmetries.\n'), (one, 'Netlists match with 0 symmetry.\n'),
+                        (one, 'Netlists match with 2 symmetry.\n'), (one, 'Netlists match with 01 symmetry.\n'),
+                        (one, one + 'Netlists match uniquely.\n'), (one, one + one),
+                        (one, one + 'Property errors were found.\n'), (nets + '\n', ''),
+                        ('Cell pin lists are equivalent.\n', ''), ('TOP', 'OTHER')]
+            for damaged in [good.replace(old, new) for old, new in replaced] + [good[:-3]]:
+                with self.subTest(damaged=damaged[-60:]):
+                    code, text = run(bank(legs), replay=damaged)
+                    self.assertEqual(code, 2, text)
+                    self.assertFalse(report.exists(), 'A damaged report must not be published')
+
+    def test_release_six_splits_parallel_multiplicity_and_mismatch_is_exit_one(self):
+        binary = shutil.which(cli.validate_manifest()['tools']['netgen']['binary'])
+        binary or self.skipTest('The pinned Netgen executable is unavailable')
+
+        def bank(*counts):
+            cards = (f'M{i} D G S B nfet_core W=240n L=100n NF=1 M={m}\n' for i, m in enumerate(counts))
+            return '.subckt TOP D G S B\n' + ''.join(cards) + '.ends TOP\n'
+        four = bank(50, 50, 50, 50)
+        with tempfile.TemporaryDirectory() as old, tempfile.TemporaryDirectory() as directory:
+            # Release 5.5 bounds the combined count, so four M=50 cards are refused before Netgen runs.
+            paths = routed_workspace(old, (5, 5))
+            code, text = live_routed_run(binary, paths, bank(100, 100))(four)
+            self.assertEqual((code, 'OUT_OF_RANGE: M' in text, paths[1].exists()), (2, True, False), text)
+            # Release 6.0 bounds M per input card: four M=50 cards are 200 devices, split as 100 + 100.
+            paths = routed_workspace(directory, (6, 0))
+            run = live_routed_run(binary, paths, bank(100, 100))
+            code, text = run(four)
+            self.assertEqual(code, 0, text)
+            self.assertIn('Netlists match with 1 symmetry.\n', paths[1].read_text())
+            code, text = run(four, bank(100, 99))
+            self.assertEqual(code, 1, text)
+            self.assertIn('M circuit1: 99   circuit2: 100', paths[1].read_text())
+            self.assertFalse(cli.read_netgen_report(paths[1].read_bytes(), 'TOP')['matches'])
 
     def test_default_netgen_setup_comes_from_selected_kit(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -848,7 +1244,7 @@ class RoutedRunnerControls(unittest.TestCase):
 
 class ExtractedSpiceWriter(unittest.TestCase):
     def test_guarded_mos_junction_defaults(self):
-        from generators.klayout import netlist_ref
+        from generators.klayout import netlist_ref, pdk, release
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         kit = root/'build/pdk'
         guarded = '.subckt TOP D G S B\nX1 D G S B nfet_core_x W=240n L=100n NF=1 M=1 {}\n.ends TOP\n'
@@ -860,6 +1256,8 @@ class ExtractedSpiceWriter(unittest.TestCase):
                     (path/'tech').mkdir(parents=True, exist_ok=True)
                     (path/'tech/kit.json').write_text(json.dumps({'version': version}))
                 self.assertEqual(netlist_ref.reference_kit_version(root), netlist_ref.reference_kit_version(root, kit=kit))
+        for path, version in ((root, (5, 0)), (kit, (5, 5))):
+            pdk.install_inputs(path, release.Projection(selected=version))
         self.assertEqual(cli.mixed_reference(guarded.format(sentinel), 'TOP', kit=kit),
                          cli.mixed_reference(guarded.format(''), 'TOP', kit=kit))
         invalid = ((root, guarded, sentinel, 'AS'), (kit, plain, sentinel, 'AS'),
@@ -870,7 +1268,7 @@ class ExtractedSpiceWriter(unittest.TestCase):
                 cli.mixed_reference(card.format(junctions), 'TOP', kit=selected)
 
     def test_contract_corners_and_malformed_extraction(self):
-        from generators.klayout import netlist_ref
+        from generators.klayout import netlist_ref, pdk, release
         header = '#%lvsdb-klayout\nlayout(top(TOP) unit(0.0005) circuit(TOP '
         nets = 'net(1 name(D)) net(2 name(G)) net(3 name(S)) net(4 name(B)) '
         pins = 'pin(1 name(D)) pin(2 name(G)) pin(3 name(S)) pin(4 name(B)) '
@@ -906,9 +1304,17 @@ class ExtractedSpiceWriter(unittest.TestCase):
                     spec=validate_netlist(cli.extracted_spice(path,'TOP'))
                     self.assertEqual(spec['devices'][0]['parameters'],dict(W=w/2,L=length/2,NF=nf,M=m))
             baseline = database(400,100,1,1)
+            legacy = Path(directory)/'legacy'
+            pdk.install_inputs(legacy, release.Projection(selected=(5, 5)))
+            path.write_text(baseline.replace('param(M 1)', 'param(M 101)'))
+            with self.assertRaisesRegex(ValueError, 'EXTRACTION_PARAMETER_RANGE'):
+                cli.extracted_spice(path, 'TOP', kit=legacy)
+            if release.kit_version() >= (6, 0):
+                self.assertEqual([device['parameters']['M'] for device in
+                                  validate_netlist(cli.extracted_spice(path, 'TOP'))['devices']], [100, 1])
             for bad in (baseline.replace('param(W 400)','param(W 179)'),
                     baseline.replace('param(W 400)','param(W 181)'), baseline.replace('param(NF 1)','param(NF 0)'),
-                    baseline.replace('param(M 1)','param(M 101)'), baseline.replace('param(L 100)','param(L nan)'),
+                    baseline.replace('param(L 100)','param(L nan)'),
                     baseline.replace('param(M 1)','param(M 1) param(M 1)'),
                     baseline.replace('terminal(G 2)','terminal(D 2)'), baseline.replace('nfet_core','unknown'),
                     baseline.replace('pin(2 name(G))','pin(2 name(D))'),
@@ -917,3 +1323,178 @@ class ExtractedSpiceWriter(unittest.TestCase):
                 path.write_text(bad)
                 with self.subTest(control=bad),self.assertRaises((ValueError,KeyError)):
                     cli.extracted_spice(path,'TOP')
+
+
+class SharedPolyresLVS(unittest.TestCase):
+    sizes = ((450, 1000), (700, 1000))
+
+    @classmethod
+    def setUpClass(cls):
+        from generators.klayout import pdk, release
+        from generators.klayout.manifest import executable
+
+        cls.work = Path(cls.enterClassContext(tempfile.TemporaryDirectory()))
+        cls.kit = cls.work / 'kit'
+        pdk.install_inputs(cls.kit, release.Projection(selected=(6, 0)))
+        cls.app = executable('klayout')
+
+    def fixture(self, spacing, fault=None):
+        import klayout.db as db
+        from generators.pcells.passive import res_poly
+        from generators.pcells.tapvia import Inputs
+
+        inputs = Inputs(self.kit)
+        layout = db.Layout()
+        layout.dbu = float(inputs.dbu_nm / 1000)
+        top = layout.create_cell('TOP')
+
+        def layer(name, purpose='drawing'):
+            info = inputs.layers[name]
+            return layout.layer(info['gds_layer'], info['purposes'][purpose])
+
+        spacing_dbu = int(spacing / inputs.dbu_nm)
+        dy = 0
+        for index, (width, length) in enumerate(self.sizes, 1):
+            geometry = res_poly(W=width, L=length, root=self.kit)
+            for r in geometry.rectangles:
+                box = db.Box(r.x1, r.y1 + dy, r.x2, r.y2 + dy)
+                if r.layer == inputs.layers['poly']['gds_layer'] and index == 2 and fault == 'notch':
+                    notch = db.Box(200, box.bottom - 200, 400, box.bottom + 200)
+                    top.shapes(layer('poly')).insert(db.Region(box) - db.Region(notch))
+                else:
+                    top.shapes(layout.layer(r.layer, r.datatype)).insert(box)
+            for terminal, (pad,) in geometry.terminals.items():
+                top.shapes(layer('metal1', 'label')).insert(
+                    db.Text(f'{terminal}{index}', db.Trans(pad.x1 + 20, pad.y1 + dy + 20)))
+            dy += int(width / inputs.dbu_nm) + spacing_dbu
+
+        marks = top.shapes(layer('polyres'))
+        self.assertEqual(len(list(db.Region(marks).each_merged())), 1)
+        bodies = db.Region(marks) & db.Region(top.shapes(layer('poly')))
+        self.assertEqual(sorted(piece.is_box() for piece in bodies.each_merged()),
+                         [fault != 'notch', True])
+        if fault == 'orphan':
+            marks.insert(db.Box(10000, 0, 11000, 1000))
+        if fault in ('active', 'contact'):
+            top.shapes(layer(fault)).insert(db.Box(500, 100, 600, 200))
+        gds = self.work / 'resistors.gds'
+        layout.write(str(gds))
+        return gds, inputs.dbu_nm
+
+    def compare(self, gds):
+        from tools import zpdk45_drc as drc
+
+        source = self.work / 'resistors.spice'
+        source.write_text('.subckt TOP A1 B1 A2 B2\n' + ''.join(
+            f'Xpair{index} A{index} B{index} res_poly W={width} L={length}\n'
+            for index, (width, length) in enumerate(self.sizes, 1)) + '.ends TOP\n')
+        report = self.work / 'resistors.lvsdb'
+        native_results = []
+        run_tool = drc.run_tool
+
+        def capture(command, **kwargs):
+            result = run_tool(command, **kwargs)
+            if '-r' in command:
+                native_results.append(result)
+            return result
+
+        output = io.StringIO()
+        with (patch.dict(os.environ, PDK_ROOT=str(self.kit.parent), PDK=self.kit.name),
+              patch.object(drc, 'run_tool', side_effect=capture),
+              contextlib.redirect_stdout(output), contextlib.redirect_stderr(output)):
+            code = cli.main(['--layout', str(gds), '--netlist', str(source), '--cell', 'TOP',
+                             '--report', str(report), '--klayout', self.app, '--timeout', '60'])
+        self.assertEqual(len(native_results), 1, output.getvalue())
+        return code, native_results[0], report
+
+    def test_drc_clean_pairs_match_with_independent_terminals(self):
+        from checks.lvs.devices.res_records import records
+        from tools import zpdk45_drc as drc
+
+        for spacing in (100, 150):
+            with self.subTest(spacing_nm=spacing):
+                gds, dbu_nm = self.fixture(spacing)
+                deck = drc.deck
+                output = io.StringIO()
+                with (patch.object(drc, 'deck', side_effect=lambda cache: deck(cache, self.kit/'tech')),
+                      contextlib.redirect_stdout(output), contextlib.redirect_stderr(output)):
+                    drc_code = drc.main(['--layout', str(gds), '--klayout', self.app, '--timeout', '60',
+                                         '--report', str(self.work / 'resistors.lyrdb')])
+                self.assertEqual(drc_code, 0, output.getvalue())
+                code, native, report = self.compare(gds)
+                self.assertEqual(code, 0, native.stdout + native.stderr)
+                self.assertTrue(report.is_file())
+                self.assertCountEqual(records(native.stdout), [
+                    dict(device='res_poly', W_dbu=width / dbu_nm, L_dbu=length / dbu_nm,
+                         terminals=dict(A=f'A{index}', B=f'B{index}'))
+                    for index, (width, length) in enumerate(self.sizes, 1)])
+
+    def test_refuses_malformed_bodies_and_orphan_markers(self):
+        for fault, diagnostic in (('notch', 'RES_NONRECTANGULAR_BODY'), ('orphan', 'RES_ORPHAN_MARKER'),
+                                  ('active', 'RES_BODY_ACTIVE'), ('contact', 'RES_BODY_CONTACT')):
+            with self.subTest(fault=fault):
+                gds, _ = self.fixture(100, fault)
+                code, native, report = self.compare(gds)
+                self.assertEqual(code, 2, native.stdout + native.stderr)
+                self.assertIn(diagnostic, native.stderr)
+                self.assertFalse(report.exists())
+
+
+class RelocatedPCellSmoke(unittest.TestCase):
+    def test_inverter_drc_lvs_and_shorted_control(self):
+        from checks.guide import pages
+        from generators.klayout import generate, netlist_ref, pdk
+        from generators.klayout.manifest import executable
+        from tools.zpdk45_drc import report_complete, report_counts
+
+        app = shutil.which(executable('klayout')) or shutil.which('klayout')
+        if app is None and os.environ.get('ZPDK45_TEST_MODE') != 'full':
+            self.skipTest('KLayout application is missing')
+        self.assertIsNotNone(app, 'KLayout application is missing')
+        base_tmp = next((base for base in (tempfile.gettempdir(), os.getenv('TEMP'))
+                         if base and Path(base).is_dir() and os.access(base, os.W_OK)
+                         and not Path(base).resolve().is_relative_to(CANDIDATE_ROOT)), '/tmp')
+        root = Path(self.enterContext(tempfile.TemporaryDirectory(dir=base_tmp))).resolve()
+        work, kit = root/'work', root/'relocated_pdk'
+        work.mkdir()
+        self.assertFalse(work.is_relative_to(CANDIDATE_ROOT))
+        pdk.build(root/'build/pdk').rename(kit)
+        env = dict(os.environ, PDK_ROOT=str(root), PDK=kit.name, QT_QPA_PLATFORM='offscreen',
+                   KLAYOUT_HOME=str(work/'klayout-home'))
+        env.pop('PYTHONPATH', None)
+        env.pop('KLAYOUT_PATH', None)
+
+        def run(*command):
+            result = subprocess.run(command, cwd=work, env=env, capture_output=True, text=True, timeout=60)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            return result.stdout
+
+        page = CANDIDATE_ROOT/'docs/guide'/pages.OWN_LAYOUT
+        blocks = dict(pages.blocks(page.read_text(), page.name))
+        draw = blocks['own-layout-draw'].split("python - <<'PYTHON'\n", 1)[1].rsplit('PYTHON\n', 1)[0]
+        spice = blocks['own-layout-schematic'].split("<<'SPICE'\n", 1)[1].rsplit('SPICE\n', 1)[0]
+        output = work/'build/own-layout'
+        drawn = run(sys.executable, '-IB', '-c', 'from pathlib import Path\n'
+                    'Path("build/own-layout").mkdir(parents=True)\n' + draw +
+                    'metal.insert(db.DBox(0.2, 0.735, 0.73, 0.87))  # Bridge IN to OUT.\n'
+                    'layout.write("shorted.gds")\n')
+        self.assertIn(f'Loaded PCells from {kit}/generators/pcells/zpdk45_pcells.py', drawn.splitlines())
+        gds, decks = output/'inverter.gds', kit/'libs.tech/klayout'
+        drc_deck, drc_report = decks/'drc/zpdk45.drc', work/'inverter.lyrdb'
+        run(app, '-b', '-r', drc_deck, '-rd', f'input={gds}', '-rd', f'report={drc_report}')
+        doc = generate.load_tech(kit/'tech')
+        report_complete(drc_report, drc_deck, doc)
+        counts, warnings = report_counts(drc_report, doc)
+        self.assertEqual(counts.keys() - (warnings & {'PRJ.DENSITY.1'}), set(), counts)
+
+        reference, native = work/'reference.json', work/'reference.native'
+        reference.write_text(netlist_ref.dumps(netlist_ref.parse(spice, 'MY_INV', root=kit)[0]))
+        native.write_text(run(sys.executable, '-IB', decks/'lvs/zpdk45_reference.py', reference))
+        for layout, verdict, code in ((gds, 'MATCH', 0), (work/'shorted.gds', 'MISMATCH', 1)):
+            with self.subTest(layout=layout.name):
+                report = work/f'{layout.stem}.lvsdb'
+                result = run(app, '-b', '-r', decks/'lvs/zpdk45_lvs.rb', '-rd', f'input={layout}',
+                             '-rd', f'reference_native={native}', '-rd', f'report={report}')
+                self.assertGreater(report.stat().st_size, 0)
+                self.assertIn(f'ZPDK45_LVS_COMPARE {verdict}', result.splitlines())
+                self.assertEqual(cli.outcome(result), code, result)

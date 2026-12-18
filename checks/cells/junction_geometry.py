@@ -8,6 +8,7 @@ Contacts connect those components to the union of metal1 and field/gate poly.
 """
 from collections import defaultdict
 from fractions import Fraction
+import re
 
 from generators.pcells.tapvia import Inputs
 
@@ -153,6 +154,17 @@ def drawn_totals(regions):
     return dict(result)
 
 
+def transistor_terms(words, *, folded):
+    """Require explicit positive finger and instance counts on every cell MOS."""
+    terms = dict(word.split('=') for word in words[6:])
+    assert len(terms) == len(words[6:]), 'Duplicate transistor parameter'
+    for key in ('NF', 'M'):
+        count = terms.get(key, '')
+        assert re.fullmatch(r'[1-9][0-9]*', count) and (folded or count == '1'), (
+            'Unexpected cell multiplicity')
+    return terms, int(terms['NF']), int(terms['M'])
+
+
 def written_totals(text, folded=False):
     """Read exact SI decimals back to DBU, with W as each terminal's gate edge."""
     scale = Inputs().dbu_nm / 10**9
@@ -164,11 +176,9 @@ def written_totals(text, folded=False):
             continue
         assert words[0] not in names, 'Duplicate transistor'
         names.add(words[0])
-        terms = dict(word.split('=') for word in words[6:])
+        terms, _, instances = transistor_terms(words, folded=folded)
         assert {'AS','AD','PS','PD'} <= terms.keys(), 'Missing junction terms'
-        # Folded cells state the total width and junctions of NF parallel gates.
-        assert terms['M'] == '1' and (terms['NF'] == '1' or folded and int(terms['NF']) > 1), (
-            'Unexpected cell multiplicity')
+        # Width and junctions already include NF fingers of one instance.
         assert words[5] in ('nfet_core','pfet_core'), 'Unknown cell model'
         assert terms['W'].endswith('n')
         gate = Fraction(terms['W'][:-1])/Inputs().dbu_nm
@@ -177,9 +187,9 @@ def written_totals(text, folded=False):
             perimeter = Fraction(terms['P'+terminal])/scale
             assert area > 0 and perimeter >= gate, 'Invalid junction geometry'
             value = totals[net,words[5][0]]
-            value['area'] += area
-            value['isolation'] += perimeter-gate
-            value['gate'] += gate
+            value['area'] += instances * area
+            value['isolation'] += instances * (perimeter-gate)
+            value['gate'] += instances * gate
     return dict(totals)
 
 

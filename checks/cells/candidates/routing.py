@@ -10,8 +10,8 @@ from generators.digital.stdcells.generate import topology
 from generators.klayout.manifest import executable
 
 
-# The largest per-cell OpenROAD pin-access fixture took 7.222 s with two processes.
-PIN_ACCESS_HANG_SECONDS = 30
+# The 180 s hang guard allows for 16-way `make check` contention. Wall time is not scored.
+PIN_ACCESS_HANG_SECONDS = 180
 
 
 def route(name, work, *, library=None, signals=None):

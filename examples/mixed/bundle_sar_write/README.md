@@ -57,6 +57,14 @@ The bench component values, source settings, timing and bank size are project va
 
 ## What the extracted check covers
 
+The release 6.0 `sar_cdac` coupon and all five layout fault variants pass
+`tools/zpdk45_drc.py` with zero violations. The small layouts still produce
+`PRJ.DENSITY.1` warnings. The source checkout and the installed 6.0 kit use
+the same poly resistor contacts for the coupon. Both reproduce the fixture's
+nominal and injected-route parasitic ledgers. The summed substrate-to-ground
+capacitance is 5.646 fF. Write-wire coupling to the substrate is 2.939 fF on
+the nominal route and 3.036 fF when the wire crosses the array.
+
 Nominal PASS means the simulated write response agrees with the comparison
 baseline, the parasitic ledger is complete, the latch resolves both input
 polarities at over 200 mV overdrive, and the excess carry step agrees with
@@ -66,15 +74,15 @@ fixture and checks that DC and self-capacitance agree across masks.
 The layout check labels package, substrate and wire coupling as `P`, `S` and
 `W`, and the shift with all three paths off as `quiet_000`.
 
-For the nominal coupon, the full extracted network predicts a −1.764 mV
-excess step every 32 codes. Direct coupling of 0.132 fF from the DAC top plate
-to the fine bottom plates dominates. Those edges alone predict −2.001 mV,
-and removing them leaves +0.051 mV. Keeping all edges incident on the fine
-node alone gives −0.130 mV. Keeping only fine-node shunts and control-line
-edges gives +1.033 mV. The balanced coupling to complementary control lines
+For the nominal coupon, the full extracted network predicts a −1.861 mV
+excess step every 32 codes. Direct coupling of 0.137 fF from the DAC top plate
+to the fine bottom plates dominates. Those edges alone predict −2.081 mV,
+and removing them leaves +0.026 mV. Keeping all edges incident on the fine
+node alone gives −0.166 mV. Keeping only fine-node shunts and control-line
+edges gives +1.043 mV. The balanced coupling to complementary control lines
 contributes shunt capacitance in the nominal charge solve.
 
-The simulated excess step is −1.617 mV, about 8.4% from the full network
+The simulated excess step is −1.712 mV, about 8.0% from the full network
 prediction. The prediction omits comparator-gate and reset-switch junction
 capacitance on the two floating nodes. The project requires the simulated and
 predicted steps to have the same sign and an absolute difference no greater

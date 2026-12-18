@@ -19,7 +19,6 @@ from unittest.mock import patch
 from checks.status_inputs import GIT_ATTRIBUTES
 from tools import artifact_ledger as ledger
 from tools import integrated_closure as closure
-from tools import interop_closure as interop
 from tools import multicell_fast_harness as harness
 from tools.strict_io import parse_strict_json
 
@@ -88,47 +87,6 @@ class SavedReceiptTests(unittest.TestCase):
     bench = 'generators/digital/liberty/bench.py'
     fast = 'tools/fast_characterization.py'
     old_fast = 'tools/v22_fast_characterization.py'
-
-    def test_replay_pre_promotion_interop_with_controls(self):
-        raw = ledger.verification_json(ledger.verify_ledger(ROOT)).encode()
-        # The kit lists this file too; only the later routed-power entry was renamed.
-        old_path = b'"tools/v15_release_closure.py"'.join(raw.rsplit(b'"tools/release_closure.py"', 1))
-        old_hint = raw.replace(b'tools.release_closure seal.', b'tools.v15_release_closure seal.')
-        historical = old_path.replace(b'tools.release_closure seal.', b'tools.v15_release_closure seal.')
-        old_digest = interop.digest(historical)
-        current = 'tools/interop_closure.py'
-        old = 'tools/v21_interop_closure.py'
-        with (TemporaryDirectory() as directory, patch.object(interop, 'verified_ledger_output',
-                return_value=raw) as verified, patch.object(interop, 'omp_scan', return_value=(1, [])),
-            patch.object(interop, 'hardening_evidence', return_value=interop.hardening_verdicts())):
-            out = Path(directory)/'capture'
-            record = interop.capture(out, run_controls=True)
-            self.assertEqual(record['negative']['ledger_omission'], current)
-            self.assertEqual(record['ledger']['verify_sha256'], interop.digest(raw))
-            self.assertEqual(interop.verify(out, allow_partial=True)['negative'], record['negative'])
-            def replay(checksum, omission, **changes):
-                payload = dict(record, ledger=dict(record['ledger'], verify_sha256=checksum),
-                               negative=dict(record['negative'], ledger_omission=omission), **changes)
-                sealed = dict(payload, receipt_sha256=interop.digest(interop.canonical(payload)))
-                (out/interop.RECEIPT).write_bytes(interop.canonical(sealed))
-                return interop.verify(out, allow_partial=True)
-            saved = replay(old_digest, old)
-            self.assertEqual(saved['ledger']['verify_sha256'], old_digest)
-            saved['negative']['ledger_omission'] = current
-            (out/interop.RECEIPT).write_bytes(interop.canonical(saved))
-            self.assertRaisesRegex(ValueError, 'Receipt SHA-256 mismatch', interop.verify, out, allow_partial=True)
-            changed = bytearray.fromhex(old_digest)
-            changed[0] ^= 1
-            for checksum, omission, error in ((changed.hex(), old, 'ledger evidence'), (interop.digest(old_path),
-                    old, 'ledger evidence'), (interop.digest(old_hint), old, 'ledger evidence'),
-                (old_digest, current, 'negative evidence'), (interop.digest(raw), old, 'negative evidence'),
-                (old_digest, 'tools/v20_interop_closure.py', 'negative evidence')):
-                with self.subTest(checksum=checksum, omission=omission), self.assertRaisesRegex(ValueError, error):
-                    replay(checksum, omission)
-            with self.assertRaisesRegex(ValueError, 'registration evidence'):
-                replay(old_digest, old, registration=dict(record['registration'], count=59))
-            verified.return_value = raw.replace(b'Run make pdk', b'Rebuild with make pdk')
-            self.assertRaisesRegex(ValueError, 'ledger evidence', replay, old_digest, old)
 
     def test_characterization_cli_and_pillar_check_legacy_hashes(self):
         receipt = synthetic_receipt(0.05)
@@ -261,7 +219,7 @@ class ArtifactLedgerTests(unittest.TestCase):
 
     def test_v21_producers_are_audited(self):
         names = ('checks/lvs/power_erc.py', 'checks/models/qualification_matrix.py', 'checks/pex/kelvin.py',
-                 'tools/zpdk45_drc.py', 'tools/zpdk45_lvs.py', 'tools/interop_closure.py')
+                 'tools/zpdk45_drc.py', 'tools/zpdk45_lvs.py')
         self.assertTrue(set(names) <= set(ledger.PRODUCERS['release_status']))
         (self.checkout/'unmapped_dependency.py').touch()
         ordered = ledger._topological_order(ledger.ARTIFACTS)
@@ -275,7 +233,7 @@ class ArtifactLedgerTests(unittest.TestCase):
 
     def test_v21_source_changes_affect_expected_seals(self):
         status_only = ('checks/lvs/power_erc.py', 'checks/models/qualification_matrix.py',
-                       'checks/models/qualification_matrix.json', 'checks/run_all.py', 'tools/interop_closure.py',
+                       'checks/models/qualification_matrix.json', 'checks/run_all.py',
                        'tools/fast_characterization.py', 'tools/sram_tile_invariance.py')
         for path in status_only:
             with self.subTest(path=path):
@@ -317,7 +275,7 @@ class ArtifactLedgerTests(unittest.TestCase):
                 decoy = other/name
                 decoy.parent.mkdir(parents=True, exist_ok=True)
                 decoy.write_text('raise AssertionError("imported another checkout")\n', encoding='utf-8')
-            for entry in ('artifact_ledger.py', 'interop_closure.py'):
+            for entry in ('artifact_ledger.py',):
                 with self.subTest(entry=entry):
                     result = subprocess.run([sys.executable, '-B', '-c', script, str(ROOT/'tools'/entry),
                             str(other)], cwd=directory, env={**os.environ, 'PYTHONPATH': os.pathsep.join(map(str,
@@ -596,7 +554,7 @@ class ArtifactLedgerTests(unittest.TestCase):
         producer.write_text('import importlib as loader\n'
             'from pathlib import Path\nimport sys\nsys.path.insert(0, str(Path("env")))\n'
             'import extra_helper\n' 'ALTERNATE = "extra_package.qualifier"\n'
-            'NAMES = {"alternate": ALTERNATE}\n' 'def qualify(kind, default="extra_module"):\n'
+            'NAMES = {"alternate": ALTERNATE}\n' 'def qualify(kind):\n    default = "extra_module"\n'
             '    return loader.import_module(name=NAMES.get(kind, default))\n' 'def relative():\n'
             '    return loader.import_module(".relative_qualifier", __package__)\n', encoding='utf-8')
         with patch.object(ledger, 'ARTIFACTS', (*others, status)), self.assertRaises(ValueError) as caught:
@@ -640,3 +598,391 @@ class ArtifactLedgerTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 2)
                 self.assertEqual(result.stdout, b'')
                 self.assertIn(b'Expected', result.stderr)
+
+
+class DynamicImportAuditTests(unittest.TestCase):
+    producer = 'tools/producer.py'
+    target = 'tools/unmapped_mod.py'
+
+    @cached_property
+    def root(self):
+        return Path(self.enterContext(TemporaryDirectory())).resolve()
+
+    def write(self, path, source=''):
+        destination = self.root/path
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_text(source, encoding='utf-8')
+        return destination
+
+    def audit(self, source, *mapped):
+        self.write(self.producer, source)
+        spec = ledger.ArtifactSpec('fixture', (), (self.producer, *mapped), (), '')
+        with patch.object(ledger, 'PRODUCERS', {'fixture': (self.producer,)}):
+            ledger._verify_imports(self.root, (spec,))
+
+    def test_module_loaders_check_mapping_and_audit_imports(self):
+        leaf = 'tools/recursive_leaf.py'
+        self.write(self.target, 'import tools.recursive_leaf\n')
+        self.write(leaf, 'raise AssertionError("audit executed source")\n')
+        sources = (
+            'import tools.unmapped_mod',
+            '__import__("tools.unmapped_mod")',
+            'for name in ("json", "tools.unmapped_mod"):\n    __import__(name=name)',
+            'from runpy import run_module\nrun_module(mod_name="tools.unmapped_mod")',
+            'import runpy\nrunpy.run_module("tools.unmapped_mod")',
+            'import importlib\nimportlib.import_module("tools.unmapped_mod")',
+        )
+        for source in sources:
+            with self.subTest(source=source):
+                with self.assertRaisesRegex(ValueError, 'unmapped producer.*tools/unmapped_mod.py'):
+                    self.audit(source)
+                with self.assertRaisesRegex(ValueError, 'unmapped producer.*tools/recursive_leaf.py'):
+                    self.audit(source, self.target)
+                self.audit(source, self.target, leaf)
+
+    def test_builtin_fromlist_loads_package_children(self):
+        initializer = 'tools/fixture/__init__.py'
+        child = 'tools/fixture/child.py'
+        self.write(initializer)
+        self.write(child)
+        for source in (
+            'items = ("child", "attribute")\n__import__("tools.fixture", fromlist=items)',
+            '__import__("fixture", globals(), None, ["child"], 1)',
+        ):
+            with self.subTest(source=source):
+                with self.assertRaisesRegex(ValueError, 'unmapped producer.*tools/fixture/child.py'):
+                    self.audit(source, initializer)
+                self.audit(source, initializer, child)
+
+    def test_dotted_fromlist_audits_prefixes_of_missing_children(self):
+        initializer = 'cells/__init__.py'
+        leaf = 'timing_leaf.py'
+        self.write(initializer)
+        self.write(leaf, 'DELAY_PS = 42\n')
+        for member, prefix in (
+            ('corners.optional', 'cells/corners/__init__.py'),
+            ('namespace.corners.optional', 'cells/namespace/corners/__init__.py'),
+            ('module.optional', 'cells/module.py'),
+        ):
+            self.write(prefix, 'from timing_leaf import DELAY_PS\n')
+            for source in (
+                f'cells = __import__("cells", fromlist=[{member!r}])',
+                f'try:\n    import cells.{member}\nexcept ModuleNotFoundError:\n    pass',
+                f'try:\n    from cells.{member} import delay\nexcept ModuleNotFoundError:\n    pass',
+            ):
+                with self.subTest(source=source):
+                    with self.assertRaisesRegex(ValueError, 'unmapped producer.*' + prefix) as error:
+                        self.audit(source, initializer)
+                    self.assertIn(f'unmapped producer or repository import {leaf}', str(error.exception))
+                    with self.assertRaisesRegex(ValueError, 'unmapped producer.*' + leaf):
+                        self.audit(source, initializer, prefix)
+                    self.audit(source, initializer, prefix, leaf)
+            with self.subTest(member=member, loader='missing runtime target'):
+                with self.assertRaisesRegex(ValueError, 'cannot resolve repository runtime import'):
+                    self.audit(f'__import__("cells.{member}")', initializer, prefix, leaf)
+
+    def test_runpy_initial_globals_fail_closed(self):
+        script = 'characterize.py'
+        baseline = 'baseline.py'
+        leaf = 'timing_leaf.py'
+        self.write(script, 'if "corner" not in globals():\n    corner = "baseline"\n'
+                           'DELAY_PS = __import__(corner).DELAY_PS\n')
+        self.write(baseline, 'DELAY_PS = 24\n')
+        self.write(leaf, 'DELAY_PS = 42\n')
+        for method, target in (('run_path', script), ('run_module', 'characterize')):
+            call = f'import runpy\nrunpy.{method}({target!r}'
+            for args in ('', ', None', ', {}', ', init_globals=None', ', init_globals={}'):
+                with self.subTest(method=method, args=args):
+                    self.audit(call + args + ')', script, baseline)
+            for args in (', init_globals={"corner": "timing_leaf"}', ', {"corner": "timing_leaf"}',
+                         ', init_globals=options()', ', options()', ', {**options()}'):
+                with self.subTest(method=method, args=args):
+                    with self.assertRaisesRegex(ValueError, 'runpy init_globals'):
+                        self.audit(call + args + ')', script, baseline)
+                    with self.assertRaisesRegex(ValueError, 'runpy init_globals'):
+                        self.audit(call + args + ')', script, baseline, leaf)
+
+    def test_run_module_checks_package_main_and_its_imports(self):
+        initializer = 'tools/fixture/__init__.py'
+        main = 'tools/fixture/__main__.py'
+        self.write(initializer)
+        source = 'import runpy\nrunpy.run_module("tools.fixture")'
+        with self.assertRaisesRegex(ValueError, 'cannot resolve runpy entry point'):
+            self.audit(source, initializer)
+        self.write(main, 'from .. import unmapped_mod\n')
+        self.write(self.target)
+        with self.assertRaisesRegex(ValueError, 'unmapped producer.*tools/fixture/__main__.py'):
+            self.audit(source, initializer, self.target)
+        with self.assertRaisesRegex(ValueError, 'unmapped producer.*tools/unmapped_mod.py'):
+            self.audit(source, initializer, main)
+        self.audit(source, initializer, main, self.target)
+
+    def test_path_loaders_check_mapping_and_audit_imports(self):
+        leaf = 'tools/recursive_leaf.py'
+        self.write(self.target, 'import tools.recursive_leaf\n')
+        self.write(leaf, 'raise AssertionError("audit executed source")\n')
+        sources = (
+            'import runpy\nrunpy.run_path(path_name="tools/unmapped_mod.py")',
+            'from pathlib import Path\nfrom runpy import run_path\n'
+            'location = Path(__file__).resolve().parent\nrun_path(str(location / "unmapped_mod.py"))',
+            'import importlib.util\nfrom pathlib import Path\n'
+            'ROOT = Path(__file__).resolve().parents[1]\n'
+            'spec = importlib.util.spec_from_file_location("fixture", location=ROOT / "tools/unmapped_mod.py")\n'
+            'module = importlib.util.module_from_spec(spec)\nspec.loader.exec_module(module)',
+            'from importlib.util import spec_from_file_location\n'
+            'spec_from_file_location("fixture", "tools/unmapped_mod.py")',
+        )
+        for source in sources:
+            with self.subTest(source=source):
+                with self.assertRaisesRegex(ValueError, 'unmapped producer.*tools/unmapped_mod.py'):
+                    self.audit(source)
+                with self.assertRaisesRegex(ValueError, 'unmapped producer.*tools/recursive_leaf.py'):
+                    self.audit(source, self.target)
+                self.audit(source, self.target, leaf)
+
+    def test_exec_module_requires_unmodified_module_from_matching_spec(self):
+        self.write(self.target)
+        setup = (
+            'import importlib.util\nimport sys\n'
+            'def configure(target):\n    target.corner = "fixture"\n'
+            f'spec = importlib.util.spec_from_file_location("fixture", {self.target!r})\n'
+        )
+        create = 'module = importlib.util.module_from_spec(spec)\n'
+        execute = 'spec.loader.exec_module(module)\n'
+        self.audit(setup + create + execute, self.target)
+        self.audit(setup + create + 'sys.modules["fixture"] = module\n' + execute, self.target)
+        self.audit(setup + create + 'sys.modules[spec.name] = module\n' + execute, self.target)
+        for mutation in (
+            'module.corner = "fixture"',
+            'module.__package__ = "alternate"',
+            'module.__dict__["corner"] = "fixture"',
+            'module.__dict__.update(corner="fixture")',
+            'setattr(module, "corner", "fixture")',
+            'configure(module)',
+            'if enabled:\n    configure(module)',
+            'alias = module',
+            'module = fallback',
+            'sys.modules["alternate"] = module',
+            'sys.modules[spec.name] = module\nconfigure(sys.modules[spec.name])',
+        ):
+            with self.subTest(mutation=mutation), self.assertRaisesRegex(ValueError, 'exec_module'):
+                self.audit(setup + create + mutation + '\n' + execute, self.target)
+
+        for body in (
+            execute,
+            execute + create,
+            'module = fallback\n' + execute,
+            create.replace('module =', 'module = alias =') + execute,
+            create + 'alias = module\nspec.loader.exec_module(alias)\n',
+            f'other = importlib.util.spec_from_file_location("other", {self.target!r})\n'
+            + create.replace('(spec)', '(other)') + execute,
+            'def configure_global():\n    module.corner = "fixture"\n' + create + 'configure_global()\n' + execute,
+            'if enabled:\n    ' + create + execute,
+            create + 'if enabled:\n    ' + execute,
+            create + 'consume(configure(module), spec.loader.exec_module(module))\n',
+        ):
+            with self.subTest(body=body), self.assertRaisesRegex(ValueError, 'exec_module'):
+                self.audit(setup + body, self.target)
+
+    def test_exec_module_rejects_computed_registration_key(self):
+        self.write(self.target)
+        source = (
+            'import importlib.util\nimport sys\n'
+            'names = {"ss": "fixture"}\n'
+            'def configure(target):\n    target.corner = "ss"\n    return "ss"\n'
+            f'spec = importlib.util.spec_from_file_location("fixture", {self.target!r})\n'
+            'module = importlib.util.module_from_spec(spec)\n'
+            'sys.modules[names[configure(module)]] = module\n'
+            'spec.loader.exec_module(module)\n'
+        )
+        for mapped in ((), (self.target,)):
+            with self.subTest(mapped=mapped), self.assertRaisesRegex(ValueError, 'exec_module'):
+                self.audit(source, *mapped)
+
+    def test_path_loader_audits_relative_imports_in_loaded_package(self):
+        child = 'other_package/leaf.py'
+        self.write(self.target, 'from . import leaf\n')
+        self.write(child)
+        source = (
+            'import importlib.util\n'
+            'importlib.util.spec_from_file_location("other_package.loaded", "tools/unmapped_mod.py")'
+        )
+        with self.assertRaisesRegex(ValueError, 'unmapped producer.*other_package/leaf.py'):
+            self.audit(source, self.target)
+        self.audit(source, self.target, child)
+
+    def test_package_specs_require_a_matching_repository_package(self):
+        initializer = 'tools/cells/__init__.py'
+        sibling = 'tools/cells/timing_leaf.py'
+        dependency = 'tools/cells/timing_stamp.py'
+        self.write(sibling, 'from . import timing_stamp\n')
+        self.write(dependency)
+        (self.root/'tools/cells/namespace').mkdir()
+        source = (
+            'import importlib.util\nimport sys\n'
+            f'spec = importlib.util.spec_from_file_location({{name!r}}, {initializer!r})\n'
+            'module = importlib.util.module_from_spec(spec)\n'
+            'sys.modules[spec.name] = module\nspec.loader.exec_module(module)'
+        )
+        for body in ('from . import timing_leaf', '__import__("", globals(), fromlist=["timing_leaf"], level=1)'):
+            self.write(initializer, body)
+            for name in ('cell_alias', 'tools.cell_alias', 'tools.cells.optional', 'tools.cells.namespace'):
+                for mapped in ((initializer,), (initializer, sibling)):
+                    with self.subTest(body=body, name=name, mapped=mapped):
+                        with self.assertRaisesRegex(ValueError, 'runtime import package location'):
+                            self.audit(source.format(name=name), *mapped)
+            canonical = source.format(name='tools.cells')
+            with self.assertRaisesRegex(ValueError, 'unmapped producer.*tools/cells/timing_leaf.py'):
+                self.audit(canonical, initializer, dependency)
+            with self.assertRaisesRegex(ValueError, 'unmapped producer.*tools/cells/timing_stamp.py'):
+                self.audit(canonical, initializer, sibling)
+            self.audit(canonical, initializer, sibling, dependency)
+
+    def test_file_loaders_reject_missing_and_escaping_paths(self):
+        outside = self.enterContext(TemporaryDirectory())
+        external = Path(outside)/'outside.py'
+        external.touch()
+        (self.root/'tools').mkdir()
+        (self.root/'tools/link.py').symlink_to(external)
+        for path, error in (
+            ('tools/absent.py', 'existing Python source file'),
+            ('tools/', 'existing Python source file'),
+            ('../outside.py', 'escapes the repository'),
+            ('tools/link.py', 'escapes the repository'),
+        ):
+            for source in (
+                f'import runpy\nrunpy.run_path({path!r})',
+                f'import importlib.util\nimportlib.util.spec_from_file_location("fixture", {path!r})',
+            ):
+                with self.subTest(source=source), self.assertRaisesRegex(ValueError, error):
+                    self.audit(source)
+
+    def test_star_import_always_fails(self):
+        initializer = 'tools/fixture/__init__.py'
+        child = 'tools/fixture/hidden.py'
+        self.write(initializer, '__all__ = ["hidden"]\n')
+        self.write(child)
+        for source in (
+            'from tools.fixture import *',
+            'from .fixture import *',
+            'from json import *',
+            '__import__("tools.fixture", fromlist=["*"])',
+        ):
+            with self.subTest(source=source), self.assertRaisesRegex(ValueError, 'star import'):
+                self.audit(source, initializer, child)
+
+    def test_loader_references_and_rebinding_fail_closed(self):
+        self.write(self.target)
+        for source in (
+            'import builtins\nbuiltins.__import__("tools.unmapped_mod")',
+            'getattr(__import__("builtins"), "__import__")',
+            '__builtins__["__import__"]("tools.unmapped_mod")',
+            'from builtins import __import__ as load',
+            'load = __import__',
+            'import runpy as loader',
+            'from runpy import run_path as loader',
+            '__import__("runpy")',
+            'from importlib import import_module\nimport_module("runpy")',
+            'import runpy\ngetattr(runpy, selector)("tools.unmapped_mod")',
+            'import runpy\nload = runpy.run_module',
+            'import importlib\ngetattr(importlib, "import_module")("tools.unmapped_mod")',
+            'import importlib\nload = importlib.import_module',
+            'from importlib import import_module\nimport_module = select_loader()',
+            'from importlib import util\nutil.spec_from_file_location("fixture", "tools/unmapped_mod.py")',
+            'import importlib.util\nload = importlib.util.spec_from_file_location',
+            'import importlib.util as loader',
+            'import importlib.machinery',
+            'from importlib import _bootstrap_external',
+            'from pkgutil import get_loader',
+            'import _frozen_importlib',
+            'import _frozen_importlib_external',
+            'import _imp',
+            'select_loader().run_path("tools/unmapped_mod.py")',
+            'getattr(other, "spec_from_file_location")',
+            'import importlib.util\n'
+            'importlib.util.spec_from_file_location("fixture", "tools/unmapped_mod.py", loader=other)',
+            'import importlib.util\n'
+            'spec = importlib.util.spec_from_file_location("fixture", "tools/unmapped_mod.py")\n'
+            'spec.loader = other\nmodule = importlib.util.module_from_spec(spec)\nspec.loader.exec_module(module)',
+        ):
+            with self.subTest(source=source), self.assertRaisesRegex(ValueError, 'loader|runtime import'):
+                self.audit(source, self.target)
+
+    def test_unresolvable_or_expanded_loader_arguments_fail_closed(self):
+        self.write(self.target)
+        for source in (
+            '__import__(module)',
+            '__import__("tools.unmapped_mod", fromlist=members)',
+            '__import__("tools.unmapped_mod", level=level)',
+            '__import__("tools.absent")',
+            '__import__(*("tools.unmapped_mod",))',
+            'import runpy\nrunpy.run_module(**{"mod_name": "tools.unmapped_mod"})',
+            'import runpy\nrunpy.run_module(target())',
+            'import runpy\nrunpy.run_path(path_name=target())',
+            'import importlib.util\nimportlib.util.spec_from_file_location("fixture", unknown / "file.py")',
+            'import importlib.util\nimportlib.util.spec_from_file_location("fixture", "tools/unmapped_mod.py", **opts)',
+            'from importlib import import_module\nimport_module("tools.unmapped_mod", **opts)',
+            'from importlib import import_module\nimport_module(target())',
+            'def load(name="tools.unmapped_mod"):\n    __import__(name)',
+            'name = "tools.unmapped_mod"\nname, other = targets\n__import__(name)',
+            'members = ["attribute"]\nmembers.append("hidden")\n__import__("tools", fromlist=members)',
+            'names = {"safe": "json"}\nnames["safe"] = target\n__import__(names["safe"])',
+        ):
+            with self.subTest(source=source), self.assertRaisesRegex(ValueError, 'runtime import|__import__ level'):
+                self.audit(source, self.target)
+
+    def test_exec_eval_and_compile_remain_allowed(self):
+        self.audit('exec(compile("pass", "fixture", "exec"))\neval("1", {"__builtins__": {}}, {})\n'
+                   'import builtins\nbuiltins.eval("1")\nfrom builtins import compile')
+
+    def test_shared_mutable_selectors_fail_closed(self):
+        self.write(self.target)
+        self.write('tools/baseline.py')
+        for source in (
+            'names = active = ["json"]\nactive.append("tools.unmapped_mod")\n__import__(names[-1])',
+            'import runpy\nfiles = active = {"timing": "tools/baseline.py"}\n'
+            'active["timing"] = "tools/unmapped_mod.py"\nrunpy.run_path(files["timing"])',
+            'import runpy\nfiles = active = {"timing": "tools.baseline"}\n'
+            'active["timing"] = "tools.unmapped_mod"\nrunpy.run_module(files["timing"])',
+            'items = active = {"baseline"}\nactive.add("unmapped_mod")\n__import__("tools", fromlist=items)',
+            'active = (names := ["json"])\nactive.append("tools.unmapped_mod")\n__import__(names[-1])',
+            'names = {"timing": "json"}\nget_name = names.get\n'
+            'get_name.__self__["timing"] = "tools.unmapped_mod"\n__import__(names["timing"])',
+        ):
+            with self.subTest(source=source), self.assertRaisesRegex(ValueError, 'mutable selector'):
+                self.audit(source, 'tools/baseline.py')
+        self.audit('names = active = ("tools.baseline",)\n__import__(names[0])', 'tools/baseline.py')
+        self.audit('names = {"timing": "tools.baseline"}\n__import__(names.get("timing", "json"))',
+                   'tools/baseline.py')
+
+    def test_class_local_selector_cannot_hide_enclosing_binding(self):
+        self.write(self.target)
+        for body in (
+            '    data = __import__(target)\n    target = "json"',
+            '    if False:\n        target = "json"\n    data = __import__(target)',
+        ):
+            with self.subTest(body=body), self.assertRaisesRegex(ValueError, 'class-local name'):
+                self.audit('target = "tools.unmapped_mod"\nclass Timing:\n' + body)
+        with self.assertRaisesRegex(ValueError, 'class-local name'):
+            self.audit('names = ["json"]\nclass Timing:\n    names.append("tools.unmapped_mod")\n'
+                       '    names = []\n__import__(names[-1])')
+        self.audit('target = "json"\nclass Timing:\n    local = __import__(target)')
+        self.audit('target = "json"\nclass Timing:\n    target = "tools.unmapped_mod"\n'
+                   '    def load(self):\n        return __import__(target)')
+
+    def test_indirect_builtins_imports_and_dictionary_lookups_fail_closed(self):
+        self.write(self.target)
+        for expression in (
+            'from os import __builtins__ as helpers\nload = helpers.get("__import__")',
+            'from os import __builtins__ as helpers\nload = helpers.get(key)',
+            'from os import __loader__ as loader',
+            'load = globals().get("__builtins__").get("__import__")',
+            'load = helpers.pop("__import__")',
+            'load = helpers.setdefault("__import__", None)',
+            'load = helpers.__getitem__("__import__")',
+            'load = dict.get(helpers, "__import__")',
+        ):
+            for mapped in ((), (self.target,)):
+                with self.subTest(expression=expression, mapped=mapped):
+                    with self.assertRaisesRegex(ValueError, 'indirect.*loader'):
+                        self.audit(f'{expression}\nload("tools.unmapped_mod")', *mapped)

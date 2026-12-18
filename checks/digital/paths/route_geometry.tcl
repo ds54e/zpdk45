@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 The ZPDK45 contributors
 # SPDX-License-Identifier: Apache-2.0
-# Dump regular routed centerlines and physical pin access boxes from OpenDB.
+# Dump routed centerlines, drawn wire bounds and pin access boxes from OpenDB.
 set block [ord::get_db_block]
 set file [open geometry.tsv w]
 puts $file "DBU\t[$block getDbUnitsPerMicron]"
@@ -61,7 +61,9 @@ foreach net [$block getNets] {
                 } else {
                     error "Invalid routed segment on [$net getName]"
                 }
-                puts $file "SEG\t[$layer getName]\t$width\t$x\t$y\t$next_x\t$next_y"
+                set bounds [list [odb::dbShape_xMin $shape] [odb::dbShape_yMin $shape] \
+                                 [odb::dbShape_xMax $shape] [odb::dbShape_yMax $shape]]
+                puts $file "SEG\t[$layer getName]\t$width\t$x\t$y\t$next_x\t$next_y\t[join $bounds \t]"
             } else {
                 error "Unsupported wire shape on [$net getName]"
             }

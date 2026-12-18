@@ -18,7 +18,8 @@ import subprocess
 from env.check_tools import guarded_run, rejected_output_notes
 from env.lock import load_lock
 from checks.common import ROOT, main, CheckFailure, write_json, job_budget
-from generators.digital.library import EULER_FIRST, EULER_NAMES
+from generators.digital.flow.kit_select import uses_euler
+from generators.digital.library import EULER_NAMES
 from generators.klayout import release
 from generators.digital.stdcells.generate import ALL_NAMES, abut, build, negative, topology
 from generators.digital.stdcells.gds import write_gds
@@ -181,7 +182,7 @@ def run(out):
     check_version(road, pins['components']['openroad']['version'])
     versions = {'klayout': version, 'openroad': road}
     # The selected release names the expected cells; an installed tree cannot lower them.
-    compact = release.kit_version() >= EULER_FIRST
+    compact = uses_euler(release.kit_version())
     names = EULER_NAMES if compact else ALL_NAMES
     view_check = euler.check_views if compact else check_views
     counts = dict(cells=len(names), DRC_clean=0, rows_DRC_clean=0,

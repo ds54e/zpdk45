@@ -27,7 +27,7 @@ from checks.top.pin_tests import check_pad_ports, check_pins
 from examples.analog.layout import build as analog
 from examples.analog.sim.netlist import render
 from generators.digital.flow.physical import inventory
-from generators.digital.library import EULER_FIRST
+from generators.digital.flow.kit_select import uses_euler
 from generators.io.frame import Frame
 from generators.io.views import LIBRARY
 from generators.klayout.generate import load_tech
@@ -105,7 +105,7 @@ def run(out):
     shifted = deepcopy(fixture)
     shifted['blocks'][0]['gds'] = 'shifted-counter.gds'
     move_label(work/fixture['blocks'][0]['gds'], work/'shifted-counter.gds', 'q[0]', shift=5)
-    if kit_version(ROOT/'build/pdk/tech') >= EULER_FIRST:
+    if uses_euler(kit_version(ROOT/'build/pdk/tech')):
         # Use the routed OpenDB pin boxes recorded before the GDS is written.
         _, _, ports, counts = inventory(work/'counter/inventory.tsv')
         scale = counts['UNITS'] * Frame().inputs.dbu_nm / 1000

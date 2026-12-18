@@ -28,7 +28,7 @@ from generators.symbols import schematic
 from models.fit.thkox.ac13 import records
 from models.passive import varactor
 from models.passive.generate import Inputs as PassiveInputs
-from tools import boundary_fuzzer
+from tests import boundary_fuzzer
 from tools._receipt_io import canonical, stage_output, write_private_file
 from tools.strict_io import parse_strict_json, safe_path
 

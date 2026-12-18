@@ -6,10 +6,48 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from checks.digital.sram_ctrl import routed_spef as check
+from checks.digital.sram_ctrl import routed_spef as check, score, sta
+from generators.digital.flow.validate import MACRO_SCRIPTS
 from generators.digital.rcx import routed, spef
 from generators.klayout.generate import output_rules
 from tools import zpdk45_drc, zpdk45_lvs
+
+
+class BundleSourcesTests(unittest.TestCase):
+    def test_reads_and_stages_contained_regular_files(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        (root / 'nested').mkdir()
+        sources = score.Sources(root)
+        for path in ('ok.lib', 'nested/input', 'nested/input.lib_+-1'):
+            with self.subTest(path=path):
+                (root / path).write_bytes(b'input')
+                file = sources.read(path)
+                self.assertEqual(file.raw, b'input')
+                self.assertEqual(sta.quote(file.staged), '{inputs/' + file.sha + Path(path).suffix + '}')
+
+    def test_refuses_unsafe_or_missing_bundle_files(self):
+        work = Path(self.enterContext(TemporaryDirectory()))
+        bundle = work / 'bundle'
+        bundle.mkdir()
+        outside = work / 'outside.txt'
+        outside.write_text('outside')
+        (bundle / 'outside.lib').symlink_to(outside)
+        (bundle / 'outdir').symlink_to(work, target_is_directory=True)
+        (bundle / 'inside').mkdir()
+        (bundle / 'inside' / 'ok.lib').write_text('inside')
+        (bundle / 'inside.lib').symlink_to('inside/ok.lib')
+        (bundle / 'indir').symlink_to('inside', target_is_directory=True)
+        (bundle / 'loop.lib').symlink_to('loop.lib')
+        unsafe_suffix = 'bad.lib}\nputs INJECTED'
+        (bundle / unsafe_suffix).write_text('unsafe suffix')
+        sources = score.Sources(bundle)
+        for path in (None, '', 'bad\x00.lib', '../outside.txt', str(outside), 'inside/../inside/ok.lib',
+                     '.', 'inside', 'missing.lib', 'outside.lib', 'outdir/outside.txt', 'inside.lib',
+                     'indir/ok.lib', 'loop.lib', unsafe_suffix):
+            with self.subTest(path=path):
+                with self.assertRaises(score.Rejected) as rejected:
+                    sources.read(path)
+                self.assertEqual(rejected.exception.category, 'inventory')
 
 
 class PhysicalHandoffTests(unittest.TestCase):
@@ -54,6 +92,9 @@ class PhysicalHandoffTests(unittest.TestCase):
                     clock_pin='CLK', driver_instance='sram_clock', driver_net='sram_clk',
                     top_clock='clk', provenance='physical_route_only', pins={'CLK': 'sram_clk'},
                     floorplan='floorplan.tcl', power_grid='power.tcl', tracks='tracks.tcl')
+        for key in MACRO_SCRIPTS:
+            script = self.source / plan[key]
+            script.write_text(f'# {script.name}\n', encoding='utf-8')
         kit_inputs = {}
         for view in routed.MACRO_VIEWS:
             plan[view] = []

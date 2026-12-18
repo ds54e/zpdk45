@@ -18,6 +18,7 @@ from types import MappingProxyType
 
 from tools._receipt_io import read_file, trusted_parent
 from tools.release_closure import open_directory, safe_path
+from tools.strict_io import parse_strict_json
 
 ROOT = Path(__file__).resolve().parents[2]
 VAULT = ROOT / 'build' / 'holdout_vault'
@@ -80,8 +81,16 @@ def atomic_json(destination, data):
             pass
 
 
+def _holdout_name(value):
+    return isinstance(value, str) and 'holdout' in value.strip().casefold()
+
+
 def reject_excluded_path(path):
-    if any('holdout' in part.casefold() for part in path.parts):
+    # A checkout's location is independent of the names of its inputs.
+    path = Path(path).absolute()
+    if path.is_relative_to(ROOT):
+        path = path.relative_to(ROOT)
+    if any(_holdout_name(part) for part in path.parts):
         raise ValueError('holdout paths are excluded from training')
 
 
@@ -101,42 +110,86 @@ def training_bytes(path):
         return read_file(parent, source.name, limit=sys.maxsize - 1)
 
 
-def training_json(raw):
+def _holdout_tag(row):
+    return any(key.strip().casefold() in ('split', 'use', 'role') and _holdout_name(value)
+               for key, value in row.items())
+
+
+def training_json(raw, *, cube=False):
     """Remove excluded JSON values before decoding the training document."""
     text = raw.decode('utf-8')
     tokens = iter(TOKEN.finditer(text))
     parts, receipts = [], []
+    brackets = {'{': '}', '[': ']'}
     offset = 0
     for key in tokens:
-        if not key['colon'] or json.loads(key['string']) not in EXCLUDED:
+        if not key['colon']:
+            continue
+        name = json.loads(key['string']).strip().casefold()
+        if 'holdout' not in name:
             continue
         first = current = next(tokens, None)
         if first is None:
             raise ValueError('missing excluded JSON value')
-        depth = int(current[0] in ('{', '['))
-        while depth:
+        if first['colon'] or first[0] in (',', '}', ']', ':'):
+            raise ValueError('invalid excluded JSON value')
+        closing = [brackets[first[0]]] if first[0] in brackets else []
+        while closing:
             current = next(tokens, None)
             if current is None:
                 raise ValueError('unterminated excluded JSON value')
-            depth += int(current[0] in ('{', '[')) - int(current[0] in ('}', ']'))
-        if first[0] in (',', '}', ']', ':'):
-            raise ValueError('invalid excluded JSON value')
-        parts.extend((text[offset:first.start()], 'null'))
+            if current[0] in brackets:
+                closing.append(brackets[current[0]])
+            elif current[0] in ('}', ']') and current[0] != closing.pop():
+                raise ValueError('mismatched brackets in excluded JSON value')
+
+        # Preserve only the truth value of a row flag until its parent is known.
+        flag = False
+        if name in ('holdout', 'holdout_flag', 'is_holdout'):
+            if first[0] in brackets:
+                flag = bool(text[first.end():current.start()].strip())
+            elif first['string']:
+                flag = first['string'] != '""'
+            else:
+                flag = bool(parse_strict_json(first[0], 'holdout flag'))
+        parts.extend((text[offset:first.start()], 'true' if flag else 'null'))
         offset = current.end()
         receipts.append(digest(text[first.start():offset].encode()))
 
     def training_object(pairs):
         result = {}
         for key, value in pairs:
-            if key in EXCLUDED:
+            if _holdout_name(key):
+                if value:
+                    result['holdout'] = True
                 continue
             if key in result:
                 raise ValueError(f'duplicate training key {key}')
             result[key] = value
         return result
 
+    def keep_row(row):
+        if not isinstance(row, dict) or not (row.get('holdout') or _holdout_tag(row)):
+            return True
+        if cube:
+            # Vault indices refer to positions in the original cube files.
+            raise ValueError('holdout row is excluded from training')
+        return False
+
+    def clean(value):
+        if isinstance(value, dict):
+            value.pop('holdout', None)
+            for key, item in value.items():
+                value[key] = clean(item)
+        elif isinstance(value, list):
+            return [clean(row) for row in value if keep_row(row)]
+        return value
+
     parts.append(text[offset:])
-    return json.loads(''.join(parts), object_pairs_hook=training_object), tuple(receipts)
+    document = json.loads(''.join(parts), object_pairs_hook=training_object)
+    if cube and isinstance(document, dict):
+        keep_row(document)
+    return clean(document), tuple(receipts)
 
 
 def freeze(value):
@@ -178,21 +231,28 @@ def _cube(directory, stage, family, hashes, exclusions):
         raw = training_bytes(path)
         source = f'{stage}/{name}'
         hashes[source] = digest(raw)
-        if path.suffix.casefold() == '.json':
-            doc, receipts = training_json(raw)
+        is_csv = path.suffix.casefold() == '.csv'
+        if not is_csv:
+            doc, receipts = training_json(raw, cube=True)
             if receipts:
                 exclusions[source] = receipts
-            if isinstance(doc, dict):
+            rows = doc.get('rows', [doc]) if isinstance(doc, dict) else doc
+            if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+                raise ValueError(f'{source}: expected JSON cube row objects')
+            if isinstance(doc, dict) and 'rows' in doc:
                 defaults = {k: v for k, v in doc.items() if k != 'rows'}
-                rows = [defaults | row for row in doc['rows']]
-            else:
-                rows = doc
+                rows = [defaults | row for row in rows]
         else:
             rows = csv.DictReader(io.StringIO(raw.decode('utf-8')))
-            if not rows.fieldnames or EXCLUDED.intersection(rows.fieldnames):
+            headers = [field.strip().casefold() for field in rows.fieldnames or ()]
+            if not headers or any(map(_holdout_name, headers)):
                 raise ValueError(f'{source}: expected an unsplit training cube')
+            if len(set(headers)) != len(headers):
+                raise ValueError(f'{source}: duplicate CSV column')
         for index, row in enumerate(rows):
-            if any(row.get(key) == 'holdout' for key in ('split', 'use', 'role')):
+            invalid = (None in row or any(map(_holdout_name, row.values()))
+                       if is_csv else _holdout_tag(row))
+            if invalid:
                 raise ValueError(f'{source}: expected an unsplit training cube')
             device = row.get('family', row.get('device'))
             if device not in FAMILIES:
@@ -201,13 +261,15 @@ def _cube(directory, stage, family, hashes, exclusions):
                 records.append((source, index, row))
     if not records:
         raise ValueError(f'{stage} has no training cube rows for {family}')
+    if len(records) < 2:
+        raise ValueError(f'{stage} needs at least two rows to split training and holdout for {family}')
 
     # Stable ranking keeps the split independent of row values and fit seed.
     def split_key(index):
         source, position, _ = records[index]
         return digest(f'{family}/{source}:{position}'.encode()), source, position
 
-    excluded = set(sorted(range(len(records)), key=split_key)[:len(records) // 5])
+    excluded = set(sorted(range(len(records)), key=split_key)[:max(1, len(records) // 5)])
     VAULT.parent.mkdir(exist_ok=True)
     with open_directory(VAULT.parent) as parent:
         try:

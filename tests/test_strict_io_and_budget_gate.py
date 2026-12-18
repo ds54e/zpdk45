@@ -297,3 +297,32 @@ class BudgetTests(ScratchTest):
                   mock.patch.object(code_budget_gate.sys, 'stdout', SimpleNamespace(buffer=output))):
                 self.assertEqual(code_budget_gate.main(args), result)
             self.assertEqual(output.getvalue(), strict_io.canonical_json(too_many_tools))
+
+
+class RelativePathAndNoopHandlerTests(ScratchTest):
+    def test_open_directory_accepts_relative_paths_but_refuses_symlinks(self):
+        (self.root / 'sub_dir').mkdir()
+        (self.root / 'link').symlink_to(self.root / 'sub_dir')
+        old = os.getcwd()
+        self.addCleanup(os.chdir, old)
+        os.chdir(self.root)
+        for relative in (Path('sub_dir'), Path('.')):
+            with self.subTest(path=relative), strict_io._open_directory(relative) as fd:
+                self.assertEqual(os.fstat(fd).st_ino, os.stat(relative).st_ino)
+        for relative in (Path('link'), Path('link/.'), Path('link/child')):
+            with self.subTest(path=relative), self.assertRaises(OSError):
+                with strict_io._open_directory(relative):
+                    pass
+
+    def test_ast_audit_flags_noop_broad_handlers(self):
+        for body in ('...', "'ignored'", "'ignored'\n    pass", 'pass\n    ...'):
+            for kind in ('Exception', ''):
+                source = f'try:\n    read()\nexcept {kind}:\n    {body}\n'.replace('except :', 'except:')
+                with self.subTest(source=source):
+                    diagnostics = strict_io.strict_io_ast_audit([self.write('noop.py', source.encode())])
+                    self.assertEqual(len(diagnostics), 1, diagnostics)
+                    self.assertIn('broad exceptions with pass', diagnostics[0])
+        for source in ('try:\n    read()\nexcept ValueError:\n    ...\n',
+                       'try:\n    read()\nexcept Exception:\n    report()\n'):
+            with self.subTest(source=source):
+                self.assertEqual(strict_io.strict_io_ast_audit([self.write('ok.py', source.encode())]), [])

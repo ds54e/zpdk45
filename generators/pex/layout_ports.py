@@ -615,7 +615,17 @@ def read_layout_ports(gds, netlist, placement, *, report, root=ROOT, application
             snapshot = Path(folder) / 'layout.gds'
             shutil.copyfile(gds, snapshot)
             drawings, labels, pins = _read_gds(db, snapshot, inputs, schematic.reference['circuit'])
-            _require_lvs(snapshot, schematic.reference, report, application, timeout=timeout)
+            try:
+                _require_lvs(snapshot, schematic.reference, report, application, timeout=timeout)
+            except LayoutPortUnavailable:
+                from generators.klayout.manifest import executable
+
+                if not Path(application or executable('klayout')).expanduser().is_file():
+                    raise
+                # The native tool can abort on malformed taps. Report any placement error we can verify.
+                masks = {layer: _region(db, drawings[layer]).merged() for layer in DRAWING}
+                _match_placements(db, inputs, schematic, placements, drawings, masks)
+                raise
     except OSError as exc:
         raise LayoutPortUnavailable('could not access the saved layout inputs or LVS report') from exc
     masks = {layer: _region(db, drawings[layer]).merged() for layer in DRAWING}

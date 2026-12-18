@@ -245,6 +245,29 @@ def compare(pre, post, corner, pulse=PULSE):
     return result
 
 
+def corner_errors(rows):
+    """Compare native RC totals and each corresponding delay across corners."""
+    low, typ, high = (rows[corner] for corner in ('low', 'typ', 'high'))
+
+    def increasing(values):
+        return all(math.isfinite(value) for value in values) and values[0] < values[1] < values[2]
+
+    errors = []
+    for field in ('total_R_ohm', 'total_C_F'):
+        values = [row['extraction'][field] for row in (low, typ, high)]
+        if not increasing(values):
+            errors.append(f'{field}: requires low < typ < high, got {values}')
+    edges = [row['transitions'] for row in (low, typ, high)]
+    if not edges[0] or len({len(leg) for leg in edges}) != 1:
+        errors.append('delay corners have missing or unequal transition counts')
+        return errors
+    for index, transitions in enumerate(zip(*edges, strict=True), 1):
+        values = [row['delta_ps'] for row in transitions]
+        if len({row['output_edge'] for row in transitions}) != 1 or not increasing(values):
+            errors.append(f'delta_ps transition {index}: requires matching edges and low < typ < high, got {values}')
+    return errors
+
+
 def completed_rows(status, log, version):
     if status:
         raise ValueError(f'ngspice exited with status {status}')
@@ -342,6 +365,8 @@ def extract(case, work, corner, kit, inputs):
     return path, dict(
         wall_seconds=elapsed, resistor_count=report['resistor_count'],
         capacitor_count=len(deck.capacitors), out_to_drain_ohm=resistance, out_to_vss_F=capacitance,
+        total_R_ohm=math.fsum(row[3] for row in netlist_oracle.elements(deck.text, 'R')),
+        total_C_F=math.fsum(deck.capacitors.values()),
     ), deck.text.encode()
 
 
@@ -482,6 +507,7 @@ def run(work):
         replay_usage(work, case, kit, version)
     errors = [f'{corner} wire comparison: {", ".join(row["failures"])}'
               for corner, row in measurements['corners'].items() if row['failures']]
+    errors.extend(corner_errors(measurements['corners']))
     if measurements['restored']['failures']:
         errors.append('restored typical wire comparison failed')
     errors.extend(f'{name} control was accepted'

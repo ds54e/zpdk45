@@ -7,6 +7,7 @@ from functools import reduce
 from itertools import combinations
 from operator import getitem
 import json
+import os
 from pathlib import Path
 import random
 import shutil
@@ -18,15 +19,263 @@ from unittest.mock import patch
 import numpy as np
 
 from checks.common import single_thread_env
+from generators.klayout import pdk, release
+from generators.klayout.manifest import executable
 from generators.klayout.set_version import copy_checkout
+from generators.pcells import zpdk45_pcells
 from generators.pcells.passive import ROOT, PassiveInputs, _mom_plan
 from generators.pex.capacitance import Shape, extract
 from generators.pex.coefficients import Coefficients
 from generators.pex.field_solver import Rectangle, graded_axis, solve
+from generators.pex.generate import install_corners
 from generators.pex.rules import load_stack
 from generators.pcells.zpdk45_pcells import ParasiticOwnershipLedger, cap_mom_v40, res_poly_hr
 from tools.zpdk45_pdn_synth import PORTS, _solve_kcl, synthesize, verify_zpdn
 from generators.pcells.res_poly_hr_spec import load_res_poly_hr_spec, write_res_poly_hr_json
+
+
+def pinned_ngspice():
+    """Return the ngspice under TOOLS_PREFIX/bin, ignoring any copy on PATH."""
+    path = executable('ngspice')
+    return path if os.access(path, os.X_OK) and Path(path).is_file() else None
+
+
+class PinnedNgspiceSelection(unittest.TestCase):
+    TEST = 'tests.test_v40_passives_and_pdn_synth.Contracts.test_resistor_local_nominal_temperature'
+
+    def prefix(self, with_ngspice):
+        prefix = Path(self.enterContext(tempfile.TemporaryDirectory()))/'tools with space'
+        (prefix/'bin').mkdir(parents=True)
+        if with_ngspice:
+            tool = prefix/'bin/ngspice'
+            tool.write_text('#!/bin/sh\nexit 0\n')
+            tool.chmod(0o755)
+        return prefix
+
+    def test_resolves_from_prefix_and_ignores_path(self):
+        prefix = self.prefix(True)
+        decoy = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (decoy/'ngspice').write_text('#!/bin/sh\nexit 0\n')
+        (decoy/'ngspice').chmod(0o755)
+        with patch.dict(os.environ, TOOLS_PREFIX=str(prefix), PATH=str(decoy)):
+            self.assertEqual(pinned_ngspice(), str(prefix/'bin/ngspice'))
+        empty = self.prefix(False)
+        with patch.dict(os.environ, TOOLS_PREFIX=str(empty), PATH=str(decoy)):
+            self.assertIsNone(pinned_ngspice())
+
+    def probe(self, mode, prefix):
+        env = dict(os.environ, TOOLS_PREFIX=str(prefix), PYTHONDONTWRITEBYTECODE='1')
+        env.pop('ZPDK45_TEST_MODE', None)
+        if mode:
+            env['ZPDK45_TEST_MODE'] = mode
+        return subprocess.run([sys.executable, '-B', '-m', 'unittest', '-v', self.TEST], cwd=ROOT, env=env,
+                              capture_output=True, text=True, timeout=120)
+
+    def test_mode_selection(self):
+        empty = self.prefix(False)
+        fast = self.probe('fast', empty)
+        self.assertEqual(fast.returncode, 0, fast.stderr)
+        self.assertIn('skipped', fast.stderr)
+        self.assertIn('requires pinned ngspice', fast.stderr)
+        full = self.probe('full', empty)
+        self.assertNotEqual(full.returncode, 0)
+        self.assertIn('Pinned ngspice is missing', full.stderr)
+        loose = self.probe(None, empty)
+        self.assertEqual(loose.returncode, 0, loose.stderr)
+        self.assertIn('Pinned ngspice is missing', loose.stderr)
+
+
+class PassivePCellLibrary(unittest.TestCase):
+    def project(self, selected=(6, 0)):
+        kit = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        pdk.install_inputs(kit, release.Projection(selected=selected))
+        return kit
+
+    def check_registered_variants(self, kit, *, kit_version=None):
+        import klayout.db as db
+
+        library = zpdk45_pcells.register(db, kit, kit_version=kit_version)
+        contracts = zpdk45_pcells.contracts(kit, kit_version=kit_version)
+        devices = ('res_poly_hr', 'cap_mom_v40')
+        self.assertTrue(set(devices) <= set(library.layout().pcell_names()))
+        self.assertTrue(set(devices).isdisjoint(library.declarations))
+        for device in devices:
+            corner = contracts[device]['parameters']['corner']
+            self.assertEqual(tuple(corner['values']), ('low', 'typ', 'high'))
+            self.assertEqual(corner['default'], 'typ')
+        self.assertEqual(contracts['cap_mom_v40']['connections'], contracts['cap_mom']['connections'])
+        self.assertEqual({key: value for key, value in contracts['cap_mom_v40']['parameters'].items()
+                          if key != 'corner'}, contracts['cap_mom']['parameters'])
+
+        initial_res = dict(W=100, L=500, corner='typ')
+        explicit_res = dict(W=250, L=1200, corner='high')
+
+        def minimum(bottom, top):
+            return int(PassiveInputs(kit, bottom, top).resolve({'mom_minimum': True}))
+
+        initial_mom = dict(bottom='metal1', top=2, fingers=2, L=minimum('metal1', 2), corner='typ')
+        explicit_mom = dict(bottom='metal2', top=4, fingers=4, L=8000, corner='low')
+        variants = []
+        for generate, params, expected in (
+                (res_poly_hr, {}, initial_res), (res_poly_hr, explicit_res, explicit_res),
+                (cap_mom_v40, {}, initial_mom), (cap_mom_v40, explicit_mom, explicit_mom),
+                (cap_mom_v40, dict(bottom='metal4'),
+                 dict(bottom='metal4', top=5, fingers=2, L=minimum('metal4', 5), corner='typ'))):
+            with self.subTest(device=generate.__name__, parameters=params):
+                layout = db.Layout()
+                layout.dbu = library.layout().dbu
+                cell = zpdk45_pcells.create(layout, generate.__name__, params)
+                self.assertEqual(cell.pcell_parameters_by_name(), expected)
+                rectangles = generate(root=kit, kit_version=kit_version, **expected).geometry.rectangles
+                bounds = db.Box()
+                expected_shapes = []
+                for r in rectangles:
+                    coords = (r.x1, r.y1, r.x2, r.y2)
+                    self.assertTrue(all(type(value) is int for value in coords))
+                    bounds += db.Box(*coords)
+                    expected_shapes.append((r.layer, r.datatype, *coords))
+                drawn = []
+                for index in layout.layer_indexes():
+                    info = layout.get_info(index)
+                    for shape in cell.shapes(index).each():
+                        self.assertTrue(shape.is_box())
+                        box = shape.box
+                        drawn.append((info.layer, info.datatype, box.left, box.bottom, box.right, box.top))
+                self.assertTrue(drawn)
+                self.assertCountEqual(drawn, expected_shapes)
+                self.assertEqual(cell.bbox(), bounds)
+                variants.append((generate.__name__, params, expected, sorted(expected_shapes)))
+        return variants
+
+    def test_checkout_variants_match_python_geometry(self):
+        import klayout.db as db
+
+        config = json.loads((ROOT/'tech/kit.json').read_text())
+        self.assertIn('components', config)
+        self.check_registered_variants(ROOT, kit_version=(6, 0))
+
+        def check_disabled(kit, *, kit_version=None):
+            library = zpdk45_pcells.register(db, kit, kit_version=kit_version)
+            layout = db.Layout()
+            layout.dbu = library.layout().dbu
+            for device in ('res_poly_hr', 'cap_mom_v40'):
+                self.assertNotIn(device, zpdk45_pcells.contracts(kit, kit_version=kit_version))
+                self.assertNotIn(device, library.layout().pcell_names())
+                self.assertRaisesRegex(ValueError, 'Unknown device', zpdk45_pcells.create, layout, device, {})
+            self.assertEqual(layout.cells(), 0)
+
+        if release.kit_version() < (6, 0):
+            check_disabled(ROOT)
+        source = copy_checkout(ROOT, Path(self.enterContext(tempfile.TemporaryDirectory()))/'source')
+        marker = source/'tech/kit.json'
+        config['selectable_versions'] = ['5.5', '6.0']
+        marker.write_text(json.dumps(dict(config, version='6.0')))
+        check_disabled(source, kit_version=(5, 5))
+        self.check_registered_variants(source)
+        marker.write_text(json.dumps(dict(config, version='5.5')))
+        check_disabled(source)
+
+    def test_registered_variants_match_python_geometry(self):
+        kit = self.project()
+        install_corners(kit, selected=(6, 0), owner=release.checkout_ownership().files['tech/extraction_corners.json'])
+        variants = self.check_registered_variants(kit)
+        (kit/'variants.json').write_text(json.dumps(variants))
+        macro = kit/'passive_pcells.py'
+        macro.write_text("""import json
+from pathlib import Path
+import sys
+import pya as db
+root = Path.cwd()
+sys.path.insert(0, str(root))
+from generators.pcells import zpdk45_pcells as api
+assert Path(api.__file__).is_relative_to(root)
+library = api.register(db, root)
+for name, params, resolved, boxes in json.loads((root/'variants.json').read_text()):
+    for raw in (False, True):
+        layout = db.Layout()
+        layout.dbu = library.layout().dbu
+        cell = (layout.create_cell(name, 'ZPDK45', resolved if params else {}) if raw
+                else api.create(layout, name, params))
+        drawn = []
+        for index in layout.layer_indexes():
+            info = layout.get_info(index)
+            for shape in cell.shapes(index).each():
+                assert shape.is_box(), (name, params, raw)
+                box = shape.box
+                drawn.append([info.layer, info.datatype, box.left, box.bottom, box.right, box.top])
+        assert drawn and sorted(drawn) == boxes, (name, params, raw)
+print('Passive PCell boxes match')
+""")
+        completed = subprocess.run([executable('klayout'), '-b', '-r', str(macro)], cwd=kit,
+                                   env=single_thread_env(extra={'QT_QPA_PLATFORM': 'offscreen',
+                                       'KLAYOUT_HOME': str(kit/'settings'), 'PYTHONDONTWRITEBYTECODE': '1'}),
+                                   capture_output=True, text=True, timeout=60)
+        self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+        self.assertIn('Passive PCell boxes match', completed.stdout, completed.stderr)
+
+    def test_invalid_parameters_leave_layout_empty(self):
+        import klayout.db as db
+
+        kit = self.project()
+        library = zpdk45_pcells.register(db, kit)
+        contracts = zpdk45_pcells.contracts(kit)
+        for device, cases in (
+                ('res_poly_hr', dict(unknown=1, W=95, L=200005, corner='slow')),
+                ('cap_mom_v40', dict(unknown=1, W=100, L=50005, corner='slow', bottom='metal9', top=1, fingers=1))):
+            for name, value in cases.items():
+                with self.subTest(device=device, parameter=name):
+                    layout = db.Layout()
+                    layout.dbu = library.layout().dbu
+                    message = name if name in contracts[device]['parameters'] else 'Unknown parameter'
+                    with self.assertRaisesRegex(ValueError, f'(?i){message}'):
+                        zpdk45_pcells.create(layout, device, {name: value})
+                    self.assertEqual(layout.cells(), 0)
+
+    def test_projected_kits_register_passive_variants_starting_at_60(self):
+        import klayout.db as db
+
+        script = """from pathlib import Path
+import sys
+from unittest import TestCase
+import klayout.db as db
+root = Path.cwd()
+sys.path.insert(0, str(root))
+from generators.pcells import zpdk45_pcells
+assert Path(zpdk45_pcells.__file__).is_relative_to(root)
+library = zpdk45_pcells.register(db, root)
+names = set(library.layout().pcell_names())
+assert 'cap_mom' in names
+layout = db.Layout()
+layout.dbu = library.layout().dbu
+contracts = zpdk45_pcells.contracts(root)
+enabled = sys.argv[1] == 'enabled'
+for device in ('res_poly_hr', 'cap_mom_v40'):
+    assert (device in names) == (device in contracts) == enabled
+    assert device not in library.declarations
+    if not enabled:
+        with TestCase().assertRaisesRegex(ValueError, 'Unknown device'):
+            zpdk45_pcells.create(layout, device, {})
+assert layout.cells() == 0
+"""
+        for selected in ((3, 0), (4, 0), (4, 5), (5, 0), (5, 5), (6, 0), (6, 1)):
+            with self.subTest(selected=selected):
+                kit = self.project(selected)
+                enabled = selected >= (6, 0)
+                flag = 'enabled' if enabled else 'disabled'
+                subprocess.run([sys.executable, '-I', '-B', '-c', script, flag], cwd=kit, check=True)
+                library = zpdk45_pcells.register(db, kit)
+                names = set(library.layout().pcell_names())
+                self.assertEqual(names & {'res_poly_hr', 'cap_mom_v40'},
+                                 {'res_poly_hr', 'cap_mom_v40'} if enabled else set())
+                if selected == (6, 0):
+                    spec = kit/'generators/pcells/res_poly_hr_spec.py'
+                    original = spec.read_text()
+                    changed = original.replace("'min': 100, 'max': 5000", "'min': 200, 'max': 5000", 1)
+                    self.assertNotEqual(original, changed)
+                    spec.write_text(changed)
+                    with self.assertRaisesRegex(ValueError, 'incompatible res_poly_hr specification'):
+                        zpdk45_pcells.register(db, kit)
+
 
 def budget(currents=(10, 6, 3), limits=(7, 6, 5), *, width=100, height=100):
     return dict(die=dict(width_um=width, height_um=height),
@@ -124,18 +373,23 @@ with TestCase().assertRaises(ValueError):
         self.assertRaisesRegex(ValueError, 'sblk', res_poly_hr, W=100, L=500, root=root)
         self.assertEqual(json.loads(self.exclusive(write_res_poly_hr_json, root/'spec.json')), load_res_poly_hr_spec())
 
-    @unittest.skipUnless(shutil.which('ngspice'), 'Live resistor check needs ngspice on PATH')
+    @unittest.skipIf(os.environ.get('ZPDK45_TEST_MODE') == 'fast', 'requires pinned ngspice 44.2')
     def test_resistor_local_nominal_temperature(self):
+        ngspice = pinned_ngspice()
+        if ngspice is None and os.environ.get('ZPDK45_TEST_MODE') != 'full':
+            self.skipTest('Pinned ngspice is missing from TOOLS_PREFIX/bin')
+        self.assertIsNotNone(ngspice, 'Pinned ngspice is missing from TOOLS_PREFIX/bin')
         device = res_poly_hr(W=1000, L=100000)
         deck = ('Resistor temperature regression\n'+device.spice()+
                 'X1 a 0 0 res_poly_hr\nV1 a 0 1\n.option tnom=50\n.temp 85\n.control\nop\nprint -i(V1)\nquit\n.endc\n.end\n')
-        run = subprocess.run(['ngspice', '-b'], input=deck, cwd=self.enterContext(tempfile.TemporaryDirectory()),
+        run = subprocess.run([ngspice, '-b'], input=deck, cwd=self.enterContext(tempfile.TemporaryDirectory()),
                              env=single_thread_env(), check=True, stdout=subprocess.PIPE, text=True)
         measured = float(run.stdout.split('-i(v1) =')[1].split()[0])
         self.assertAlmostEqual(measured*device.model.resistance_at(85), 1, places=6)
 
     def test_mom_fields_and_esr(self):
-        low, typ, high = (cap_mom_v40(fingers=8, L=8000, corner=c) for c in ('low', 'typ', 'high'))
+        low, typ, high = (cap_mom_v40(fingers=8, L=8000, corner=c, kit_version=(4, 0))
+                          for c in ('low', 'typ', 'high'))
         rows = {r.get('layer', r.get('via_layer')): r for r in load_stack()['rows']}
         self.assertAlmostEqual(high.model.esr_n_ohm/nodal_esr(PassiveInputs(ROOT, 'metal1', 5), rows), 1, places=12)
         model_caps = [typ.model.bottom_p_f, typ.model.bottom_n_f]
@@ -187,6 +441,23 @@ with TestCase().assertRaises(ValueError):
                 np.testing.assert_array_equal(z, np.add(row['R_metal_ohm'], row['R_via_ohm']))
                 self.assertTrue(all(v <= spec['domains'][p]['ir_max_mv'] for p, v in row['ir_drop_mv'].items()))
 
+    def test_pdn_tall_dies_keep_supply_and_return_compact(self):
+        for height, max_vss in ((400, 3500), (1000, 15000)):
+            with self.subTest(height_um=height):
+                report = synthesize(budget((25, 0.5, 0.5), (80,)*3, width=200, height=height))
+                verify_zpdn(report)
+                widths = {name: rail['widths_nm']['metal10'] for name, rail in report['rails'].items()}
+                self.assertLessEqual(sum(widths.values()), 6500)
+                self.assertLessEqual(widths['VSS'], max_vss)
+
+    def test_pdn_compact_die_accepts_single_cut_end_arrays(self):
+        report = synthesize(budget((1,)*3, (50,)*3, width=4.5, height=15))
+        verify_zpdn(report)
+        single_cut = {'rows': 1, 'columns': 1}
+        for name, rail in report['rails'].items():
+            with self.subTest(rail=name):
+                self.assertEqual(rail['via_arrays']['via9'], {'pad': single_cut, 'load': single_cut})
+
     def test_pdn_layer_specific_widths(self):
         spec = budget((0.1,)*3, (0.33,)*3, width=80, height=10)
         report = synthesize(spec)
@@ -222,6 +493,10 @@ with TestCase().assertRaises(ValueError):
                 self.assertLessEqual(solve.call_count, 6 if limit == 0.01 else 160)
 
     def test_pdn_negative_controls(self):
+        with self.assertRaisesRegex(ValueError, 'IR/EM budgets'):
+            synthesize(budget((1000,)*3, (50,)*3, width=4.5, height=15))
+        with self.assertRaisesRegex(ValueError, 'metal area'):
+            synthesize(budget((1,)*3, (50,)*3, width=4.5, height=8))
         narrow = synthesize(budget(limits=(25,)*3, height=14))
         self.assertEqual(narrow['rails']['VDDC']['via_arrays']['via9']['pad'], dict(rows=1, columns=2))
         short = synthesize(budget(width=5, height=16, limits=(1.7,)*3))

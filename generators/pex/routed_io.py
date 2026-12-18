@@ -13,7 +13,7 @@ from pathlib import Path
 import shutil
 from tempfile import TemporaryDirectory
 
-from generators.klayout import lvs, routed_io
+from generators.klayout import lvs, release, routed_io
 from generators.pcells.tapvia import Inputs
 from generators.pex import extract, layout_ports, layout_rc, spice_writer, thkox
 from generators.pex.rules import NETLIST_BYTE_LIMIT
@@ -46,12 +46,9 @@ def field_references(reference, assignments):
     return result
 
 
-def technology(corner):
-    tech = spice_writer.metal_technology()
-    factors = {'conductor': float(corner.metal_sheet_r_multiplier),
-               'via': float(corner.via_r_per_cut_multiplier)}
-    return {**tech, 'layers': {name: {**layer, 'resistance': layer['resistance'] * factors[layer['type']]}
-                               for name, layer in tech['layers'].items()}}
+def technology(corner, kit=ROOT):
+    tech = spice_writer.metal_technology(layout_rc.kit_technology(kit))
+    return layout_rc.scaled_technology(tech, corner, tech['layers'])
 
 
 def read_masks(db, path, cell, inputs, tech, expected):
@@ -75,12 +72,17 @@ def read_masks(db, path, cell, inputs, tech, expected):
         index = layer_index('label')
         if index is None:
             continue
-        for shape in top.shapes(index).each():
-            text = shape.text
+        shapes = top.begin_shapes_rec(index)
+        while not shapes.at_end():
+            shape = shapes.shape()
+            if not shape.is_text():
+                raise ValueError(f'{name}.label must contain only text')
+            text = shape.text.transformed(shapes.trans())
             if text.string in labels or text.x % inputs.grid or text.y % inputs.grid:
                 raise ValueError('Expected one on-grid metal label per IO route')
             rect = layout_ports._label_rect(db, masks[name], text.x, text.y, int(inputs.grid))
             labels[text.string] = dict(net=text.string, layer=name, rect=rect)
+            shapes.next()
     if labels.keys() != set(expected):
         raise ValueError('Metal labels must exactly identify the schematic nets')
     return masks, labels
@@ -140,6 +142,14 @@ def core_junctions(db, island, region, dbu_nm, wrapper):
     return db.Region(sides[0]), db.Region(sides[1]), width, length
 
 
+def well_tap(active, gates, masks, item, well):
+    """Majority-carrier tap diffusion in a well, excluding every gated or junction island."""
+    tap = active.not_interacting(gates).overlapping(well) & masks[item['opposite_implant']]
+    if tap.is_empty():
+        raise ValueError('IO device requires a well tap')
+    return tap
+
+
 def drawn_devices(db, masks, nets, inputs, spec, oxide):
     metal1 = {name: geo['metal1'] for name, geo in nets.items() if 'metal1' in geo}
     active, poly, contacts = (masks[name] for name in ('active', 'poly', 'contact'))
@@ -167,7 +177,7 @@ def drawn_devices(db, masks, nets, inputs, spec, oxide):
         model, = matches
         island = active.overlapping(region)
         well = masks[host['well']].overlapping(region)
-        tap = active.overlapping(well) - island
+        tap = well_tap(active, gates, masks, host, well)
         if model == host['class_by_marker'].get(oxide):
             drain, source, width, length = thkox.junctions(
                 db, thkox.only_box(island, 'channel island'), gate.bbox(), thkox.only_box(tap, 'well tap'))
@@ -180,11 +190,23 @@ def drawn_devices(db, masks, nets, inputs, spec, oxide):
         yield instance(model, params, dict(D=drain, G=poly.overlapping(region), S=source, B=tap))
 
     for resistor in body.each_merged():
-        box = thkox.only_box(db.Region(resistor), 'resistor body')
-        endpoints = list(poly_wire.interacting(db.Region(resistor)).each())
+        region = db.Region(resistor)
+        box = thkox.only_box(region, 'resistor body')
+        endpoints = list(poly_wire.interacting(region).each())
         if len(endpoints) != 2:
             raise ValueError('IO resistor requires two conducting poly ends')
-        horizontal = any(end.bbox().right == box.left for end in endpoints)
+        body_edges = region.edges()
+        # A lead can jog past the body. Only shared edge segments locate its terminal.
+        first, second = (
+            {('x', edge.p1.x) if edge.dx() == 0 else ('y', edge.p1.y)
+             for edge in (db.Region(end).edges() & body_edges).each()}
+            for end in endpoints)
+        axes = [axis for axis, lo, hi in (('x', box.left, box.right), ('y', box.bottom, box.top))
+                if ((axis, lo) in first and (axis, hi) in second
+                    or (axis, hi) in first and (axis, lo) in second)]
+        if len(axes) != 1:
+            raise ValueError('IO resistor ends must abut opposite edges along one axis')
+        horizontal = axes[0] == 'x'
         width, length = (box.height(), box.width()) if horizontal else (box.width(), box.height())
         yield instance('res_poly', dict(W=width*inputs.dbu_nm, L=length*inputs.dbu_nm),
                        dict(zip('AB', map(db.Region, endpoints))))
@@ -196,7 +218,7 @@ def drawn_devices(db, masks, nets, inputs, spec, oxide):
             junction = db.Region(polygon)
             box = thkox.only_box(junction, 'diode junction')
             well = masks[diode['well']].overlapping(junction)
-            tap = active.overlapping(well) - junction
+            tap = well_tap(active, gates, masks, diode, well)
             width, length = sorted((box.width()*inputs.dbu_nm, box.height()*inputs.dbu_nm))
             yield instance(model, dict(W=width, L=length),
                            {diode['junction_terminal']: junction, diode['well_terminal']: tap})
@@ -240,7 +262,7 @@ def bind_devices(drawn, expected, specs):
     return result
 
 
-def wire_capacitances(db, nets, masks, tech, assignments, corner, section_limit, store):
+def wire_capacitances(db, nets, masks, tech, assignments, corner, section_limit, store, kit=ROOT):
     # Keep terminal poly as a field conductor. The compact models own
     # junction capacitance and the resistor body stays inside its device.
     field = {name: dict(geo) for name, geo in nets.items()}
@@ -256,13 +278,16 @@ def wire_capacitances(db, nets, masks, tech, assignments, corner, section_limit,
         field[owners[0]].setdefault('poly', db.Region()).insert(shape)
         count += 1
     request = spice_writer.region_request(field, masks['active'], count, tech, FIELD_PLANE,
-                                          ROOT, section_limit)
-    solved, = spice_writer.solve_field_requests([request], ROOT, store)
+                                          kit, section_limit)
+    solved, = layout_rc.solve_field(kit, spice_writer.solve_field_requests, [request], kit, store)
     report = solved['report']
-    if report['notices']:
+    # From 6.0 the present model reports shadowing and comb advisories under
+    # their own key. Notices keep their earlier meaning and stay fatal for
+    # releases that predate the advisory key.
+    if report['notices'] and tuple(request.get('kit_version', ())) < (6, 0):
         raise ValueError(', '.join(report['notices']))
     caps, field_terms = bind_capacitances(layout_rc.scale_capacitances(solved['caps'], corner), assignments)
-    return caps, field_terms, report['distinct_sections']
+    return caps, field_terms, report
 
 
 def bind_capacitances(records, assignments):
@@ -271,6 +296,8 @@ def bind_capacitances(records, assignments):
     field_terms = {}
     for record in records:
         a, b, value = (record[key] for key in ('a', 'b', 'farads'))
+        if not math.isfinite(value) or value <= 0:
+            raise ValueError('Missing or invalid IO wire capacitance')
         if FIELD_PLANE in (a, b):
             a = b if a == FIELD_PLANE else a
             b = assignments[a]
@@ -291,7 +318,7 @@ def extract_rc(job, db):
     reference = routed_io.read_reference(source.read_text(), job['cell'], kit)
     inputs = Inputs(kit)
     doc = lvs.load_tech(kit/'tech')
-    tech = technology(corner)
+    tech = technology(corner, kit)
     masks, anchors = read_masks(db, job['layout'], job['cell'], inputs, tech, reference.nets)
     nets = route_regions(masks, anchors, tech)
     spec = lvs.device_specification(doc)['devices']
@@ -300,21 +327,27 @@ def extract_rc(job, db):
                            reference.specification['devices'], spec)
     bindings = dict(cell=job['cell'], pins=reference.pins, nets=anchors, instances=devices)
     ports = layout_rc.wire_ports(bindings)
-    networks = {name: spice_writer.native_network(geo, ports[name], tech) for name, geo in nets.items()}
+    version = release.kit_version(kit/'tech')
+    networks = {name: spice_writer.native_network(geo, ports[name], tech, kit_version=version)
+                for name, geo in nets.items()}
     resistor_count = sum(len(edges) for edges, _ in networks.values())
     if not resistor_count:
         raise ValueError('Missing IO wire resistance')
-    caps, field_terms, sections = wire_capacitances(db, nets, masks, tech, job['field_references'],
-                                                   corner, job['section_limit'], job['section_store'])
+    caps, field_terms, field_report = wire_capacitances(
+        db, nets, masks, tech, job['field_references'], corner, job['section_limit'], job['section_store'], kit)
     deck_corner = replace(corner, selector=job['requested_corner'])
     text = layout_rc.render(bindings, networks, caps, deck_corner, kit, passive_models=routed_io.PASSIVES)
     drawn_layers = [name for name in tech['layers'] if not masks[name].is_empty()]
     report = dict(rc_corner=job['requested_corner'], stack_corner=corner.selector,
                   pins=reference.pins, field_references=job['field_references'],
                   field_capacitance_F=field_terms,
-                  resistor_count=resistor_count, capacitor_count=len(caps), sections=sections,
+                  resistor_count=resistor_count, capacitor_count=len(caps), sections=field_report['distinct_sections'],
                   wire_layers=drawn_layers, junction_capacitor_count=0,
                   capacitance='Lumped wire coupling and assigned field-plane capacitance')
+    if field_report['notices']:
+        report['notices'] = field_report['notices']
+    if field_report.get('advisories'):
+        report['advisories'] = field_report['advisories']
     spice_writer.write_text(job['output'], text, report)
     return report
 
@@ -361,7 +394,7 @@ def run(layout, cell, netlist, output, application, section_limit, section_store
         references = field_references(reference, assignments)
         try:
             with redirect_stdout(io.StringIO()):
-                status = routed_io.compare(gds, source, comparison, app, cell, kit=kit)
+                status = routed_io.compare(gds, source, comparison, app, cell, kit=kit, timeout=timeout)
         except CLIError as exc:
             raise ValueError(f'Routed IO LVS: {exc}') from exc
         if status:

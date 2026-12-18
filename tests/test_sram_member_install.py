@@ -9,10 +9,15 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
+from checks.sram.abstract import check as abs_check
+from checks.sram.functional.scoreboard import replay_samples
 from checks.sram.timing.check import _release_kit, _write_fixtures, _write_synthetic_release
 from generators.digital.liberty.record import digest
-from generators.sram import install
-from generators.sram.contract import resolve_member
+from generators.klayout.release import kit_version
+from generators.pcells.tapvia import Inputs
+from generators.sram import install, lef
+from generators.sram.contract import _load_contract, resolve_member
+from generators.sram.core.layout import OUTLINE_LAYER
 from generators.sram.liberty_release import SYNTHETIC
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -27,6 +32,52 @@ def contents(path):
     if path.is_file():
         return path.read_bytes()
     return {entry.relative_to(path): entry.read_bytes() if entry.is_file() else None for entry in path.rglob('*')}
+
+def waveform(clock, pin_levels, *, data='0p 0', rise=200, fall=700):
+    return dict(period_ps=1000, clock_rise_ps=rise, clock_fall_ps=fall,
+                normalized_sources=[f'Vclk clk 0 PWL({clock})', f'Vd0 d0 0 PWL({data})',
+                                    'Vcs cs 0 PWL(0p 1)', 'Vwe we 0 PWL(0p 1)',
+                                    *(f'V{node} {node} 0 PWL(0p 0)' for node in ('a0', 'a1', 'd1'))],
+                sampled_pin_levels=pin_levels)
+
+
+class SramWaveformReplay(unittest.TestCase):
+    def test_period_end_belongs_to_the_next_cycle(self):
+        contract = resolve_member(LEGACY)
+        clock = '0p 0 190p 0 210p 1 690p 1 710p 0'
+        first = [1, 1, 1, 0, 0, 0, 0, None, None, 1, 0]
+        second = [1, 1, 1, 0, 0, 0, 1, None, None, 1, 0]
+        data = '0p 0 990p 0 1010p 1'
+        with self.assertRaisesRegex(ValueError, '^SRAM waveform extends beyond the exported cycles$'):
+            list(replay_samples(contract, waveform(clock, [first], data=data)))
+
+        clock += ' 1190p 0 1210p 1 1690p 1 1710p 0'
+        samples = list(replay_samples(contract, waveform(clock, [first, second], data=data)))
+        self.assertEqual([(sample.cycle, sample.phase, sample.access.data) for sample in samples], [
+            (0, 'pin transition', 0), (0, 'sample edge', 0), (0, 'pin transition', 0), (0, 'settled', 0),
+            (1, 'pin transition', 1), (1, 'sample edge', 1), (1, 'pin transition', 1), (1, 'settled', 1),
+        ])
+
+    def test_falling_edge_requires_clock_to_fall_before_it_rises(self):
+        data = json.loads(resolve_member(LEGACY).raw)
+        data['sample']['edge'] = 'falling'
+        data['timing']['propagation'][0]['type'] = 'falling_edge'
+        data['timing']['input_check_types'] = ['setup_falling', 'hold_falling']
+        contract = _load_contract(json.dumps(data).encode('ascii'))
+        clock = '0p 1 190p 1 210p 0 690p 0 710p 1'
+        pins = [0, 1, 1, 0, 0, 0, 0, None, None, 1, 0]
+        export = waveform(clock, [pins], rise=700, fall=200)
+        samples = list(replay_samples(contract, export))
+        self.assertEqual([(sample.phase, sample.clock) for sample in samples],
+                         [('pin transition', 1), ('sample edge', 0), ('pin transition', 1), ('settled', 1)])
+        self.assertEqual(samples[-1].sampled_access, samples[1].access)
+
+        with self.assertRaisesRegex(ValueError, '^Invalid exported clock timing$'):
+            list(replay_samples(contract, export | {'clock_rise_ps': 100}))
+        with self.assertRaisesRegex(ValueError, 'waveform differs from exported clock timing'):
+            reversed_clock = '0p 0 190p 0 210p 1 690p 1 710p 0'
+            list(replay_samples(contract, waveform(reversed_clock, [[1, *pins[1:]]], rise=700, fall=200)))
+
 
 class SramMemberInstall(unittest.TestCase):
     @classmethod
@@ -175,6 +226,37 @@ class SramMemberInstall(unittest.TestCase):
         layout.write(str(gds))
         self.rebind_view(gds)
         self.narrow_refused(re.escape(name) + r': label on layer .* differs')
+
+    def test_lef_checker_preserves_stepped_metal_runs(self):
+        import klayout.db as db
+
+        contract = resolve_member(LEGACY)
+        inputs = Inputs(self.kit)
+        library = self.kit / LEGACY_LIBRARY
+        layout = db.Layout()
+        layout.read(str(library / f'gds/{LEGACY}.gds'))
+        spec = inputs.layers['metal6']
+        metal = layout.top_cell().shapes(layout.layer(spec['gds_layer'], spec['purposes']['drawing']))
+        x, y = abs_check.STEPPED_RAIL_ORIGIN
+        # Also double the metal1 coupon to exercise the wider metal6 spacing rule.
+        wide_y = y + 1000
+        for left, bottom, right, top in abs_check.STEPPED_RAIL_PIECES:
+            metal.insert(db.Box(x + left, y + bottom, x + right, y + top))
+            metal.insert(db.Box(x + 2 * left, wide_y + 2 * bottom, x + 2 * right, wide_y + 2 * top))
+        gds = self.scratch / 'stepped.gds'
+        layout.write(str(gds))
+
+        cdl = (library / f'cdl/{LEGACY}.cdl').read_text(encoding='ascii')
+        selected = kit_version(self.kit / 'tech')
+        generated = lef.generate(gds, outline_layer=OUTLINE_LAYER, contract=contract, cdl=cdl, selected=selected)
+        physical = lef.read_layout(gds, outline_layer=OUTLINE_LAYER, contract=contract, inputs=inputs)
+        areas = lef.pin_antenna_areas(contract, cdl, selected)
+        install._check_lef_view(generated.encode('ascii'), physical, contract, inputs, areas)
+
+        with patch.object(lef, '_preserve_runs', side_effect=lambda layer, occupied, exposed, groups, inputs: groups):
+            missing_run = lef.generate(gds, outline_layer=OUTLINE_LAYER, contract=contract, cdl=cdl, selected=selected)
+        self.refused('LEF metal6', install._check_lef_view,
+                     missing_run.encode('ascii'), physical, contract, inputs, areas)
 
     def rebind_view(self, path):
         record_path = self.library / 'views.json'

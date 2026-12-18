@@ -37,6 +37,7 @@ class Route:
     pins: dict = field(default_factory=dict)
     segments: list = field(default_factory=list)
     vias: list = field(default_factory=list)
+    segment_bounds: list[tuple[int, int, int, int] | None] = field(default_factory=list)
 
 
 def read_geometry(text):
@@ -68,7 +69,9 @@ def read_geometry(text):
             pin.boxes.append((layer, *map(int, box)))
         elif tag == 'SEG':
             layer, *segment = fields
-            route.segments.append((layer, *map(int, segment)))
+            width, x0, y0, x1, y1, *bounds = map(int, segment)
+            route.segments.append((layer, width, x0, y0, x1, y1))
+            route.segment_bounds.append(tuple(bounds) if bounds else None)
         elif tag == 'VIA':
             lower, upper, x, y = fields
             via = Via(lower, upper, int(x), int(y))
@@ -83,8 +86,20 @@ def read_geometry(text):
     return int(units), routes
 
 
-def on_segment(point, a, b):
-    return point[0] == a[0] and all(lo <= p <= hi for p, lo, hi in zip(point[1:], a[1:], b[1:]))
+def segment_box(a, b, width, metal_box=None):
+    if metal_box is not None:
+        return metal_box
+    # Older geometry records carry only the width and centerline endpoints.
+    _, x, y = a
+    _, right, top = b
+    half = width / 2
+    return (x - half, y, right + half, top) if x == right else (x, y - half, right, top + half)
+
+
+def on_segment(point, a, b, width, metal_box=None):
+    layer, x, y = point
+    left, bottom, right, top = segment_box(a, b, width, metal_box)
+    return layer == a[0] and left <= x <= right and bottom <= y <= top
 
 
 def overlap(a, b):
@@ -98,16 +113,17 @@ def pin_accesses(pin, points, enclosures, segments):
         landings = {(metal, x, y) for metal, x, y in points if metal == layer and
                     (left <= x <= right and bottom <= y <= top or
                      any(overlap(box, landing) for landing in enclosures.get((metal, x, y), ())))}
-        if landings:
-            matches.update(landings)
-            continue
-        # A route may cross the pin shape without a vertex inside it.
-        for a, b, _ in segments:
-            if a[0] != layer:
+        matches.update(landings)
+        # A route may overlap the pin shape without a vertex inside it.
+        for a, b, width, *bounds in segments:
+            if a[0] != layer or any(on_segment(p, a, b, width, *bounds) for p in landings):
                 continue
-            if max(a[1], left) <= min(b[1], right) and max(a[2], bottom) <= min(b[2], top):
-                x = (max(a[1], left) + min(b[1], right))//2
-                y = (max(a[2], bottom) + min(b[2], top))//2
+            x0, x1 = max(a[1], left), min(b[1], right)
+            y0, y1 = max(a[2], bottom), min(b[2], top)
+            if (x0 <= x1 and y0 <= y1) or overlap(box, segment_box(a, b, width, *bounds)):
+                # Use the middle of the centerline overlap or the nearest pin edge.
+                x = min(max((x0 + x1)//2, left), right)
+                y = min(max((y0 + y1)//2, bottom), top)
                 matches.add((layer, x, y))
     return sorted(matches)
 
@@ -146,10 +162,11 @@ class Model:
             raise ValueError(f'No wired route and pins on {name}')
         wire, points, segments = Wire(), set(), []
         enclosures = defaultdict(list)
-        for layer, width, x1, y1, x2, y2 in route.segments:
+        for index, (layer, width, x1, y1, x2, y2) in enumerate(route.segments):
             a, b = sorted(((layer, x1, y1), (layer, x2, y2)))
             points.update((a, b))
-            segments.append((a, b, width))
+            bounds = route.segment_bounds[index] if index < len(route.segment_bounds) else None
+            segments.append((a, b, width, bounds))
         for via in route.vias:
             points.update(((via.lower, via.x, via.y), (via.upper, via.x, via.y)))
             for layer, kind, left, bottom, right, top in via.boxes:
@@ -170,10 +187,20 @@ class Model:
             if pin.master:
                 wire.masters[terminal] = pin.master
         interval_widths = {}
-        for a, b, width in segments:
-            on_wire = sorted(point for point in points if on_segment(point, a, b))
-            for ends in zip(on_wire, on_wire[1:]):
+        for a, b, width, metal_box in segments:
+            on_wire = set()
+            for point in points:
+                if on_segment(point, a, b, width, metal_box):
+                    layer, x, y = point
+                    center = (layer, min(max(x, a[1]), b[1]), min(max(y, a[2]), b[2]))
+                    on_wire.add(center)
+                    # Attach within the metal without adding length to the centerline RC.
+                    if point != center:
+                        edges.append((point, center, 0.))
+            ordered = sorted(on_wire)
+            for ends in zip(ordered, ordered[1:]):
                 interval_widths[ends] = max(width, interval_widths.get(ends, 0))
+        points.update(point for ends in interval_widths for point in ends)
         lengths = defaultdict(float)
         caps = defaultdict(float)
         for (a, b), width in sorted(interval_widths.items()):

@@ -17,7 +17,7 @@ from checks.mixed import ramp_ctrl_sta
 from generators.digital.liberty.config import SHIPPED_GRID
 from generators.sram.contract import load_contract
 from generators.sram.liberty_release import read_release_pairs
-from tools import boundary_fuzzer
+from tests import boundary_fuzzer
 from tools import temp_autofit as autofit
 from tools import fast_characterization as characterization
 from tools import mirrored_block_closure as block

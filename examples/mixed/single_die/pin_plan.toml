@@ -18,6 +18,9 @@ volts = 1.8
 positive = "VDDIO"
 return = "VSSIO"
 
+# With the comparator powered by the 0.75 V LDO, keep VIN at or below
+# 0.65 V and allow VRAMP to reach 0.75 V. In the nominal schematic
+# simulation, CMP switches at VIN = 0.65 V and stays low at VIN = 0.72 V.
 [domains.ANALOG]
 volts = 0.75
 positive = "VDD_ANALOG"

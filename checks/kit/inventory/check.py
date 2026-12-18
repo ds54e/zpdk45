@@ -10,13 +10,17 @@ require_python()
 
 import json
 import gzip
+from collections.abc import Mapping
+from hashlib import sha256
 import struct
 import subprocess
 import re
 import shutil
 import tempfile
+import zlib
 
 from checks.common import ROOT, main, write_json
+from checks.pex import complete_record
 from generators.digital.flow.kit_select import EULER_FIRST
 from generators.klayout import release
 
@@ -35,21 +39,31 @@ def records(value):
 
 
 def layout_layers(data):
-    """GDS LAYER records carry a two-byte physical layer number."""
+    """Read GDS layer numbers from a framed library."""
     offset = 0
+    framing = [(6, 0, 2), (28, 1, 2)]
     while offset < len(data):
-        if data[offset:offset+2] == b'\0\0' and not any(data[offset:]):
-            break
         if len(data)-offset < 4:
-            raise ValueError('Incomplete GDS header')
+            raise ValueError('Incomplete GDS record header')
         size, record, kind = struct.unpack_from('>HBB', data, offset)
         if size < 4 or size % 2 or offset + size > len(data):
             raise ValueError('Invalid GDS record length')
+        # Report a forbidden layer even when this record is out of frame.
         if record == 13:
             if (size, kind) != (6, 2):
                 raise ValueError('Invalid GDS layer record')
             yield struct.unpack_from('>H', data, offset+4)[0]
+        if framing:
+            if (size, record, kind) != framing.pop(0):
+                raise ValueError('Expected GDS HEADER followed by BGNLIB')
+        elif record in (0, 1):
+            raise ValueError('Unexpected GDS HEADER or BGNLIB')
+        elif record == 4:
+            if (size, kind) != (4, 0) or any(data[offset + size:]):
+                raise ValueError('Invalid GDS ENDLIB or trailing data')
+            return
         offset += size
+    raise ValueError('Missing GDS HEADER, BGNLIB or ENDLIB')
 
 
 def declaration_errors(name, document, projection):
@@ -110,7 +124,7 @@ def body_mode_errors(marker, projection):
         yield f'{label}: field must be absent'
 
 
-def scan_contents(kit, selected, *, expected_projection=None):
+def scan_contents(kit, selected, *, expected_projection=None, expected_digests=None):
     """Scan installed contents, comparing body modes when given their source projection."""
     projection = expected_projection or release.Projection(selected=selected)
     groups = projection.omitted
@@ -138,7 +152,7 @@ def scan_contents(kit, selected, *, expected_projection=None):
     marker, non_mos = {}, set()
     for path in sorted(kit.rglob('*')):
         name = path.relative_to(kit).as_posix()
-        if path.is_symlink() and (not path.is_file() or not path.resolve().is_relative_to(kit.resolve())):
+        if path.is_symlink():
             files.append(name)
             errors.append(f'{name}: invalid installed link')
             continue
@@ -151,9 +165,18 @@ def scan_contents(kit, selected, *, expected_projection=None):
         if release.later_file(name, groups):
             errors.append(name)
         try:
+            data = path.read_bytes()
+            if expected_digests is not None and name in expected_digests:
+                if sha256(data).hexdigest() != expected_digests[name]:
+                    errors.append(f'{name}: installed SHA-256 differs from reference build')
             if path.suffix == '.pyc':
                 continue
-            data = path.read_bytes()
+            if name == f'libs.tech/pex/{complete_record.RECORD.name}':
+                if selected < (6, 0):
+                    complete_record.load_frozen_record(data)
+                else:
+                    complete_record.load_record(path)
+                continue
             suffix = path.suffix.lower()
             if suffix == '.gz':
                 data = gzip.decompress(data)
@@ -163,20 +186,23 @@ def scan_contents(kit, selected, *, expected_projection=None):
                 if data != reader.read_bytes():
                     errors.append(f'{name}: reader differs from kit version')
             if suffix in ('.gds', '.gds2', '.gdsii'):
-                if projection.excluded_gds:
-                    for layer in sorted(set(layout_layers(data)) & projection.excluded_gds.keys()):
+                layers = set()
+                try:
+                    layers.update(layout_layers(data))
+                finally:
+                    for layer in sorted(layers & projection.excluded_gds.keys()):
                         errors.append(f'{name}: {projection.excluded_gds[layer]} (GDS layer {layer})')
                 continue
-            if path.suffix == '.gz':
-                # The large wire qualification records contain only measurements.
-                # Parse when a declaration or an owned identifier is present.
-                folded = data.lower()
-                markers = (b'"release"', b'"applies_from"', b'\\u')
-                if not any(key in folded for key in markers) and not any(
-                        token.lower().encode() in folded for token in tokens):
-                    continue
             if suffix == '.json':
                 document = json.loads(data)
+                if path.suffix == '.gz':
+                    # The large measurement archives need a syntax check, but
+                    # only archives with declaration tokens need a semantic walk.
+                    folded = data.lower()
+                    markers = (b'"release"', b'"applies_from"', b'\\u')
+                    if not any(key in folded for key in markers) and not any(
+                            token.lower().encode() in folded for token in tokens):
+                        continue
                 if (name.startswith(('tech/', 'devices/')) and not isinstance(document, dict)):
                     raise ValueError('Expected a declaration object')
                 if name == MARKER:
@@ -201,7 +227,7 @@ def scan_contents(kit, selected, *, expected_projection=None):
                     content = re.sub(r'ideal [0-9.]+ GH inductor', '', content)
                 for token in sorted(set(identifier.findall(content))):
                     errors.append(f'{name}: {token}')
-        except (OSError, ValueError, KeyError, TypeError, EOFError) as exc:
+        except (OSError, ValueError, KeyError, TypeError, EOFError, zlib.error) as exc:
             errors.append(f'{name}: {exc}')
     if 'non_mos_devices' in marker and marker['non_mos_devices'] != sorted(non_mos):
         errors.append(f'{MARKER}: non-MOS device list differs from installed declarations')
@@ -215,7 +241,7 @@ class InventoryError(AssertionError):
 
 
 def expected_files(selected):
-    """Enumerate the installer's complete outputs in an empty directory.
+    """Hash a fresh selected kit and check its inventory against the full build.
 
     A check of an older kit must also catch a shared output accidentally
     omitted by its installer. Materialize the full installation independently
@@ -224,33 +250,50 @@ def expected_files(selected):
     from generators.klayout import pdk
 
     projection = release.Projection(selected=selected)
-    releases = [release.kit_version(), selected,
+    active = release.kit_version()
+    releases = [active, selected,
                 *(release.version(group['release']) for group in projection.ownership.groups)]
-    # The 5.0 cell library replaces the earlier one, so an earlier kit needs an earlier reference.
-    full = max(value for value in releases if selected >= EULER_FIRST or value < EULER_FIRST)
+    # The 5.x cell library replaces the legacy one. The development kit has
+    # a different timing publication from either sealed 5.x release.
+    if selected < EULER_FIRST:
+        full = max(value for value in releases if value < EULER_FIRST)
+    elif selected < (6, 0):
+        full = max(value for value in releases if EULER_FIRST <= value < (6, 0))
+    else:
+        full = max(releases)
     build = ROOT/'build'
     build.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=build) as folder:
-        target = Path(folder) / 'kit'
-        if full == release.kit_version():
-            pdk.build(target)
-        else:
-            source = Path(folder) / 'source'
+        work = Path(folder)
+        source = work / 'source'
+        if full != active or selected != active:
             shutil.copytree(ROOT, source, ignore=shutil.ignore_patterns(
                 '.*', 'build', 'logs', 'reviews', '__pycache__', '*.pyc'))
+
+        def build_kit(version, target):
+            if version == active:
+                pdk.build(target)
+                return
             marker = source / 'tech/kit.json'
             config = json.loads(marker.read_bytes())
-            full_tag = '.'.join(map(str, full))
-            if full_tag not in config['selectable_versions']:
-                # The installer requires a pair, even in this private checkout.
-                # Keep the active release selectable alongside the full reference.
-                config['selectable_versions'] = [config['version'], full_tag]
-            config['version'] = full_tag
+            tag = '.'.join(map(str, version))
+            if tag not in config['selectable_versions']:
+                active_tag = '.'.join(map(str, active))
+                config['selectable_versions'] = sorted([active_tag, tag], key=release.version)
+            config['version'] = tag
             marker.write_text(json.dumps(config))
             subprocess.run([sys.executable, '-B', '-m', 'generators.klayout.pdk', '--out', str(target)],
                            cwd=source, check=True, stdout=subprocess.DEVNULL)
+
+        target = work / 'full'
+        build_kit(full, target)
+        selected_target = target
+        if selected != full:
+            selected_target = work / 'selected'
+            build_kit(selected, selected_target)
+
         omitted = projection.omitted
-        expected = set()
+        expected = {}
         for path in target.rglob('*'):
             if not path.is_file():
                 continue
@@ -259,18 +302,21 @@ def expected_files(selected):
                 continue
             if name.startswith('devices/') and not projection.includes(name, json.loads(path.read_bytes())):
                 continue
-            expected.add(name)
+            payload = selected_target / name
+            # Keep full-build paths visible even if the selected install omits one.
+            expected[name] = sha256((payload if payload.is_file() else path).read_bytes()).hexdigest()
         return expected
 
 
 def inspect(kit, selected, *, expected=None):
     projection = release.Projection(selected=selected)
-    files, faults = scan_contents(kit, selected, expected_projection=projection)
     if expected is None:
         expected = expected_files(selected)
-    expected = expected | release.checkout_ownership().required_installed(selected)
-    faults.extend(f'{name}: missing installed file' for name in sorted(expected.difference(files)))
-    faults.extend(f'{name}: unexpected installed file' for name in sorted(set(files) - expected))
+    digests = expected if isinstance(expected, Mapping) else None
+    files, faults = scan_contents(kit, selected, expected_projection=projection, expected_digests=digests)
+    paths = set(expected) | release.checkout_ownership().required_installed(selected)
+    faults.extend(f'{name}: missing installed file' for name in sorted(paths.difference(files)))
+    faults.extend(f'{name}: unexpected installed file' for name in sorted(set(files) - paths))
     return files, faults
 
 

@@ -2,8 +2,11 @@
 # SPDX-License-Identifier: Apache-2.0
 """Target-driven residuals. Missing, invalid or nonfinite measurements fail."""
 import hashlib
-import json
 import math
+from numbers import Real
+
+from tools.strict_io import parse_strict_json
+
 from .config import ROOT, DETERMINED_ROWS
 
 
@@ -22,12 +25,22 @@ RESIDUAL_DEFINITION = {
 
 def targets(polarity):
     path = ROOT / 'models/targets' / ('nmos.json' if polarity == 'n' else 'pmos.json')
-    return [r for r in json.loads(path.read_text()) if r['stage'] == 'B2']
+    return [r for r in parse_strict_json(path.read_bytes(), path.name) if r['stage'] == 'B2']
 
 
 def target_blob(polarity):
     data = (ROOT / 'models/targets' / ('nmos.json' if polarity == 'n' else 'pmos.json')).read_bytes()
     return hashlib.sha1(b'blob ' + str(len(data)).encode() + b'\0' + data).hexdigest()
+
+
+def _finite_float(value):
+    if isinstance(value, bool) or type(value).__name__ == 'bool_' or not isinstance(value, Real):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return number if math.isfinite(number) else None
 
 
 def interval(row, measurements):
@@ -38,8 +51,12 @@ def interval(row, measurements):
     if k == 'bound':
         return 0, v['max']
     if k == 'derived' and 'reference' in t:
-        prefix = row['id'].split('-')[0]
-        return measurements[prefix + '-L-01'] - 0.015, math.inf
+        reference_id = row['id'].split('-')[0] + '-L-01'
+        value = measurements.get(reference_id)
+        reference = _finite_float(value) if isinstance(value, (int, float)) else None
+        if reference is None:
+            raise ValueError(f'invalid reference measurement: {reference_id}')
+        return reference - 0.015, math.inf
     if t.get('exact'):
         return c, c
     if k == 'abs':
@@ -125,10 +142,10 @@ def assess(row, measurements, errors=None, gate_points=None):
             passed = lo <= value <= hi
             cause=bound_cause(value,lo,hi,row['unit'])
             if row['tolerance'].get('exact'):
-                passed = math.isclose(value, lo, rel_tol=2e-12, abs_tol=0)
-            finite = math.isfinite(value)
-            if row['tolerance'].get('sign_mandatory'):
+                passed = residuals[0] == 0.0
+            elif row['tolerance'].get('sign_mandatory'):
                 passed = passed and value*row['value']['centre'] > 0
+            finite = math.isfinite(value)
         if not finite:
             raise ValueError('nonfinite measurement')
         result.update(verdict='PASS' if passed else 'FAIL', residuals=residuals,
@@ -151,7 +168,11 @@ def row_residual(row, value, measurements):
     if isinstance(value,bool) or not isinstance(value,(int,float)) or not math.isfinite(value):
         raise ValueError('nonfinite measurement')
     kind=row['tolerance']['kind']
-    if row['tolerance'].get('exact'): return 0.0 if lo==value else MEASUREMENT_ERROR_RESIDUAL
+    if row['tolerance'].get('exact'):
+        accepted = math.isclose(value, lo, rel_tol=2e-12, abs_tol=0)
+        if row['tolerance'].get('sign_mandatory'):
+            accepted = accepted and value * lo > 0
+        return 0.0 if accepted else MEASUREMENT_ERROR_RESIDUAL
     if kind=='bound':
         if value<0:return value/abs(hi)
         if value<=hi:return 0.0
@@ -194,8 +215,10 @@ def residual_audit(polarity, measurements=None):
 def physical_residual(name, check, polarity):
     if check.get('verdict')=='PASS':return 0.0
     def upper(key,limit):
-        value=check.get(key)
-        if not isinstance(value,(int,float)) or not math.isfinite(value) or not isinstance(limit,(int,float)) or not math.isfinite(limit) or limit<=0:return MEASUREMENT_ERROR_RESIDUAL
+        value = _finite_float(check.get(key))
+        limit = _finite_float(limit)
+        if value is None or limit is None or limit <= 0:
+            return MEASUREMENT_ERROR_RESIDUAL
         return max(0,(value-limit)/abs(limit))
     if name=='GATE-1':return upper('maximum_ceiling_ratio',1)
     if name.startswith('gm-over-Is'):return upper('maximum_per_V',1.602176634e-19/(1.380649e-23*300.15))
@@ -206,12 +229,14 @@ def physical_residual(name, check, polarity):
     if name.startswith('temperature-sign'):
         rowid=polarity.upper()+('-S-07' if name.endswith('-S') else '-L-09')
         scale=next(r['tolerance']['amount'] for r in targets(polarity) if r['id']==rowid)
-        value=check.get('slope_mV_K')
-        return max(0,value)/scale if isinstance(value,(int,float)) and math.isfinite(value) else MEASUREMENT_ERROR_RESIDUAL
+        value = _finite_float(check.get('slope_mV_K'))
+        return max(0,value)/scale if value is not None else MEASUREMENT_ERROR_RESIDUAL
     if name.startswith('monotonic'):
         try:
-            values=[check['minimum_dIs_dVg_step_A'],check['minimum_dIs_dVd_step_A'],check['current_floor_A']]
-            if not all(math.isfinite(v) for v in values) or values[2]<=0:return MEASUREMENT_ERROR_RESIDUAL
+            values = [_finite_float(check[key]) for key in (
+                'minimum_dIs_dVg_step_A', 'minimum_dIs_dVd_step_A', 'current_floor_A')]
+            if None in values or values[2] <= 0:
+                return MEASUREMENT_ERROR_RESIDUAL
             return max(0,-min(values[:2])/values[2]-1)
         except (KeyError,TypeError):return MEASUREMENT_ERROR_RESIDUAL
     return MEASUREMENT_ERROR_RESIDUAL

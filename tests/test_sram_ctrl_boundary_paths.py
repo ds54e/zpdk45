@@ -9,6 +9,7 @@ import unittest
 from unittest.mock import patch
 
 from checks.digital import harvest_replay, sta_card
+from checks.digital.paths.compare import MacroLiberty
 from checks.digital.sram_ctrl import boundary_paths as boundary
 from checks.evidence_schema import validate_receipt
 from examples.digital.sram_ctrl.binding import EXAMPLE
@@ -63,6 +64,91 @@ def run(paths=None, files=None, **change):
     binding = inputs(paths, **(files or {})) | change
     return boundary.evaluate_sram_ctrl_boundaries(binding, paths, trusted(binding))
 
+
+class MacroLibertyTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        repository = Path(__file__).resolve().parents[1]
+        cls.std = (repository/'liberty/zpdk45_std__tt_1p00V_27C__max.lib').read_text()
+
+    def test_shipped_sram_uses_characterized_pin_loads(self):
+        liberty = MacroLiberty(self.std)
+        liberty.add_macros(boundary.SRAM_LIBERTY.read_text())
+        cell = 'ZPDK45_SRAM_4X2'
+        for pin, rise, fall in (('A[1]', 2.62875, 2.62879), ('DIN[0]', 2.83009, 2.83013),
+                                ('CLK', 21.78894, 21.08615)):
+            with self.subTest(pin=pin):
+                self.assertAlmostEqual(liberty.pin_load_ff(cell, pin, True), rise, places=5)
+                self.assertAlmostEqual(liberty.pin_load_ff(cell, pin, False), fall, places=5)
+
+    def test_macro_libraries_keep_independent_load_units(self):
+        liberty = MacroLiberty(self.std)
+        text = '''library (macro) {
+            capacitive_load_unit (1, ff);
+            cell (FF_MACRO) { pin (P) { capacitance : 5.0; } }
+        }'''
+        liberty.add_macros(text)
+        liberty.add_macros(text.replace('FF_MACRO', 'PF_MACRO').replace('(1, ff)', '(0.25, pf)'))
+        self.assertEqual(liberty.pin_load_ff('FF_MACRO', 'P', True), 5.)
+        self.assertEqual(liberty.pin_load_ff('PF_MACRO', 'P', True), 1250.)
+        for declaration in ('', 'capacitive_load_unit : ff;', 'capacitive_load_unit (1, nf);',
+                            'capacitive_load_unit (0, ff);', 'capacitive_load_unit (-1, pf);',
+                            'capacitive_load_unit (nan, ff);', 'capacitive_load_unit (1e308, pf);'):
+            with self.subTest(declaration=declaration):
+                with self.assertRaisesRegex(ValueError, 'macro Liberty capacitive_load_unit'):
+                    liberty.add_macros(text.replace('FF_MACRO', 'BAD').replace(
+                        'capacitive_load_unit (1, ff);', declaration))
+        self.assertNotIn('BAD', liberty.cells)
+        for value in ('nan', 'inf', '-inf', '1e308'):
+            with self.subTest(value=value):
+                invalid = text.replace('FF_MACRO', 'BAD').replace('(1, ff)', '(1, pf)').replace('5.0', value)
+                malformed = MacroLiberty(self.std)
+                malformed.add_macros(invalid)
+                with self.assertRaisesRegex(ValueError, 'finite macro Liberty capacitance'):
+                    malformed.pin_load_ff('BAD', 'P', True)
+
+    def test_bus_child_attributes_override_inherited_attributes(self):
+        text = '''library (macro) {
+            capacitive_load_unit (1, ff);
+            type (bits) { base_type : array; bit_from : 1; bit_to : 0; }
+            cell (MACRO) {
+                bus (A) { bus_type : bits; direction : input; capacitance : 3.0;
+                    pin (A[1]) { rise_capacitance : 5.0; }
+                    pin ("A[0]") { capacitance : 7.0; }
+                }
+            }
+        }'''
+        liberty = MacroLiberty(self.std)
+        liberty.add_macros(text)
+        self.assertEqual(liberty.pin('MACRO', 'A[1]').attrs['direction'], 'input')
+        self.assertEqual(liberty.pin_load_ff('MACRO', 'A[1]', True), 5.)
+        self.assertEqual(liberty.pin_load_ff('MACRO', 'A[1]', False), 3.)
+        self.assertEqual(liberty.pin_load_ff('MACRO', 'A[0]', False), 7.)
+        for child in ('A[1]', 'A[2]', 'B[0]'):
+            with self.subTest(child=child):
+                invalid = text.replace('MACRO', 'BAD').replace('"A[0]"', f'"{child}"')
+                with self.assertRaisesRegex(ValueError, 'Invalid or duplicate bus child pin'):
+                    liberty.add_macros(invalid)
+        cells, scales = liberty.cells.copy(), liberty.macro_cap_scale.copy()
+        for extra, error in (
+            ('bus (A) { bus_type : bits; pin ("A[1]") { capacitance : 9; } }', 'repeats the bus'),
+            ('pin ("A[1]") { capacitance : 9; }', 'repeats the pin'),
+            ('pin (P) {} pin (P) {}', 'repeats the pin'),
+        ):
+            invalid = text.replace('cell (MACRO) {', 'cell (FIRST) {} cell (BAD) {')
+            invalid = invalid.replace('\n            }', f'\n                {extra}\n            }}', 1)
+            with self.subTest(extra=extra):
+                with self.assertRaisesRegex(ValueError, error):
+                    liberty.add_macros(invalid)
+                self.assertTrue(liberty.cells == cells)
+                self.assertEqual(liberty.macro_cap_scale, scales)
+        invalid = text.replace('cell (MACRO)', 'type (bits) { bit_from : 1; bit_to : 1; } cell (BAD)')
+        with self.assertRaisesRegex(ValueError, 'repeats the type'):
+            liberty.add_macros(invalid)
+        self.assertTrue(liberty.cells == cells)
+        self.assertEqual(liberty.macro_cap_scale, scales)
+
+
 class BoundaryPathTests(unittest.TestCase):
     def verdicts(self, receipt):
         return [row['verdict'] for row in receipt['paths'].values()]
@@ -79,7 +165,11 @@ class BoundaryPathTests(unittest.TestCase):
         self.assertEqual([path['rows'] for path in loaded], [boundary.ROWS, boundary.ROWS, []])
         self.assertEqual(sta_card.judge(loaded)['verdict'], 'PASS')
         sdc = (EXAMPLE / 'sram_ctrl.sdc').read_bytes()
-        self.assertEqual((sha256(sdc).hexdigest(), b'-period 2.0 ' in sdc), (boundary.SDC_SHA256, True))
+        # The sealed handoff binds the constraints before the clock-port slew was added.
+        port_slew = b'set_input_transition 0.04 [get_ports clk]\n'
+        self.assertEqual(sdc.count(port_slew), 1)
+        original_sdc = sdc.replace(port_slew, b'', 1)
+        self.assertEqual((sha256(original_sdc).hexdigest(), b'-period 2.0 ' in sdc), (boundary.SDC_SHA256, True))
         self.assertIn(f'cell ({boundary.MACRO_CELL})'.encode(), boundary.SRAM_LIBERTY.read_bytes())
         receipt = run(records(spice_ps=None))
         self.assertEqual((receipt['verdict'], self.verdicts(receipt)), ('INCONCLUSIVE', ['PASS', 'PASS', 'INCONCLUSIVE']))

@@ -28,6 +28,13 @@ NODE = re.compile(r"[a-zA-Z0-9_][a-zA-Z0-9_.:\[\]-]*")
 DIRECTIVES = {".model", ".subckt", ".ends", ".ic", ".nodeset", ".param", ".options", ".temp"}
 
 
+def _is_real_number(value):
+    try:
+        return type(value) in (int, float) and math.isfinite(value)
+    except OverflowError:
+        return False
+
+
 @dataclass(frozen=True)
 class Circuit:
     """Netlist fragments shared by both modes and tier-specific substitutions.
@@ -156,9 +163,11 @@ def circuit_fragments(circuit, backend, flat):
     if (not circuit.identity or circuit.corner not in CORNERS
             or len(circuit.probes) != 7 or any(not NODE.fullmatch(node) for node in circuit.probes)
             or circuit.probes[1].lower() != "vdd_local"
-            or not 0 < circuit.step_s < circuit.stop_s < math.inf
-            or not 0 < circuit.input_slew_s < math.inf
-            or not 0 <= circuit.kickback_limit_v < math.inf):
+            or not all(_is_real_number(value) for value in
+                       (circuit.step_s, circuit.stop_s, circuit.input_slew_s, circuit.kickback_limit_v))
+            or not 0 < circuit.step_s < circuit.stop_s
+            or not 0 < circuit.input_slew_s
+            or not 0 <= circuit.kickback_limit_v):
         raise ValueError("invalid circuit identity, probes or transient domain")
     logic = circuit.bsource_logic if backend == "bsource_ks1" else circuit.xspice_logic
     if flat:

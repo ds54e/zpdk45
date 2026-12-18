@@ -1630,6 +1630,19 @@ active or well resistance. Same-net capacitances are omitted.
 These results are predictive only, with no silicon validation,
 manufacturing or sign-off use.
 
+In release 6.0 the capacitance extraction of routed digital designs (`tools/field_rc.py`)
+still adds up all capacitance of one pair of nets, or of one net to ground, and puts
+the whole sum on the node nearest the largest single contribution. It slices wire
+shapes along horizontal bands, so a route turned by 90 degrees is sliced differently.
+On a symmetric metal1 route this can move ground capacitance from the middle to one
+end while the total stays the same, so the RC delay depends on the routing direction.
+The `zprobe pex-audit` check `check_orientation_invariance` compares SPEF files of a
+route and its 90-degree turn and reports `orientation_anisotropy` and
+`single_node_aggregation`. It is a Python function in `generators/zprobe/pex_audit.py`,
+not yet a `zprobe` command, and needs one driver and one receiver on each net with
+resistors. It does not see a misplacement that both directions share. A spatial 3D
+or 2.5D replacement of this placement is planned for release 7.0.
+
 Wire capacitance includes plate area, edge fringe, nearest same-layer
 neighbours and a field-region substrate plane. Drawn poly connects
 through contacts and shields lower conductors, including on the same net.
@@ -2609,3 +2622,80 @@ Typical corner at 27 °C.
 
 The kit uses two-part `X.Y` release numbers. `X` advances for changes requiring re-signoff and `Y` for compatible changes.
 [Release numbering policy](decisions.md#release-numbering)
+
+---
+
+**Release 6.0 scope**
+
+**Standard-cell timing checks.** The six min/max views in `libs.ref/zpdk45_std/liberty_qualification/`
+include minimum high and low clock pulse widths and `DLH_X1` setup and hold bounds from simulation.
+Their characterization covers loads up to 16 fF. The digital flow loads the three Euler corner libraries
+from `libs.ref/zpdk45_std/liberty/`. Those libraries extend to 128 fF and omit the pulse-width limits
+and the measured `DLH_X1` capture bounds. Applying these checks in the digital flow requires separate
+characterization on the Euler timing grid.
+
+With the 6.0 controller, the 480 × 300 µm die has 24 top-level instances, including 14 pads.
+Whole-die DRC found zero violations and 433 density warnings. Both LVS comparisons matched 730 MOSFETs and 24 clamp diodes.
+VIN and VRAMP wire estimates are 2.563 and 2.640 fF. These are 1.453 and 1.376 fF below the
+4.016 fF lower bound for each simulated pair of clamp junctions.
+The [6.0 current record](../examples/mixed/converter/currents-v60.toml) uses the routed converter
+with eight parallel cuts at each VDD via level and includes the output wire loads.
+
+**High-threshold standard-cell placement.** The `*_HVT` cells use the 4.5 v1 layout with 140 nm power rails
+and `metal1` signal pins. Direct abutment in 5.0 or 5.5 Euler v2 rows with mirrored 70 nm rails (`mirrored_70nm`)
+and `metal2` signal pins triggers `METAL1.2` spacing violations. Use separate rows.
+Euler v2 HVT layouts are deferred to a separate architecture update for release 6.0 or later.
+
+**Wide-metal DRC.** Release 6.0 rules `METALn.5-.9` can miss short consecutive jogs that narrow below the
+wide-metal width threshold and notches in the same polygon, both tracked for Release 7.0.
+
+**Z-Probe commands.** The kit installs six commands in `bin/zprobe` — `match-audit`, `sta-audit`, `lut-size`,
+`ms-check`, `view-audit` and `pex-audit`. All six run without importing `checks.*`, including
+`checks.evidence_schema`. Stage 1 tests exercise all six probes on synthetic inputs for a foreign PDK
+dialect. The `view-audit` fixtures use the supply names `VPWR`, `VGND`, `VPB` and `VNB`.
+The `ota` and `sar` replays refuse unsupported foreign models. Porting to a real third-party PDK
+remains unverified.
+
+**Complete parasitic extraction.** Stage 2 qualification passed with zero stage failures across 707 corpus
+layouts, 5,527 complete sections, 20,879 groupings and 12,202 preservation checks. The dense layout used
+fallback extraction.
+
+**3D parasitic extraction audit.** Native SPEF remains the canonical input for digital timing.
+OpenRCX runs only as a comparison. The legacy 2D section-slicer in `tools/field_rc.py` and `generators/pex/` is frozen.
+The `pex-audit` Python checks detect loss of mutual capacitance, a shift in coupling location at constant `C_total`,
+and incorrect floating-shield reduction. They also check OpenRCX for `C_c == 0` at orthogonal crossings and
+excess capacitance with `DIAGMODEL ON`. Rotated coupons check 90°-rotation anisotropy and collapse of distributed
+capacitance onto a single node. The kit ships no 3D field-solver baseline. A 3D field solver and both extractors
+have yet to run on the coupons. `PASS` requires a baseline from a 3D field solver. A clean synthetic run returns
+`UNSUPPORTED`. A detected native fault or failed control returns `FAIL`. Synthetic tests show that the scorer
+detects injected faults. Extractor accuracy on the coupons remains unverified.
+
+**DC filament inductance.** `filament_inductance_h()` in `generators/inductor/filaments.py`
+is an internal DC numerical kernel for estimating inductance. Callers must supply validated
+Manhattan (axis-aligned) segments with positive length, width, and thickness. The `Segment`
+class in `generators/inductor/geometry.py` enforces these requirements.
+
+**Fixed-load OTA repair and thermal noise.** `generators/analog/ota5t_postpex.py` tests closed-loop repair of the
+five-transistor OTA with fixed lumped RC parasitics and Pelgrom mismatch. The same supplied parasitics are used
+through the repair loop. A GDS re-extraction loop is planned for release 7.0. A separate noise check measures
+standard-threshold (SVT) white thermal noise at operating bias. It doubles `ntnoi` as a causal control and checks
+that the thermal noise power spectral density doubles.
+
+**Hierarchical physical SRAM.** The `64×32` macro holds 2,048 bits (256 B) and uses a `2 × 4` arrangement of
+physical `32×8` tiles. The layout is placement only, with no top-level bank-select logic, output multiplexer,
+or signal and supply wiring. The read and write checks simulate the netlist. Layout-versus-schematic is pending.
+Keep this macro out of place-and-route and tape-out flows. The `256×32` macro is planned for release 8.0.
+The single-bank `v45_sram_kib` runs provide RC-sensitivity baseline data only.
+
+**Predictive timing variation and SAR write.** High-threshold (HVT) Liberty Variation Format (LVF) tables are absent
+from the shipped libraries. The checks cover only arc 0 of `BUF_X8_HVT` and `INV_X1_HVT` at three slew/load points.
+They apply only at the typical (TT) corner at 1.00 V and 27 °C. Eligible rows use one HVT-native formula verified
+by the B1–B3 checks for provenance, device variation and timing readback. Other corners remain quarantined.
+`generators/mixed/sar_write_closed_loop.py` enforces a machine-checked list of ideal and behavioral elements.
+The `ideal_element_count` tracks progress toward zero in release 8.0.
+
+**Thick-oxide layouts saved as OASIS.** The release 6.0 DRC deck also accepts OASIS, including gzip files with several members.
+It checks only the drawing forms that survive conversion, such as magnified placements. It cannot see GDS-only flags such
+as absolute scale or angle. Save as GDS when you need that check. A truncated or damaged archive is an unverifiable stream.
+
+`sar_cdac` and all five layout fault variants pass `tools/zpdk45_drc.py` with zero violations.

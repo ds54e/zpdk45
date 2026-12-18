@@ -50,6 +50,15 @@ class HVTInstallTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, '.lib build/pdk/libs.tech/ngspice/zpdk45_hvt_x.lib tt\n')
 
+    def test_lef_module_resolves_standard_cells_in_the_relocated_kit(self):
+        script = ("from generators.digital.stdcells.lef import generate\n"
+                  "from generators.digital.stdcells.generate import build\n"
+                  "assert 'MACRO INV_X1\\n' in generate((build('INV_X1'),))\n")
+        result = guarded_run([sys.executable, '-B', '-c', script], cwd=self.kit,
+                             capture_output=True, text=True, timeout=SELECTOR_SECONDS,
+                             operation='Relocated standard-cell LEF')
+        self.assertEqual(result.returncode, 0, result.stderr)
+
 
 class PreservedQualificationTests(unittest.TestCase):
     def test_wire_records_refuse_a_changed_rule_input(self):
@@ -67,3 +76,42 @@ class PreservedQualificationTests(unittest.TestCase):
         self.assertEqual(str(refused.exception.__cause__), 'input identity is stale')
         with self.assertRaisesRegex(ValueError, r'changed inputs: tech/rules\.json'):
             complete_record.load_record(root=root)
+
+
+class HVTStdcellViewTests(unittest.TestCase):
+    def test_hvt_views_keep_the_base_ports_and_logic(self):
+        from generators.digital.stdcells import hvt_library as hvt, lef, verilog
+        from generators.digital.stdcells.generate import build
+
+        self.assertEqual(len(hvt.NAMES), 12)
+        for name in hvt.NAMES:
+            with self.subTest(cell=name):
+                base = hvt.base_name(name)
+                expected_lef = lef.generate((build(base),)).replace(f'MACRO {base}\n', f'MACRO {name}\n')
+                self.assertEqual(lef.generate((hvt.build_hvt(name),)),
+                                 expected_lef.replace(f'END {base}\n', f'END {name}\n'))
+                self.assertEqual(verilog.render((name,)),
+                                 verilog.render((base,)).replace(f'module {base}(', f'module {name}('))
+
+    def test_unknown_cells_are_rejected(self):
+        from dataclasses import replace
+        from generators.digital.stdcells import lef, verilog
+        from generators.digital.stdcells.generate import build
+
+        for name in ('UNKNOWN_X1', 'NOR4_X1_HVT'):
+            with self.subTest(cell=name):
+                with self.assertRaisesRegex(ValueError, 'Unknown standard cell'):
+                    lef.generate((replace(build('INV_X1'), name=name),))
+                with self.assertRaisesRegex(ValueError, 'Unknown standard cell'):
+                    verilog.render((name,))
+
+    def test_simulation_deck_quotes_include_paths_with_spaces(self):
+        from checks.digital import hvt_stdcell_card as card
+
+        work = Path('work with spaces')
+        name = 'INV_X1'
+        spec = card.contracts((name,))[name]
+        for vt, netlist in (('svt', 'INV_X1.cdl'), ('hvt', 'INV_X1_HVT.tt.sim.cdl')):
+            with self.subTest(vt=vt):
+                text = card.deck(name, spec, 'delay', vt, 'tt', work)
+                self.assertEqual(text.splitlines()[1], f'.include "{(work/netlist).as_posix()}"')

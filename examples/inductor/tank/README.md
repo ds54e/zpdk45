@@ -77,3 +77,12 @@ the voltage along the turns, bends, ends and crossover fringe are unresolved.
 The resonance is a circuit-model demonstration only. The comparison bands
 describe numerical agreement at the declared circuit values.
 [Capacitance coupon calculations](../capacitance/coupons.py)
+
+## Capacitor routing
+
+Starting in release 6.0, 1.6 µm metal5 straps connect the MOM's top buses
+to 4 × 4 via arrays that reach metal10 at `P` and metal9 at `RET`. Using
+the stack's sheet and cut resistances, the two straps and their via cuts
+contribute 3.79 Ω in total, below the 5 Ω limit. The coil's nominal series
+resistance is 21.55 Ω. Earlier releases used the metal1 buses and
+single-cut via stacks.

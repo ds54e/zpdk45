@@ -34,7 +34,7 @@ from checks.run_all import enable_child_reaping, process_children, stop_adopted_
 from env.check_tools import guarded_command
 from examples.analog.hvt_inverter import bench as hvt_bench
 from examples.analog.schematic import CORNERS as ANALOG_CORNERS, selectors
-from generators.digital.flow.kit_select import EULER_FIRST
+from generators.digital.flow.kit_select import uses_euler
 from generators.digital.flow.validate import timing, timing_met
 from generators.digital.library import LIBERTY_PATH, read as read_libraries
 from generators.digital.liberty.config import CORNERS
@@ -73,16 +73,13 @@ PHASE_BUDGETS = {
 HANDOFF_SECONDS = 15
 phase_updates = None
 
-
 class CommandFailed(AssertionError):
     def __init__(self, block, status, output):
         super().__init__(f'{block}: shell commands exited with status {status}\n{output}')
         self.block, self.status, self.output = block, status, output
 
-
 class ClaimMismatch(AssertionError):
     """A measurement disagrees with the value in the published page."""
-
 
 def shell_blocks(blocks, source, logs, prefix, deadline, section_store=None, *,
                  phase='main', kit=None, errexit=True):
@@ -144,7 +141,6 @@ def shell_blocks(blocks, source, logs, prefix, deadline, section_store=None, *,
         log = logs/(label+'.log')
         raise CommandFailed(label, process.returncode, stderr + (log.read_text() if log.exists() else ''))
 
-
 def artifact(root, page, relative, *, allow_empty=False):
     if f'`{relative}`' not in page:
         raise AssertionError(f'Guide no longer names the output {relative}')
@@ -153,12 +149,10 @@ def artifact(root, page, relative, *, allow_empty=False):
         raise AssertionError(f'Missing or empty output {relative}')
     return path
 
-
 def close(label, actual, expected, allowance):
     if (actual is None or not all(map(math.isfinite, (actual, expected, allowance)))
             or allowance < 0 or abs(actual-expected) > allowance):
         raise ClaimMismatch(f'{label}: measured {actual}, guide states {expected} ± {allowance}')
-
 
 def measure_id_vg(root, text, log, *, kit=None):
     data = artifact(root, text, 'build/first-exercise/id-vg.dat')
@@ -183,7 +177,6 @@ def measure_id_vg(root, text, log, *, kit=None):
     close('Id–Vg drain current (µA)', actual, expected, allowance)
     return {'gate_v': gate, 'current_ua': actual, 'points': len(rows)}
 
-
 def verify_install(root, text):
     kit = root/'build/pdk'
     if ('`build/pdk`' not in text or
@@ -192,12 +185,10 @@ def verify_install(root, text):
             not (kit/ID_VG_DECK).is_file()):
         raise AssertionError('The build did not install the kit described by the guide')
 
-
 def counter_samples(count):
     samples = [int(q, 2) for (q,) in rising_samples(count, 'clk', ('q',))]
     assert samples == [cycle % 16 for cycle in range(1, 21)], 'Guide counter waveform differs'
     return samples
-
 
 def verify_counter(root, text):
     out = COUNTER_OUT
@@ -213,7 +204,6 @@ def verify_counter(root, text):
             raise AssertionError(f'{report.name}: missing measured slew or capacitance')
         reports[corner] = values
     return {'clock_edges': len(samples), 'final_count': samples[-1], 'timing': reports}
-
 
 def counter_limit_control(source, text, work, kind):
     original = source/COUNTER_OUT
@@ -246,7 +236,6 @@ def counter_limit_control(source, text, work, kind):
         return str(exc)
     raise AssertionError(f'Counter timing report passed without {kind} rows')
 
-
 def saved_placement_legal(out):
     """Check the saved database itself: the stage script may never have run its own check."""
     def completed(result):
@@ -260,7 +249,6 @@ def saved_placement_legal(out):
     except RuntimeError:
         return False
     return True
-
 
 def verify_own_placement(out, text):
     """Require legal placement from the sign that the selected floorplan gives."""
@@ -282,7 +270,6 @@ def verify_own_placement(out, text):
                          for value in re.findall(count, (out/log).read_text(), re.M)))
     if not documented or not legal or not saved_placement_legal(out):
         raise AssertionError('Shift register: expected zero placement failures')
-
 
 def verify_own_design(root, text, logs, *, kit=None):
     out = root/'build/shift-register/route'
@@ -340,7 +327,6 @@ def verify_own_design(root, text, logs, *, kit=None):
         raise AssertionError('Missing module: expected the documented synthesis refusal')
     return {'placement': placed, 'routing_violations': 0, 'antenna_violations': 0, 'timing': reports,
             'drc': {'violations': 0, 'warnings': warnings}, 'lvs': lvs, 'refusal': diagnostic}
-
 
 def verify_flow(root, text, logs):
     from klayout import db
@@ -400,7 +386,6 @@ def verify_flow(root, text, logs):
             'extraction': {k: report[k] for k in ('refusals', 'section_solves', 'extraction_seconds')},
             **measured}
 
-
 def id_vg_controls(text, run, source, prefix, deadline):
     needle = '\nngspice '
     if text.count(needle) != 1:
@@ -435,7 +420,6 @@ def id_vg_controls(text, run, source, prefix, deadline):
             raise AssertionError(f'{name}: changed page passed the guide check')
     return detected
 
-
 def extracted_frequency_control(text, run, source, logs):
     label = 'Unity-gain frequency (MHz)'
     match = pages.ac_row(label).search(text)
@@ -451,7 +435,6 @@ def extracted_frequency_control(text, run, source, logs):
             raise
         return str(exc)
     raise AssertionError('wrong-post-layout-unity-gain: changed page passed the guide check')
-
 
 def verify_pad_ring(source, text, logs, *, kit=None):
     from klayout import db
@@ -495,7 +478,6 @@ def verify_pad_ring(source, text, logs, *, kit=None):
     return {'lef_cells': len(names), 'gds_cells': len(placed), 'closed_rails': len(rings),
             'drc': {'violations': 0, 'warnings': warnings}, 'lvs': stated}
 
-
 def pad_ring_control(source, directory, prefix, deadline, commands):
     # Change only the supply connections of the analog pad in the top CDL.
     label = 'pad-ring-lvs'
@@ -516,7 +498,6 @@ def pad_ring_control(source, directory, prefix, deadline, commands):
             raise
         return mismatch
     raise AssertionError('Pad ring LVS missed the swapped supply connections')
-
 
 def missing_io_cdl_control(kit, directory, prefix, deadline, script):
     incomplete = directory/'kits'/kit.name
@@ -548,7 +529,6 @@ def missing_io_cdl_control(kit, directory, prefix, deadline, script):
         raise failure
     return 'Missing IO CDL stopped the pad-ring commands before LVS'
 
-
 def verify_converter(source, text, log):
     code = int(pages.one(pages.CONVERTER_CODE, log))
     stated = int(pages.one(pages.CONVERTER_CODE, text))
@@ -565,7 +545,6 @@ def verify_converter(source, text, log):
         raise AssertionError(f'Missing or invalid converter waveform: {waveform}')
     return {'code': code, 'done_edge': edge, 'waveform': waveform.relative_to(source).as_posix()}
 
-
 def converter_code_control(source, text, log, directory, code):
     wrong = (code + 1) % 16
     changed = directory/'wrong-converter-code.md'
@@ -577,7 +556,6 @@ def converter_code_control(source, text, log, directory, code):
             raise
         return str(exc)
     raise AssertionError('wrong-converter-code: changed page passed the guide check')
-
 
 def converter_done_edge_control(source, text, log, directory, edge):
     wrong = edge + 1
@@ -598,7 +576,6 @@ OWN_LAYOUT_OUT = 'build/own-layout'
 def verify_own_layout(source, text, logs, *, kit=None):
     def read(name):
         return (logs/(name+'.log')).read_text()
-
     out = OWN_LAYOUT_OUT
     kit = kit if kit is not None else source/'build/pdk'
     pcells = kit/'generators/pcells/zpdk45_pcells.py'
@@ -618,19 +595,16 @@ def verify_own_layout(source, text, logs, *, kit=None):
             raise ClaimMismatch(f'{name}: LVS did not print the documented match')
     if drc['inverter-filled'] != drc['inverter'] - 1:
         raise ClaimMismatch('Expected one fewer DRC density warning after fill')
-
     fill = json.loads(artifact(source, text, f'{out}/fill.json').read_text())
     layer, = fill['layers']
     if (layer['layer'] != 'metal2' or layer['input_rectangles'] != 0 or layer['fill_shapes'] <= 0
             or not any(window['below_minimum'] for window in layer['before'])
             or any(window['below_minimum'] or window['above_maximum'] for window in layer['after'])):
         raise ClaimMismatch('Expected the added metal2 tiles to meet the selected density limits')
-
     refusal = pages.one(r'`(each net requires exactly one known M2 label)`', text)
     if (refusal not in read('own-layout-extraction')
             or (source/out/'inverter-extracted.spice').exists()):
         raise ClaimMismatch('The extraction command did not refuse the layout for the stated reason')
-
     curves = {}
     for corner in ('ss', 'ff'):
         for temperature in (-40, 27, 125):
@@ -787,7 +761,6 @@ def verify_hvt_selectors(deck, directory, kit):
         selected.append((directory/filename, section.lower()))
     if [(path.name, section) for path, section in selected] != [(name, 'tt') for name in MIXED_LIBRARIES]:
         raise AssertionError(f'{deck.name}: expected exactly the installed TT library pair')
-
     kit_root = kit.resolve()
     for path, _ in selected:
         resolved = path.resolve()
@@ -813,7 +786,6 @@ def hvt_inverter_devices(text, cell, kit, *, guarded):
     for card in cards:
         if not card[0].lower().startswith(prefix):
             raise AssertionError(f'{cell} {label}: expected {prefix.upper()} device card, found {card[0]}')
-
     family = 'core' if cell == 'INV_SVT' else 'hvt'
     expected = sorted((f'nfet_{family}', f'pfet_{family}'))
     devices = spec['devices']
@@ -877,7 +849,6 @@ def verify_hvt_measurements(out):
                 readings.update(hvt_measure.assess(path.read_text(), meta))
             except (OSError, ValueError) as exc:
                 raise AssertionError(f'{path.name}: invalid inverter waveform: {exc}') from exc
-
     results, failures = {}, []
     for quantity, unit in hvt_measure.UNITS.items():
         svt, hvt = (values[family][quantity] for family in ('svt', 'hvt'))
@@ -950,7 +921,6 @@ def run_hvt_inverter_page(source, text, work, prefix, deadline):
     sim = kit/HVT_EXAMPLE/'sim'
     for analysis in hvt_bench.ANALYSES:
         verify_hvt_selectors(sim/f'{analysis}.cir', sim, kit)
-
     shell_blocks(commands, source, logs, prefix, deadline, phase=HVT_PHASE)
     out = source/HVT_OUTPUT
     for cell in ('INV_SVT', 'INV_HVT'):
@@ -971,7 +941,6 @@ def run_hvt_inverter_page(source, text, work, prefix, deadline):
             or not warnings or any(not line.startswith('PRJ.DENSITY.') for line in warnings)
             or layout_log.count('LVS: match (connectivity and drawn device parameters)') != 2):
         raise AssertionError('Expected two clean inverter layouts with density warnings and matching LVS')
-
     simulation = dict(commands)[HVT_SIMULATE]
     return measurements, {
         'changed-hvt-body': changed_body,
@@ -1086,7 +1055,6 @@ def run(work):
                     case 'result':
                         result, = data
                         return result
-
             if phase is None:
                 guide_failure(work, phases, f'Guide process hung during {active}')
             stop_guide_process(child, previous_children)
@@ -1207,7 +1175,6 @@ def digital_timing_variants(script, text, libdir):
     if (script.count('set corner tt\n') != 1
             or len(re.findall(condition_line, script, re.M)) != 1):
         raise AssertionError(f'{pages.DIGITAL_FLOW}: expected one typical corner and conditions assignment')
-
     variants = [('tt', script)]
     for kind, expected_corner in (('slow', 'ss'), ('fast', 'ff')):
         corner, conditions, stated_pair = substitutions[kind].groups()
@@ -1397,10 +1364,8 @@ def run_relocated_pages(default_source, directory, prefix, deadline, published):
     shell_blocks(replay, source, logs, prefix, deadline, phase='relocated', kit=kit)
     if (source/'build/pdk').exists():
         raise AssertionError('The relocated exercises recreated the kit at build/pdk')
-
     def log(label):
         return (logs/f'{label}.log').read_text()
-
     count = counter_samples(artifact(source, counter, 'build/counter4/count.vcd'))
     counter_lvs = read_netgen_report((source/'build/counter4/lvs.rpt').read_bytes(), 'counter4')
     if not counter_lvs['matches'] or 'LVS: match ' not in log('counter-route'):
@@ -1423,7 +1388,6 @@ def run_relocated_pages(default_source, directory, prefix, deadline, published):
         output = lane_out/view
         if not output.is_file() or not output.stat().st_size:
             raise AssertionError(f'LibreLane did not write {output.name}')
-
     variation = published[pages.INVERTER_VARIATION]
     ring = verify_pad_ring(source, published[pages.PAD_RING], logs, kit=kit)
     design = verify_own_design(source, published[pages.OWN_DESIGN], logs, kit=kit)
@@ -1461,11 +1425,10 @@ def run_pages(work, phases):
         store = os.environ.get('ZPDK45_CHECK_SECTION_STORE', directory/'sections')
         digital_flow = published[pages.DIGITAL_FLOW]
         # The install block copies this inventory into the kit before the timing runs.
-        inventory = source/('liberty/v50' if release.kit_version() >= EULER_FIRST else 'liberty')
+        inventory = source/('liberty/v50' if uses_euler(release.kit_version()) else 'liberty')
         replay = timing_replays(commands, directory/'trace-liberty.tcl', digital_flow, inventory)
         shell_blocks(replay, source, log_dir, prefix, deadline, section_store=store)
         logs = {label: (log_dir/(label+'.log')).read_text() for label, _ in replay}
-
         verify_install(source, published['install.md'])
         counter = verify_counter(source, digital_flow)
         first = published['first-exercise.md']
@@ -1505,7 +1468,6 @@ def run_pages(work, phases):
             },
         }
     measurements['phases'] = phases
-
     with timed_phase('own_design', phases) as own_deadline:
         own_text = published[pages.OWN_DESIGN]
         own_commands = pages.blocks(own_text, pages.OWN_DESIGN)
@@ -1515,7 +1477,6 @@ def run_pages(work, phases):
         measurements['controls']['missing-module'] = own.pop('refusal')
         measurements['own_design'] = own
         measurements['blocks'].extend(label for label, _ in own_commands)
-
     with timed_phase('pad_ring', phases) as ring_deadline:
         ring_text = published[pages.PAD_RING]
         ring_commands = pages.blocks(ring_text, pages.PAD_RING)
@@ -1525,7 +1486,6 @@ def run_pages(work, phases):
         measurements['controls']['swapped-pad-rails'] = pad_ring_control(
             source, directory/'swapped-pad-rails', prefix, ring_deadline, ring_commands)
         measurements['blocks'].extend(label for label, _ in ring_commands)
-
     with timed_phase('converter', phases) as converter_deadline:
         converter_text = published[pages.CONVERTER]
         converter_commands = pages.blocks(converter_text, pages.CONVERTER)
@@ -1539,7 +1499,6 @@ def run_pages(work, phases):
         measurements['controls']['wrong-converter-done-edge'] = converter_done_edge_control(
             source, converter_text, converter_log, directory, conversion['done_edge'])
         measurements['blocks'].extend(label for label, _ in converter_commands)
-
     with timed_phase('own_layout', phases) as layout_deadline:
         layout_text = published[pages.OWN_LAYOUT]
         layout_commands = pages.blocks(layout_text, pages.OWN_LAYOUT)
@@ -1549,7 +1508,6 @@ def run_pages(work, phases):
         measurements['controls']['swapped-inverter-labels'] = own_layout_label_control(
             source, directory/'swapped-inverter-labels', prefix, layout_deadline, layout_commands, layout_text)
         measurements['blocks'].extend(label for label, _ in layout_commands)
-
     variation = published[pages.INVERTER_VARIATION]
     variation_checks = {
         'inverter-corners': (verify_inverter_corners, pages.inverter_corner_row('tt'),
@@ -1567,18 +1525,15 @@ def run_pages(work, phases):
             measurements['controls'][f'wrong-{phase}-result'] = inverter_claim_control(
                 verify, source, variation, log, row, label)
             measurements['blocks'].append(phase)
-
     with timed_phase(HVT_PHASE, phases) as deadline:
         measurements[HVT_PHASE], controls = run_hvt_inverter_page(
             source, published[pages.HVT_INVERTER], directory, prefix, deadline)
         measurements['controls'].update(controls)
         measurements['blocks'].extend(pages.PAGES[pages.HVT_INVERTER])
-
     with timed_phase('relocated', phases) as deadline:
         relocated, controls = run_relocated_pages(source, directory/'relocated', prefix, deadline, published)
         measurements['relocated'] = relocated
         measurements['controls'].update(controls)
-
     write_json(work/'measurements.json', measurements)
     return {'counts': {'blocks': len(measurements['blocks']) + len(relocated['blocks']),
                        'negative_controls': len(measurements['controls'])},

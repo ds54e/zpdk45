@@ -3,7 +3,6 @@
 """Qualify installed SRAM timing with fresh public-port SPICE measurements."""
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import asdict, dataclass, replace
-import json
 import subprocess
 from pathlib import Path
 from tempfile import mkdtemp
@@ -20,13 +19,14 @@ from generators.sram.liberty_release import read_release_pairs
 from generators.sram.timing.liberty import Arc, read_library
 from generators.sram.timing.pieces import piece_key, piece_key_from_hashes
 from generators.sram.timing.replay_evidence import constraint_neighbors, grid_cases, read_points as _read_points
-from generators.sram.timing.stimulus import validate_evidence
+from generators.sram.timing.stimulus import endpoint_bits, input_check_modes, validate_evidence
 from generators.sram.timing.sweep import (
     Case, CORNERS_ORDER, GRID, MODEL_FILES, REPLAY_OMP_THREAD_LIMIT, REPLAY_TIMEOUT_S, Store,
     atomic_json, canonical, case_path, compare_replay, digest, freeze as freeze_inputs,
-    handoff, inventory, ngspice, probe_plan, probe_verdict, qualification_paths, qualified_numbering,
+    handoff, inventory, ngspice, pin_modes, probe_plan, probe_verdict, qualification_paths, qualified_numbering,
     qualify, read_json, receipt, replay_target, require_binary_sha256, run_case, settled_word,
 )
+from tools.strict_io import parse_strict_json
 
 
 _READ_TOLERANCE_PS = .5
@@ -71,7 +71,7 @@ def _read_installed(kit, contract, frozen_path, collection):
     for name, path in (('freeze', frozen_path), ('collection', collection)):
         raw = path.read_bytes()
         _require(digest(raw) == record[name+'_sha256'], lambda: f'Installed {name} SHA-256 differs from {path.name}')
-        handoff_data[name] = json.loads(raw)
+        handoff_data[name] = parse_strict_json(raw, name)
     # Published evidence adds the sampling metadata and uses scalar constraint groups.
     installed = _read_pairs(contract, pairs, measured='sampling' in record)
     return installed, record, handoff_data['freeze'], handoff_data['collection']
@@ -249,10 +249,20 @@ def _propagation(records, contract, read, propagation, points):
 
 
 def _installed_constraint(records, contract, case):
-    clock = contract.data['timing']['related_pin']
-    when = next(mode['when'] for mode in contract.data['modes'] if mode['name'] == case.mode)
-    arc = Arc(case.pin, clock, f'{case.kind}_rising', when)
-    return tuple(record.tables[arc][f'{case.direction}_constraint'][0][0] for record in records)
+    timing = contract.data['timing']
+    if (case.pin, case.mode) in pin_modes(contract):
+        modes = {mode['name']: mode['when'] for mode in contract.data['modes']}
+        # A selected WE transition spans the read and write modes.
+        required_modes = {'read', 'write'} if case.mode == 'selected' else {case.mode}
+        for check in timing['input_checks']:
+            when = check.get('when', modes.get(case.mode))
+            if (when is None or case.pin not in endpoint_bits(contract, check['pin'])
+                    or not required_modes.issubset(input_check_modes(contract, check))):
+                continue
+            timing_type = f"{case.kind}_{contract.data['sample']['edge']}"
+            arc = Arc(case.pin, timing['related_pin'], timing_type, '' if when == 'always' else when)
+            return tuple(record.tables[arc][f'{case.direction}_constraint'][0][0] for record in records)
+    raise ValueError(f'{case.pin} in mode {case.mode!r}: no matching input check')
 
 
 @dataclass

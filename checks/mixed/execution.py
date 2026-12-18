@@ -4,7 +4,6 @@
 from contextlib import ExitStack, contextmanager
 from functools import cache
 import io
-import json
 import os
 from pathlib import Path
 import resource
@@ -15,6 +14,7 @@ import time
 
 from checks.common import ROOT, checkout_path, single_thread_env, write_json
 from env.lock import load_lock
+from tools.strict_io import parse_strict_json
 
 
 _WATCHDOG_BOOTSTRAP = """
@@ -103,7 +103,7 @@ class _Invocation:
         if not line:
             raise OSError(f'No result from the watchdog for {tool}')
         try:
-            return json.loads(line)
+            return parse_strict_json(line.encode('ascii'), 'watchdog report')
         except ValueError as exc:
             raise OSError(f'Invalid result from the watchdog for {tool}') from exc
 
@@ -158,8 +158,9 @@ def run_process(argv, *, timeout, capture_output=False, check=False, stdout=None
                 output.append(None)
                 continue
             stream.seek(0)
-            if not timed_out and (text or encoding or errors):
-                stream = stack.enter_context(io.TextIOWrapper(stream, encoding=encoding, errors=errors))
+            if text or encoding or errors:
+                stream = stack.enter_context(io.TextIOWrapper(
+                    stream, encoding=encoding, errors=errors or ('replace' if timed_out else None)))
             output.append(stream.read())
     if timed_out:
         raise subprocess.TimeoutExpired(argv, timeout, *output)
@@ -183,9 +184,22 @@ def timed_run(argv, log, *, mode, timeout, case=None, tool=None, **kwargs):
 def timed_command(argv, log, *, mode, timeout, case=None, extra_env=None, **kwargs):
     """Run a native check command with the check protocol's combined text log."""
     log = Path(log)
-    result = timed_run([str(arg) for arg in argv], log, mode=mode, timeout=timeout, case=case,
-                       capture_output=True, text=True,
-                       env={**os.environ, 'QT_QPA_PLATFORM': 'offscreen', **(extra_env or {})}, **kwargs)
+    env = kwargs.pop('env', None)
+    base = os.environ if env is None else env
+    merged_env = {**base, 'QT_QPA_PLATFORM': 'offscreen', **(extra_env or {})}
+    try:
+        result = timed_run([str(arg) for arg in argv], log, mode=mode, timeout=timeout, case=case,
+                           capture_output=True, text=True, env=merged_env, **kwargs)
+    except InvocationTimeout as exc:
+        cause = exc.__cause__
+        encoding = kwargs.get('encoding') or 'utf-8'
+        output = [part.decode(encoding, errors='replace') if isinstance(part, bytes) else part or ''
+                  for part in (cause.stdout, cause.stderr)]
+        try:
+            log.write_text('\n'.join(output), encoding='utf-8', errors='backslashreplace')
+        except OSError as error:
+            exc.add_note(f'Could not write timeout log {checkout_path(log)}: {error.strerror or type(error).__name__}')
+        raise
     log.write_text(result.stdout+'\n'+result.stderr)
     if result.returncode:
         raise RuntimeError('Native command failed; see '+checkout_path(log))

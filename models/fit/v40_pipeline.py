@@ -2,9 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """Staged BSIM4 fitting, candidate model emission and live qualification."""
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import cache
-from itertools import product
+from itertools import combinations, product
 import math
 import os
 from pathlib import Path
@@ -91,22 +91,42 @@ def parameter_bounds(family):
 
 def validate_card(parameters, family='nfet_core', *, complete=False):
     """Validate supplied coordinates. A complete card explicitly activates GIDL."""
+    _validate_parameters(parameters, family, complete=complete, native=False)
+
+
+def _validate_parameters(parameters, family, *, complete, native):
     bounds = parameter_bounds(family)
-    protected = set(geometry(family))
-    protected.update(axis + name for axis in 'lwp' for name in bounds)
-    protected.add('vtho')
+    protected = {'vtho'} | {axis + name for axis in 'lwp' for name in (*bounds, 'vtho')}
+    if native:
+        # These length terms are used by the checked native models.
+        if family == 'nfet_hvt':
+            protected.discard('lnfactor')
+        if family.endswith('_thkox'):
+            protected.discard('lvth0')
+    else:
+        protected.update(geometry(family))
     for name, value in parameters.items():
         if not isinstance(name, str) or not re.fullmatch(r'[a-z][a-z0-9_]*', name):
             raise ValueError(f'invalid BSIM4 parameter name {name!r}')
         config.spice_number(value)
-        if name in protected or (name == 'u0_long' and not family.endswith('_thkox')):
+        if name in protected or (name == 'u0_long' and (native or not family.endswith('_thkox'))):
             raise ValueError(f'{name} is controlled by the model form')
         if name in FIXED and value != FIXED[name]:
             raise ValueError(f'{name} must be {FIXED[name]}')
-        if name in bounds:
+        if not native and name in bounds:
             low, high, _ = bounds[name]
             if not low <= value <= high:
                 raise ValueError(f'{family} {name} must be in [{low}, {high}]')
+    if native:
+        if not (0 < parameters['lmin'] < parameters['lmax'] and 0 <= parameters['wmin'] < parameters['wmax']):
+            raise ValueError('invalid native model bin bounds')
+        # Native model bins can contain coefficients outside the optimizer's
+        # search ranges. Their transport parameters still obey the builder box.
+        if not 0 < parameters.get('vsat', 0) <= bounds['vsat'][1]:
+            raise ValueError(f'{family} vsat outside the physical box')
+        low, high, _ = bounds['dsub']
+        if not low <= parameters.get('dsub', 0) <= high:
+            raise ValueError(f'{family} dsub outside the physical box')
     if complete and not {'agidl', 'dsub', 'vsat'} <= parameters.keys():
         raise ValueError('complete cards require explicit agidl, dsub and vsat')
     if 'u0_long' in parameters and 'u0' not in parameters:
@@ -122,8 +142,13 @@ class Card:
 
     def __post_init__(self):
         snapshot = dict(self.parameters)
-        validate_card(snapshot, self.family)
         object.__setattr__(self, 'parameters', MappingProxyType(snapshot))
+        _validate_parameters(snapshot, self.family, complete=False, native=self.native)
+
+    @property
+    def native(self):
+        """A complete set of bin bounds identifies a native model card."""
+        return geometry(self.family).keys() <= self.parameters.keys()
 
     @property
     def instance_model(self):
@@ -159,6 +184,15 @@ def _model(name, polarity, parameters):
                       *(f'+ {key}={value}' for key, value in values.items()), '+ )'])
 
 
+def _thkox_wrapper(name, limits, instance):
+    return (f'.subckt {name} d g s b w={limits["wmin"]!r} l={limits["lmin"]!r}'
+            ' ad=0 as=0 pd=0 ps=0\n'
+            f'.if (w<{limits["wmin"]!r} || w>{limits["wmax"]!r}'
+            f' || l<{limits["lmin"]!r} || l>{limits["lmax"]!r})\n'
+            'Mreject d g s b zpdk45_refuse_thkox_fit_geometry\n.endif\n'
+            f'{instance}\n.ends {name}')
+
+
 def model_text(cards):
     """Render model definitions before any wrapper that references them."""
     cards = tuple(cards)
@@ -170,6 +204,19 @@ def model_text(cards):
         family, parameters = card.family, dict(card.parameters)
         polarity, thkox = _family(family)
         limits = dict(geometry(family))
+        instance = f'M1 d g s b {family}.'
+        terminals = ' w={w} l={l} ad={ad} as={as} pd={pd} ps={ps}'
+        if card.native:
+            models.append(_model(f'{family}.1', polarity, parameters | FIXED))
+            if thkox:
+                # The raw card already describes one bin, including its length limits.
+                for axis in 'wl':
+                    low, high = axis + 'min', axis + 'max'
+                    limits[low] = max(limits[low], parameters[low])
+                    limits[high] = min(limits[high], parameters[high])
+                wrappers.append(_thkox_wrapper(card.instance_model, limits,
+                                               instance + '1' + terminals))
+            continue
         # ngspice bins have exclusive upper bounds.
         for key in ('lmax', 'wmax'):
             limits[key] = math.nextafter(limits[key], math.inf)
@@ -194,18 +241,10 @@ def model_text(cards):
         models.extend((_model(f'{family}.1', polarity, short), _model(f'{family}.2', polarity, long)))
         # ngspice's implicit bin lookup has a length tolerance at the switch.
         # Select the named bin and its mobility correction in the same branch.
-        instances = [f'M1 d g s b {family}.{i} w={{w}} l={{l}} mulu0={{{factor}}}'
-                     ' ad={ad} as={as} pd={pd} ps={ps}'
+        instances = [f'{instance}{i}{terminals} mulu0={{{factor}}}'
                      for i, factor in enumerate(factors, 1)]
-        legal = geometry(family)
-        wrappers.append(
-            f'.subckt {card.instance_model} d g s b w={limits["wmin"]!r} l={limits["lmin"]!r}'
-            ' ad=0 as=0 pd=0 ps=0\n'
-            f'.if (w<{legal["wmin"]!r} || w>{legal["wmax"]!r}'
-            f' || l<{legal["lmin"]!r} || l>{legal["lmax"]!r})\n'
-            'Mreject d g s b zpdk45_refuse_thkox_fit_geometry\n.endif\n'
-            f'.if (l<{BIN_SWITCH!r})\n{instances[0]}\n.else\n{instances[1]}\n.endif\n'
-            f'.ends {card.instance_model}')
+        wrappers.append(_thkox_wrapper(card.instance_model, geometry(family),
+                                      f'.if (l<{BIN_SWITCH!r})\n{instances[0]}\n.else\n{instances[1]}\n.endif'))
     library = '\n'.join([*models, *wrappers]) + '\n'
     validate_hoisted_lib(library)
     return library
@@ -252,8 +291,21 @@ class Bias:
     pd: float = 0.0
     ps: float = 0.0
 
+    @property
+    def junction_geometry(self):
+        return self.ad, self.source_area, self.pd, self.ps
+
+    def spice_geometry(self, *, junction=True):
+        """Render the geometry fields of a SPICE instance."""
+        number = config.spice_number
+        args = f'w={number(self.w)} l={number(self.l)}'
+        if junction:
+            args += ''.join(f' {name}={number(value)}'
+                            for name, value in zip(('ad', 'as', 'pd', 'ps'), self.junction_geometry, strict=True))
+        return args
+
     def validate(self, family):
-        junction = (self.ad, self.source_area, self.pd, self.ps)
+        junction = self.junction_geometry
         for value in (self.w, self.l, self.vgs, self.vds, self.vbs, *junction):
             config.spice_number(value)
         if min(junction) < 0:
@@ -332,6 +384,8 @@ class BatchEvaluator:
         points, vectors = tuple(points), tuple(vectors)
         if not points or temperature_c <= -273.15:
             raise ValueError('valid temperature and at least one bias point are required')
+        if not (vectors or ac_gate or noise):
+            raise ValueError('at least one measurement is required')
         number = config.spice_number
         lines = ['.options wnflag=1', f'.temp {number(temperature_c)}', model_text((card,))]
         polarity, thkox = _family(card.family)
@@ -345,9 +399,7 @@ class BatchEvaluator:
                       f'vg{i} g{i} 0 {number(sign * point.vgs)} ac {int(not noise)}',
                       f'vs{i} s{i} 0 0',
                       f'vb{i} b{i} 0 {number(sign * point.vbs)}']
-            geometry_args = (f'w={number(point.w)} l={number(point.l)}'
-                             f' ad={number(point.ad)} as={number(point.source_area)}'
-                             f' pd={number(point.pd)} ps={number(point.ps)}')
+            geometry_args = point.spice_geometry()
             pins = f'd{i} g{i} s{i} b{i}'
             if thkox:
                 lines.append(f'x{i} {pins} {card.instance_model} {geometry_args}')
@@ -448,11 +500,42 @@ def check_cv(charge, capacitance, equilibrium, loops):
             'sd_symmetry_relative_error': symmetry}
 
 
+def _validate_cv_polygon(bias):
+    centered = bias - bias[0]
+    _, singular, basis = np.linalg.svd(centered, full_matrices=False)
+    rank_slack = singular[0] * max(centered.shape) * np.finfo(float).eps
+    if np.count_nonzero(singular > rank_slack) != 2:
+        raise ValueError('C-V loop needs a two-dimensional bias excursion in one plane')
+
+    polygon = centered @ basis[:2].T
+    edges = list(zip(polygon, np.roll(polygon, -1, axis=0), strict=True))
+    # Allow for rounding in the projection when testing collinear contact.
+    extent = np.max(np.abs(polygon))
+    slack = 8 * np.finfo(float).eps * extent
+
+    def side(a, b, c):
+        dx, dy = b - a
+        x, y = c - a
+        area = dx * y - dy * x
+        return 0 if abs(area) <= slack * (abs(dx) + abs(dy) + abs(x) + abs(y)) else np.sign(area)
+
+    for (i, (a, b)), (j, (c, d)) in combinations(enumerate(edges), 2):
+        if j - i in (1, len(edges) - 1):
+            continue
+        if np.any(np.maximum(np.minimum(a, b), np.minimum(c, d)) >
+                  np.minimum(np.maximum(a, b), np.maximum(c, d)) + slack):
+            continue
+        if side(a, b, c) * side(a, b, d) <= 0 and side(c, d, a) * side(c, d, b) <= 0:
+            raise ValueError('C-V loop must not self-intersect')
+    if math.fsum(a[0] * b[1] - a[1] * b[0] for a, b in edges) == 0:
+        raise ValueError('C-V loop must enclose nonzero signed area')
+
+
 def qualify_cv(evaluator, card, loops, equilibrium, *, temperature_c=TEMPERATURE_DEFAULT):
     """Measure intrinsic C-V on closed bias polygons and zero-Vds symmetry points.
 
-    Supply the corners of each polygon in traversal order. The final corner
-    is connected back to the first. Eight-point Gauss-Legendre integration
+    Supply the corners of each simple planar polygon in traversal order. The
+    final corner connects back to the first. Eight-point Gauss-Legendre integration
     samples each edge with one live batch for the entire C-V qualification.
     """
     equilibrium = tuple(equilibrium)
@@ -467,19 +550,20 @@ def qualify_cv(evaluator, card, loops, equilibrium, *, temperature_c=TEMPERATURE
             raise ValueError('each C-V loop needs at least three distinct corners')
         for corner in corners:
             corner.validate(card.family)
-        if any((point.w, point.l) != (corners[0].w, corners[0].l) for point in corners):
+        first_corner = corners[0]
+        if any((point.w, point.l, point.junction_geometry) !=
+               (first_corner.w, first_corner.l, first_corner.junction_geometry) for point in corners):
             raise ValueError('C-V loop geometry must stay fixed')
         start = len(samples)
         steps = []
         bias = np.array([(p.vgs, p.vds, 0, p.vbs) for p in corners])
-        if np.linalg.matrix_rank(bias - bias[0]) < 2:
-            raise ValueError('C-V loop needs a two-dimensional bias excursion')
+        _validate_cv_polygon(bias)
         for first, last in zip(bias, np.roll(bias, -1, axis=0), strict=True):
             half_step = (last - first) / 2
             midpoint = (first + last) / 2
             for node, weight in zip(nodes, weights, strict=True):
                 vg, vd, _, vb = midpoint + node * half_step
-                samples.append(Bias(corners[0].w, corners[0].l, vg, vd, vb))
+                samples.append(replace(first_corner, vgs=vg, vds=vd, vbs=vb))
                 steps.append(half_step * weight)
         quadrature.append((slice(start, len(samples)), steps))
     op = evaluator.measure(card, samples, temperature_c=temperature_c,
@@ -639,7 +723,7 @@ def fit_stages(family, default_seeds, training, *, fixed=None, weight=1e-6, max_
     if (len(training) != len(stage_names) or set(default_seeds) - bounds.keys()
             or set(default_seeds) & fixed.keys() or not math.isfinite(weight) or weight <= 0):
         raise ValueError('invalid fit stages, coordinates or regularization')
-    Card(family, fixed)
+    validate_card(fixed, family)
     if any(not callable(residuals) for residuals in training):
         raise ValueError('each fit stage needs a training residual function')
     for seed in default_seeds.values():
@@ -654,36 +738,43 @@ def fit_stages(family, default_seeds, training, *, fixed=None, weight=1e-6, max_
     parameters = fixed.copy()
     audits = []
     with optimization_scope():
-        for stage, names in enumerate(stage_names, 1):
-            names = tuple(name for name in names if name in default_seeds)
-            if not names:
-                raise ValueError(f'Stage {stage} has no free parameters')
-            limits = [bounds[name] for name in names]
+        for stage, stage_parameters in enumerate(stage_names, 1):
+            names = tuple(name for name in stage_parameters if name in default_seeds)
             residuals = training[stage - 1]
-            is_log = np.array([scale == 'log' for _, _, scale in limits])
-            edges = np.array([(math.log(low), math.log(high)) if scale == 'log' else (low, high)
-                              for low, high, scale in limits])
-            low, high = edges.T
-            seeds = [min(max(default_seeds[name], bounds[name][0]), bounds[name][1]) for name in names]
-            start = (np.array([math.log(x) if log else x for x, log in zip(seeds, is_log, strict=True)])
-                     - low) / (high - low)
+            if names:
+                limits = [bounds[name] for name in names]
+                is_log = np.array([scale == 'log' for _, _, scale in limits])
+                edges = np.array([(math.log(low), math.log(high)) if scale == 'log' else (low, high)
+                                  for low, high, scale in limits])
+                low, high = edges.T
+                seeds = [min(max(default_seeds[name], bounds[name][0]), bounds[name][1]) for name in names]
+                start = (np.array([math.log(x) if log else x for x, log in zip(seeds, is_log, strict=True)])
+                         - low) / (high - low)
 
-            def decode(position):
-                coordinates = low + (high - low) * position
-                values = {name: min(max(math.exp(x) if log else float(x), bounds[name][0]),
-                                    bounds[name][1])
-                          for name, x, log in zip(names, coordinates, is_log, strict=True)}
-                return {**parameters, **values}
+                def decode(position):
+                    coordinates = low + (high - low) * position
+                    values = {name: min(max(math.exp(x) if log else float(x), bounds[name][0]),
+                                        bounds[name][1])
+                              for name, x, log in zip(names, coordinates, is_log, strict=True)}
+                    return {**parameters, **values}
 
-            def objective(position):
-                return np.concatenate((evaluate(residuals, decode(position)),
-                                       math.sqrt(weight) * (position - start)))
+                def objective(position):
+                    return np.concatenate((evaluate(residuals, decode(position)),
+                                           math.sqrt(weight) * (position - start)))
 
-            result = least_squares(objective, start, bounds=(0, 1), max_nfev=max_nfev)
-            if not result.success or np.max(np.abs(result.fun[:-len(names)])) > 1:
-                raise ValueError(f'Stage {stage} did not meet its training tolerances: {result.message}')
-            audits.append(audit_jacobian(result.jac[:-len(names)], weight))
-            parameters = decode(result.x)
+                result = least_squares(objective, start, bounds=(0, 1), max_nfev=max_nfev)
+                if not result.success or np.max(np.abs(result.fun[:-len(names)])) > 1:
+                    raise ValueError(f'Stage {stage} did not meet its training tolerances: {result.message}')
+                audits.append(audit_jacobian(result.jac[:-len(names)], weight))
+                parameters = decode(result.x)
+            else:
+                if set(stage_parameters) - fixed.keys():
+                    raise ValueError(f'Stage {stage} has no free parameters')
+                error = np.max(np.abs(evaluate(residuals, parameters)))
+                if error > 1:
+                    raise ValueError(f'Stage {stage} did not meet its training tolerances: {error:g}')
+                # The fixed stage has no singular values or regularized spread.
+                audits.append(JacobianAudit((), 0, 0, None, 1.0, weight))
             if stage == 4 and check_stage4 is not None:
                 check_stage4(Card(family, parameters))
         final_errors = tuple(float(np.max(np.abs(evaluate(residuals, parameters))))

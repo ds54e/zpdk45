@@ -1,15 +1,19 @@
 # SPDX-FileCopyrightText: 2026 The ZPDK45 contributors
 # SPDX-License-Identifier: Apache-2.0
 import json
+import os
 from pathlib import Path
 import shutil
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
 from checks.digital.sram_ctrl import physical, routed_spef, spef_handoff as handoff
+from generators.digital.flow.validate import MACRO_SCRIPTS, macro_plan
 from generators.digital.library import LIBERTY_PATH, read as read_libraries
 from generators.digital.rcx import routed
 from generators.sram.verilog import write as write_models
+from generators.symbols.generate import library_interfaces
 from tests import test_sram_ctrl_routed_spef as fixtures
 
 
@@ -34,6 +38,10 @@ class HandoffTests(unittest.TestCase):
         self.bundle = self.raw.with_name('bundle')
         shutil.copytree(fixture.source, self.source)
         self.kit, self.route = self.source / 'pdk', self.source / 'route'
+        plan = json.loads((self.source / 'macro-flow.json').read_text())
+        self.scripts = [Path(plan[key]) for key in MACRO_SCRIPTS]
+        for path in self.scripts:
+            (self.source / path).write_text(f'# {path.name}\n')
 
         # The physical binding fixture supplies a real flow receipt, DRC and LVS
         # metadata. Extend it with a three-corner terminal and Liberty inventory.
@@ -145,6 +153,10 @@ class HandoffTests(unittest.TestCase):
             relative = f'{name}/routed.spef'
             self.assertEqual(manifest['files'][relative], digest)
             self.assertEqual(routed.digest(self.bundle / relative), digest)
+        for path in self.scripts:
+            relative = Path('physical') / path
+            self.assertEqual(manifest['files'][str(relative)], routed.digest(self.source / path))
+            self.assertEqual((self.bundle / relative).read_bytes(), (self.source / path).read_bytes())
         self.assertEqual({p.relative_to(self.bundle).as_posix() for p in self.bundle.rglob('*') if p.is_file()},
                          set(manifest['files']) | {'handoff-manifest.json'})
         self.assertEqual(list(manifest['files']), sorted(manifest['files']))
@@ -163,3 +175,120 @@ class HandoffTests(unittest.TestCase):
         path.write_bytes(path.read_bytes().replace(b'sram_clk 2.25', b'sram_clk 2.26', 1))
         with self.assertRaisesRegex(ValueError, r'SHA-256 differs: typ/routed\.spef'):
             self.verify()
+
+    def test_stage_physical_preserves_script_paths_and_binding(self):
+        target = self.raw.with_name('staged')
+        self.assertEqual(handoff.stage_physical(self.source, target, self.pdk), self.binding)
+        for path in self.scripts:
+            self.assertEqual((target / path).read_bytes(), (self.source / path).read_bytes())
+
+    def test_tampered_script_is_rejected(self):
+        self.export()
+        script = Path('physical') / self.scripts[0]
+        (self.bundle / script).write_text('# replaced\n')
+        with self.assertRaisesRegex(ValueError, f'SHA-256 differs: {script}'):
+            self.verify()
+
+
+class MacroPlanTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(TemporaryDirectory()))
+        self.flow = self.root / 'flow'
+        self.manifest = self.flow / 'macro-flow.json'
+        self.pdk = self.root / 'kit'
+        (self.flow / 'scripts').mkdir(parents=True)
+        (self.pdk / 'views').mkdir(parents=True)
+        self.plan = dict(instance='sram', master='RAM', clock_pin='CLK', driver='BUF',
+                         driver_instance='buffer', driver_net='branch', top_clock='clk',
+                         provenance='physical_route_only', pins={'CLK': 'branch'},
+                         gds_sha256={'RAM': 'a' * 64, 'BUF': 'b' * 64})
+        for key in MACRO_SCRIPTS:
+            self.plan[key] = f'scripts/{key}.tcl'
+            (self.flow / self.plan[key]).touch()
+        for view in routed.MACRO_VIEWS:
+            self.plan[view] = [f'views/{master}.{view}' for master in ('RAM', 'BUF')]
+            for name in self.plan[view]:
+                (self.pdk / name).touch()
+        self.outside = self.root / 'outside'
+        self.outside.touch()
+        for directory in (self.flow, self.pdk):
+            (directory / 'escape').symlink_to(self.outside)
+        (self.flow / 'dangling.tcl').symlink_to(self.flow / 'missing.tcl')
+
+    def test_relative_pdk_path_and_string_are_resolved(self):
+        write_json(self.manifest, self.plan)
+        relative_pdk = Path(os.path.relpath(self.pdk))
+        manifest_link = self.root / 'macro-flow.json'
+        manifest_link.symlink_to(self.manifest)
+        relative_manifest = os.path.relpath(manifest_link)
+        for pdk in (relative_pdk, str(relative_pdk)):
+            with self.subTest(pdk=repr(pdk)):
+                plan = macro_plan(relative_manifest, pdk)
+                for key in MACRO_SCRIPTS:
+                    self.assertEqual(plan[key], self.flow / self.plan[key])
+                for key in routed.MACRO_VIEWS:
+                    self.assertEqual(plan[key], [self.pdk / name for name in self.plan[key]])
+        for invalid_pdk in (self.outside, self.root / 'absent'):
+            with self.assertRaisesRegex(ValueError, 'PDK directory'):
+                macro_plan(self.manifest, invalid_pdk)
+
+    def test_scripts_must_be_existing_confined_relative_files(self):
+        for key in MACRO_SCRIPTS:
+            values = ('../outside', f'scripts/../{self.plan[key]}', str(self.flow / self.plan[key]),
+                      '/etc/passwd', 'escape', 'missing.tcl', 'dangling.tcl', 'scripts', '', 1)
+            for value in values:
+                with self.subTest(key=key, value=value):
+                    write_json(self.manifest, dict(self.plan, **{key: value}))
+                    with self.assertRaisesRegex(ValueError, f'macro script: {key}'):
+                        macro_plan(self.manifest, self.pdk)
+
+    def test_views_must_be_existing_confined_relative_files(self):
+        names = self.plan['blackbox']
+        for value in ('../outside', str(self.pdk / names[0]), 'escape', 'missing', 'views'):
+            with self.subTest(value=value):
+                write_json(self.manifest, dict(self.plan, blackbox=[value, names[1]]))
+                with self.assertRaisesRegex(ValueError, 'macro view: blackbox'):
+                    macro_plan(self.manifest, self.pdk)
+
+
+class LibraryInterfacesTests(unittest.TestCase):
+    def setUp(self):
+        self.library = Path(self.enterContext(TemporaryDirectory())) / 'devices.lib'
+
+    def test_continuations_comments_and_spice_scales(self):
+        self.library.write_text('''
+.lib "other; model$set.lib" tt $ included library
+.lib ; section continues
++ tt
+.model Example.2 $ model type continues
++ nmos
+.subckt device IN ; second pin follows
+  * comment between continuation lines
+  $ another comment between continuation lines
+  + OUT params: a=1f b=2.5P c=50n d=1u e=-0.5m
++ f=2k g=1MEG h=1g i=1t j=1mil k=1a l=1e-6 $ more scales above
+.ends device ; end wrapper
+.endl tt $ end section
+''')
+        self.assertEqual(library_interfaces(self.library), {
+            'tt': {'models': {'example'}, 'subckts': {
+                'device': {'pins': ['in', 'out'], 'parameters': list('abcdefghijkl')}}}})
+
+    def test_orphan_continuation_is_rejected_after_comments(self):
+        self.library.write_text('* comment\n$ comment\n ; comment\n + .lib tt\n')
+        with self.assertRaisesRegex(ValueError, 'orphan SPICE continuation'):
+            library_interfaces(self.library)
+
+    def test_embedded_dollar_in_pin_is_rejected(self):
+        for pins in ('B$tap', 'B$tap EXTRA'):
+            with self.subTest(pins=pins):
+                self.library.write_text(f'.lib tt\n.subckt cell A {pins}\n.ends cell\n.endl tt\n')
+                with self.assertRaisesRegex(ValueError, 'invalid subckt identifier'):
+                    library_interfaces(self.library)
+
+    def test_non_numeric_and_quoted_defaults_are_rejected(self):
+        for value in ('abc', '1uu', '1nan', 'inf', '1\u212a', '"1;u"', "'1$u'", '2$bad'):
+            with self.subTest(value=value):
+                self.library.write_text(f'.lib tt\n.subckt cell in\n+ out p={value}\n.ends cell\n.endl tt\n')
+                with self.assertRaisesRegex(ValueError, 'invalid subckt parameter default'):
+                    library_interfaces(self.library)

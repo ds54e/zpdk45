@@ -145,7 +145,7 @@ def source_transitions(sources, node_pins):
 
 
 def replay_samples(contract, export):
-    """Replay logic transitions in time order, then sample at each period end."""
+    """Replay transitions in each half-open cycle and record its final state."""
     ports = {p['role']: p for p in contract.data['ports_in_order']}
     bits = {role: contract.port_bits[p['name']] for role, p in ports.items()}
     # The public voltage-source node names in the core export.
@@ -157,10 +157,11 @@ def replay_samples(contract, export):
     events = source_transitions(export['normalized_sources'], node_pins)
     period = export['period_ps']
     rise, fall = export['clock_rise_ps'], export['clock_fall_ps']
-    if not 0 < rise < fall < period:
-        raise ValueError('Invalid exported clock timing')
     active = int(contract.data['sample']['edge'] == 'rising')
-    edge_time = rise if active else fall
+    edge_time, opposite_time = (rise, fall) if active else (fall, rise)
+    if not 0 < edge_time < opposite_time < period:
+        raise ValueError('Invalid exported clock timing')
+    expected_clocks = [(edge_time, active), (opposite_time, 1 - active)]
     clock, = bits['clock']
     levels = {bits['primary_power'][0]: 1, bits['primary_ground'][0]: 0}
     observed = [pin for pin in contract.terminals if pin not in bits['read_data']]
@@ -182,7 +183,7 @@ def replay_samples(contract, export):
         end = begin + period
         clocks = []
         sampled_access = None
-        while event and event[0] <= end:
+        while event and event[0] < end:
             time, changes = event
             levels.update(changes)
             phase = 'pin transition'
@@ -198,7 +199,7 @@ def replay_samples(contract, export):
                 sampled_access = observed_sample.access
             yield observed_sample
             event = next(timeline, None)
-        if clocks != [(rise, 1), (fall, 0)]:
+        if clocks != expected_clocks:
             raise ValueError(f'Cycle {cycle}: waveform differs from exported clock timing')
         yield sample(cycle, 'settled', sampled_access)
     if event:

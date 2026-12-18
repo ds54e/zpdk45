@@ -1,9 +1,10 @@
 {
-  "version": "5.5",
+  "version": "6.0",
   "selectable_versions": [
     "4.5",
     "5.0",
-    "5.5"
+    "5.5",
+    "6.0"
   ],
   "components": [
     {
@@ -184,6 +185,149 @@
         }
       ],
       "label": "spiral inductor"
+    },
+    {
+      "name": "three_terminal_passive_pcells",
+      "min_release": "6.0",
+      "release": "6.0",
+      "files": [],
+      "installed": [],
+      "fragments": [
+        {
+          "path": "generators/pcells/zpdk45_pcells.py",
+          "start": "    def __init__(self, *, root=ROOT, kit_version=None):\n",
+          "end": "        environments, _ = inventory(root)\n",
+          "replacement": "    def __init__(self, *, root=ROOT):\n        from generators.pex.coefficients import inventory\n\n        self._placements = []\n"
+        },
+        {
+          "path": "generators/pcells/zpdk45_pcells.py",
+          "start": "        exits = defaultdict(list)\n"
+        },
+        {
+          "path": "generators/pcells/zpdk45_pcells.py",
+          "start": "            if self._kit_version >= (6, 0) and isinstance(device.model, PolyResistor):\n",
+          "end": "        key = shape.layer, shape.net\n",
+          "replacement": "        self._placements.append(claims)\n\n    def overlaps(self, shape):\n"
+        },
+        {
+          "path": "generators/pcells/zpdk45_pcells.py",
+          "start": "    def _unowned_proximity(self, shape):\n",
+          "end": "    def owns_edge(self, edge, mid, interval):\n"
+        },
+        {
+          "path": "generators/pcells/zpdk45_pcells.py",
+          "start": "def _subtract(rect, region):\n",
+          "end": "@dataclass(frozen=True)\nclass PolyResistor:\n"
+        },
+        {
+          "path": "generators/pcells/zpdk45_pcells.py",
+          "start": "    if dx.denominator != 1:\n",
+          "end": "    substrate_shapes = "
+        },
+        {
+          "path": "generators/pcells/zpdk45_pcells.py",
+          "start": "    params, geometry = _res_poly_hr_geometry(inputs, contract, W, L, kit_version)\n",
+          "replacement": "    params = inputs.validate_parameters(contract, dict(W=W, L=L))\n    marker = contract.get('sblk_layer')\n    if (marker != 'polyres' or marker not in contract['layers']\n            or 'drawing' not in inputs.layers.get(marker, {}).get('purposes', {})):\n        raise ValueError('Missing sblk silicide-block drawing layer')\n"
+        },
+        {
+          "path": "generators/pcells/zpdk45_pcells.py",
+          "start": "    names = tuple(geometry.terminals)\n",
+          "replacement": "    bare = passive.res_poly(W=W, L=L, root=root, kit_version=kit_version)\n    names = tuple(pin['name'] for pin in contract['terminals'])\n    if names != ('a', 'b', 'sub'):\n        raise ValueError('Expected resistor terminals a, b and sub')\n    geometry = _with_tap(inputs, bare, names)\n"
+        },
+        {
+          "path": "generators/pcells/zpdk45_pcells.py",
+          "start": "    params, bare, geometry = _cap_mom_v40_geometry(inputs, bottom, top, fingers, L)\n",
+          "replacement": "    _, params = inputs.parameters('cap_mom', dict(bottom=bottom, top=top, fingers=fingers, L=L))\n"
+        },
+        {
+          "path": "generators/pcells/zpdk45_pcells.py",
+          "start": "    conductors = dict(_mom_conductors(inputs, bare, layers))\n",
+          "replacement": "    bare = passive._mom_geometry(inputs, inputs.metals, fingers, length)\n    conductors = dict(_mom_conductors(inputs, bare, layers))\n"
+        },
+        {
+          "path": "generators/pcells/zpdk45_pcells.py",
+          "start": "    regions = tuple(_region(inputs, name, layer, (r.x1, r.y1, r.x2, r.y2))\n",
+          "replacement": "    names = ('p', 'n', 'sub')\n    geometry = _with_tap(inputs, bare, names)\n    regions = tuple(_region(inputs, name, layer, (r.x1, r.y1, r.x2, r.y2))\n"
+        },
+        {
+          "path": "generators/pcells/zpdk45_pcells.py",
+          "start": "MOM_TERMINALS = ",
+          "end": "_registration = None\n"
+        },
+        {
+          "path": "generators/pcells/zpdk45_pcells.py",
+          "start": "def contracts(root, *, kit_version=None):\n",
+          "replacement": "def contracts(root):\n"
+        },
+        {
+          "path": "generators/pcells/zpdk45_pcells.py",
+          "start": "    kit_version = _selected_kit_version(root, kit_version)\n",
+          "end": "    return documents\n"
+        },
+        {
+          "path": "generators/pcells/zpdk45_pcells.py",
+          "start": "    if device in MOM_DEVICES:\n",
+          "replacement": "    if device == 'cap_mom':\n"
+        },
+        {
+          "path": "generators/pcells/zpdk45_pcells.py",
+          "start": "def defaults(root, device, contract, *, overrides=None):\n",
+          "end": "        if spec['type'] != 'enum':\n",
+          "replacement": "def defaults(root, device, contract):\n    parameters = {k: s.get('default', s['values'][0]) for k, s in contract['parameters'].items()\n                  if s['type'] == 'enum'}\n    for key, spec in contract['parameters'].items():\n"
+        },
+        {
+          "path": "generators/pcells/zpdk45_pcells.py",
+          "start": "                bottom = parameters['bottom']\n",
+          "end": "            number = inputs.resolve(value)\n",
+          "replacement": "                value = contract['connections'][parameters['bottom']][0]\n            inputs = resolver(root, device, parameters) if device != 'cap_mom' or 'top' in parameters else tapvia.Inputs(root)\n"
+        },
+        {
+          "path": "generators/pcells/zpdk45_pcells.py",
+          "start": "def geometry(root, device, parameters, *, kit_version=None):\n",
+          "replacement": "def geometry(root, device, parameters):\n"
+        },
+        {
+          "path": "generators/pcells/zpdk45_pcells.py",
+          "start": "    elif device in V40_PASSIVES:\n        value = _v40_geometry(root, device, parameters, kit_version=kit_version)\n"
+        },
+        {
+          "path": "generators/pcells/zpdk45_pcells.py",
+          "start": "def register(db, root, *, kit_version=None):\n",
+          "replacement": "def register(db, root):\n"
+        },
+        {
+          "path": "generators/pcells/zpdk45_pcells.py",
+          "start": "    # Bind the release for both contract selection and geometry generation.\n",
+          "end": "\n    class Declaration(db.PCellDeclarationHelper):\n",
+          "replacement": "    documents = contracts(root)\n"
+        },
+        {
+          "path": "generators/pcells/zpdk45_pcells.py",
+          "start": "            rectangles = geometry(root, self.device, parameters, kit_version=kit_version)\n",
+          "replacement": "            rectangles = geometry(root, self.device, parameters)\n"
+        },
+        {
+          "path": "generators/pcells/zpdk45_pcells.py",
+          "start": "                    if doc.get('threshold') != 'hvt' and name not in V40_PASSIVES:\n",
+          "replacement": "                    if doc.get('threshold') != 'hvt':\n"
+        },
+        {
+          "path": "generators/pcells/zpdk45_pcells.py",
+          "start": "    _registration = (db, root, documents, library, kit_version)\n",
+          "replacement": "    _registration = (db, root, documents, library)\n"
+        },
+        {
+          "path": "generators/pcells/zpdk45_pcells.py",
+          "start": "    _, root, documents, _, kit_version = _registration\n",
+          "replacement": "    _, root, documents, _ = _registration\n"
+        },
+        {
+          "path": "generators/pcells/zpdk45_pcells.py",
+          "start": "    parameters = (defaults(root, device, contract, overrides=params) if device == 'cap_mom_v40'\n",
+          "end": "    # KLayout treats Fraction as a string.",
+          "replacement": "    parameters = dict(defaults(root, device, contract), **params)\n    geometry(root, device, parameters)\n"
+        }
+      ]
     },
     {
       "files": [
@@ -399,6 +543,198 @@
       ]
     },
     {
+      "name": "polyres_contact_rows",
+      "min_release": "6.0",
+      "release": "6.0",
+      "files": [],
+      "installed": [],
+      "fragments": [
+        {
+          "path": "generators/pcells/passive.py",
+          "start": "def _res_poly_kit_version(tech):\n",
+          "end": "    \"\"\"Exact marked body W by L in nm, with contacted poly exits.\"\"\"\n",
+          "replacement": "def res_poly(*, W, L, root=ROOT):\n"
+        },
+        {
+          "path": "generators/pcells/passive.py",
+          "start": "    if kit_version is None:\n",
+          "end": "    shapes = [inputs.rectangle('poly', body), inputs.rectangle('polyres', marker)]\n",
+          "replacement": "    cuts = (left, right)\n    pads = tuple(inputs.rectangle('metal1', inputs.landing('metal1', [('contact', c)])) for c in cuts)\n"
+        },
+        {
+          "path": "generators/pcells/passive.py",
+          "start": "    shapes += [inputs.rectangle(layer, box) for head in heads for layer, box in head] + list(pads)\n",
+          "replacement": "    shapes += [inputs.rectangle('contact', c) for c in cuts] + list(pads)\n"
+        },
+        {
+          "path": "generators/pcells/zpdk45_pcells.py",
+          "start": "def res_poly_hr(*, W, L, corner='typ', root=ROOT, kit_version=None):\n",
+          "replacement": "def res_poly_hr(*, W, L, corner='typ', root=ROOT):\n"
+        },
+        {
+          "path": "generators/pcells/zpdk45_pcells.py",
+          "start": "    # Match the extractor's end-face cutoff for the selected release.\n",
+          "end": "    model = PolyResistor(\n",
+          "replacement": "    # Match the extractor's translation-invariant edge convention. Short\n    # end faces are excluded, and both edge pairs contribute for a square.\n    fringe = sum(_poly_edge(inputs.root, across)*along\n                 for across, along in ((w, length_nm), (length_nm, w)) if across <= along)\n"
+        },
+        {
+          "path": "generators/pcells/zpdk45_pcells.py",
+          "start": "    bare = passive.res_poly(W=W, L=L, root=root, kit_version=kit_version)\n",
+          "replacement": "    bare = passive.res_poly(W=W, L=L, root=root)\n"
+        },
+        {
+          "path": "generators/pcells/zpdk45_pcells.py",
+          "start": "def cap_mom_v40(*, bottom='metal1', top=5, fingers, L, corner='typ', root=ROOT, kit_version=None):\n",
+          "replacement": "def cap_mom_v40(*, bottom='metal1', top=5, fingers, L, corner='typ', root=ROOT):\n"
+        },
+        {
+          "path": "generators/pcells/zpdk45_pcells.py",
+          "start": "    drawn finger length and lowest-bus plate area. From 6.0 the mutual\n",
+          "end": "    \"\"\"\n    inputs = passive.PassiveInputs(root, bottom, top)\n",
+          "replacement": "    drawn finger length and lowest-bus plate area. End fields and upper-bus\n    fringing are outside the model. ESR is the low-frequency bus, via and\n    finger dissipation.\n"
+        },
+        {
+          "path": "generators/pcells/zpdk45_pcells.py",
+          "start": "    mutual_f = main*overlap_m\n",
+          "end": "    model.check()\n",
+          "replacement": "    model = MomCapacitor(main*overlap_m*cap_scale, (cp*length_m+bus_p)*cap_scale,\n                         (cn*length_m+bus_n)*cap_scale, esr_p, esr_n)\n"
+        }
+      ]
+    },
+    {
+      "name": "distributed_passive_models",
+      "min_release": "6.0",
+      "release": "6.0",
+      "files": [
+        "generators/pex/complete_order.py"
+      ],
+      "installed": [
+        "generators/pex/complete_order.py"
+      ],
+      "required": true,
+      "fragments": [
+        {
+          "path": "generators/pcells/zpdk45_pcells.py",
+          "start": "    distributed: bool = False\n"
+        },
+        {
+          "path": "generators/pcells/zpdk45_pcells.py",
+          "start": "        series = (f'R_a a mid body r={r_half:.17g}', f'R_b mid b body r={r_half:.17g}',\n                  f'.model body R ({tc} tnom={REFERENCE_TEMPERATURE_C})')\n        if self.distributed:\n            # At DC the ends are at +/- half the differential drive and mid\n            # is at zero. End shunts of C/6 give 2*(C/6)/4 = C/12.\n            c_end = self.bottom_cap_f / 6\n            return (*series, f'C_a a sub {c_end:.17g}', f'C_b b sub {c_end:.17g}',\n                    f'C_bot mid sub {self.bottom_cap_f-2*c_end:.17g}')\n        return (*series, f'C_bot mid sub {self.bottom_cap_f:.17g}')\n",
+          "replacement": "        return (f'R_a a mid body r={r_half:.17g}', f'R_b mid b body r={r_half:.17g}',\n                f'.model body R ({tc} tnom={REFERENCE_TEMPERATURE_C})',\n                f'C_bot mid sub {self.bottom_cap_f:.17g}')\n"
+        },
+        {
+          "path": "generators/pcells/zpdk45_pcells.py",
+          "start": "    \"\"\"Generate the unsilicided resistor with substrate capacitance.\"\"\"\n",
+          "replacement": "    \"\"\"Generate the unsilicided resistor with its midpoint-to-substrate capacitor.\"\"\"\n"
+        },
+        {
+          "path": "generators/pcells/zpdk45_pcells.py",
+          "start": "    if kit_version is None:\n        kit_version = passive._res_poly_kit_version(inputs.root / 'tech')\n"
+        },
+        {
+          "path": "generators/pcells/zpdk45_pcells.py",
+          "start": "        density*w*length_nm*1e-6 + fringe*1e-9*scale, density, contract['tc1'], contract['tc2'],\n        distributed=kit_version >= (6, 0))\n",
+          "replacement": "        density*w*length_nm*1e-6 + fringe*1e-9*scale, density, contract['tc1'], contract['tc2'])\n"
+        },
+        {
+          "path": "generators/pcells/zpdk45_pcells.py",
+          "start": "def _mom_finger_charges(x, y, rectangles, bands, substrate_potential):\n",
+          "end": "@lru_cache(maxsize=64)\ndef _mom_section(fingers, bands, feature_nm, mesh_fingers=()):\n"
+        },
+        {
+          "path": "generators/pcells/zpdk45_pcells.py",
+          "start": "def _mom_section(fingers, bands, feature_nm, mesh_fingers=()):\n",
+          "replacement": "def _mom_section(fingers, bands, feature_nm):\n"
+        },
+        {
+          "path": "generators/pcells/zpdk45_pcells.py",
+          "start": "    envelope = mesh_fingers or fingers\n    top = max(high for _, _, _, _, high in envelope)\n",
+          "replacement": "    top = max(high for _, _, _, _, high in fingers)\n"
+        },
+        {
+          "path": "generators/pcells/zpdk45_pcells.py",
+          "start": "    x = graded_axis([-margin, max(r[2] for r in envelope)+margin,\n                     *(v for _, left, right, _, _ in envelope for v in (left, right))],\n                    step, growth=1.2)\n",
+          "replacement": "    x = graded_axis([-margin, max(r.right for r in rectangles)+margin,\n                     *(v for r in rectangles for v in (r.left, r.right))], step, growth=1.2)\n"
+        },
+        {
+          "path": "generators/pcells/zpdk45_pcells.py",
+          "start": "                     *(v for _, _, _, low, high in envelope for v in (low, high))],\n",
+          "end": "    indices = {name: index for index, name in enumerate(solution.terminals)}\n",
+          "replacement": "                     *(v for r in rectangles for v in (r.bottom, r.top))], step, growth=1.2)\n    solution = solve(x, y, rectangles, bands, {'bottom': 'sub'})\n"
+        },
+        {
+          "path": "generators/pcells/zpdk45_pcells.py",
+          "start": "    caps = tuple(positive(-float((matrix[i, j]+matrix[j, i])/2), 'section capacitance')\n",
+          "replacement": "    return tuple(positive(-float((matrix[i, j]+matrix[j, i])/2), 'section capacitance')\n"
+        },
+        {
+          "path": "generators/pcells/zpdk45_pcells.py",
+          "start": "    if not mesh_fingers:\n        return caps\n",
+          "end": "\n\ndef _mom_finger_caps(layers, bands, feature_nm, fingers):\n"
+        },
+        {
+          "path": "generators/pcells/zpdk45_pcells.py",
+          "start": "def _mom_esr(inputs, geometry, conductors, rows, corner, name, finger_caps=None, bus_cap=0):\n    \"\"\"Reduce the bus/via tree by power loss at the plate's charging current.\n",
+          "replacement": "def _mom_esr(inputs, geometry, conductors, rows, corner, name):\n    \"\"\"Reduce the bus/via tree by power loss with uniform finger charging.\n"
+        },
+        {
+          "path": "generators/pcells/zpdk45_pcells.py",
+          "start": "    Each finger draws its common-mode charging current uniformly along its\n    length and dissipates I²R/3. The lowest bus has uniform charging per unit\n    length. Bus taps and via taps use their drawn centers,\n",
+          "replacement": "    Each finger draws one unit of current uniformly along its length. Its\n    distributed loss is R/3. Bus taps and via taps use their drawn centers,\n"
+        },
+        {
+          "path": "generators/pcells/zpdk45_pcells.py",
+          "start": "        bus_current_per_dbu = 0\n",
+          "end": "        if downstream:\n"
+        },
+        {
+          "path": "generators/pcells/zpdk45_pcells.py",
+          "start": "            charge = 1 if finger_caps is None else finger_caps[layer, r.x1]\n            loads[(r.x1+r.x2)/2] += charge\n            loss += charge**2*sheet*(r.y2-r.y1)/(3*(r.x2-r.x1))\n        downstream = sum(loads.values()) + bus_current_per_dbu*(bus.x2-bus.x1)\n",
+          "replacement": "            loads[(r.x1+r.x2)/2] += 1\n            loss += sheet*(r.y2-r.y1)/(3*(r.x2-r.x1))\n        downstream = sum(loads.values())\n"
+        },
+        {
+          "path": "generators/pcells/zpdk45_pcells.py",
+          "start": "            end_current = current - bus_current_per_dbu*(right-left)\n            mean_square = (current**2 + current*end_current + end_current**2)/3\n            loss += mean_square*sheet*(right-left)/(bus.y2-bus.y1)\n            current = end_current\n",
+          "replacement": "            loss += current**2*sheet*(right-left)/(bus.y2-bus.y1)\n"
+        },
+        {
+          "path": "generators/pcells/zpdk45_pcells.py",
+          "start": "    Two-dimensional sections account for finger shielding. In 6.0 the\n    section includes every finger, and their charges weight the loss. Mutual\n",
+          "replacement": "    Full-array two-dimensional sections account for finger shielding,\n    with a measured inner-finger increment for long arrays. Mutual\n"
+        },
+        {
+          "path": "generators/pcells/zpdk45_pcells.py",
+          "start": "    contract, params = inputs.parameters('cap_mom', dict(bottom=bottom, top=top, fingers=fingers, L=L))\n",
+          "replacement": "    _, params = inputs.parameters('cap_mom', dict(bottom=bottom, top=top, fingers=fingers, L=L))\n"
+        },
+        {
+          "path": "generators/pcells/zpdk45_pcells.py",
+          "start": "    if kit_version is None:\n        kit_version = passive._res_poly_kit_version(inputs.root / 'tech')\n    charge_weighted = kit_version >= (6, 0)\n",
+          "end": "    stack = load_stack(inputs.root / 'tech/stack.json')\n"
+        },
+        {
+          "path": "generators/pcells/zpdk45_pcells.py",
+          "start": "        if row['name'] == next(reversed(mesh_conductors)):\n",
+          "replacement": "        if row['name'] == layers[-1]:\n"
+        },
+        {
+          "path": "generators/pcells/zpdk45_pcells.py",
+          "start": "    for layer, terminals in mesh_conductors.items():\n",
+          "replacement": "    for layer, terminals in conductors.items():\n"
+        },
+        {
+          "path": "generators/pcells/zpdk45_pcells.py",
+          "start": "    if charge_weighted:\n        mesh = tuple(finger for section in sections for finger in section)\n        active = mesh[:len(layers)*fingers]\n        (main, cp, cn), charges = _mom_section(active, tuple(bands), feature_nm, mesh)\n    else:\n        main, cp, cn = _mom_finger_caps(sections, tuple(bands), feature_nm, fingers)\n",
+          "replacement": "    main, cp, cn = _mom_finger_caps(sections, tuple(bands), feature_nm, fingers)\n"
+        },
+        {
+          "path": "generators/pcells/zpdk45_pcells.py",
+          "start": "    if charge_weighted:\n        keys = ((layer, r.x1) for layer, terminals in conductors.items()\n                for r in sorted((r for _, shapes in terminals.values() for r in shapes), key=lambda r: r.x1))\n        finger_caps = {key: charge*length_m for key, charge in zip(keys, charges)}\n        esr_p, esr_n = (_mom_esr(inputs, bare, conductors, rows, wire_corner, name, finger_caps, bus_cap)\n                        for name, bus_cap in (('p', bus_p), ('n', bus_n)))\n    else:\n        esr_p, esr_n = (_mom_esr(inputs, bare, conductors, rows, wire_corner, name) for name in ('p', 'n'))\n",
+          "replacement": "    esr_p, esr_n = (_mom_esr(inputs, bare, conductors, rows, wire_corner, name) for name in ('p', 'n'))\n"
+        }
+      ]
+    },
+    {
       "release": "4.0",
       "label": "three-terminal passive models",
       "files": [
@@ -563,6 +899,7 @@
     {
       "release": "5.0",
       "label": "compact standard cells and their timing",
+      "max_release": "5.5",
       "files": [
         "liberty/v50/record.json",
         "liberty/v50/zpdk45_v50_ff_1p10V_m40C.lib",
@@ -726,6 +1063,109 @@
       "required": true
     },
     {
+      "min_release": "6.0",
+      "release": "6.0",
+      "files": [
+        "generators/sram/kib_replay.py",
+        "checks/mixed/dnwell_sub_rspread.py"
+      ],
+      "installed": [
+        "generators/sram/kib_replay.py",
+        "checks/mixed/dnwell_sub_rspread.py"
+      ],
+      "required": true
+    },
+    {
+      "name": "zprobe_v60_six_probes",
+      "min_release": "6.0",
+      "release": "6.0",
+      "files": [
+        "generators/zprobe/pex_audit.py"
+      ],
+      "installed": [
+        "generators/zprobe/_ms_ledger.py",
+        "generators/zprobe/lut_size.py",
+        "generators/zprobe/ms_check.py",
+        "generators/zprobe/view_audit.py",
+        "generators/zprobe/pex_audit.py",
+        "generators/digital/view_audit.py",
+        "generators/analog/sizing.py",
+        "generators/digital/liberty/parse.py",
+        "generators/digital/rcx/spef.py",
+        "generators/mixed/mom_cdac_array.py",
+        "models/fit/assume.py",
+        "models/fit/config.py",
+        "models/fit/gm_id_lut.py",
+        "models/fit/holdout_vault.py",
+        "models/fit/v40_pipeline.py",
+        "generators/pex/solve_layout.py",
+        "generators/pex/complete_memory.py",
+        "generators/pex/capacitance.py",
+        "generators/pex/qualification.json.gz",
+        "checks/pex/qualification.py",
+        "checks/pex/coupling.py",
+        "checks/pex/stack_reference.py"
+      ],
+      "fragments": [
+        {
+          "path": "generators/digital/stdcells/lef.py",
+          "start": "\"\"\"Cell LEF geometry and pin antenna areas.\"\"\"\n",
+          "replacement": "\"\"\"Cell LEF from Cell geometry; no layout-tool dependency or copied pin data.\"\"\"\n"
+        },
+        {
+          "path": "generators/digital/stdcells/lef.py",
+          "start": "def cdl_antenna_areas(",
+          "end": "def box(rect):"
+        },
+        {
+          "path": "generators/digital/stdcells/lef.py",
+          "start": "    name = cell.name\n",
+          "end": "    site = Fraction(str(arch['site_pitch_nm']))",
+          "replacement": "    if cell.name not in (*ALL_NAMES, SRAM_CLOCK_PROTOTYPE):\n        raise ValueError('Unknown standard cell')\n"
+        },
+        {
+          "path": "generators/digital/stdcells/lef.py",
+          "start": "    ports = topology(name)[0]\n",
+          "replacement": "    ports = topology(cell.name)[0]\n"
+        },
+        {
+          "path": "generators/zprobe/cli.py",
+          "start": "# zprobe-v60-start\n",
+          "end": "    bundle, pdk, foreign = _replay_inputs(args, args.lut"
+        },
+        {
+          "path": "generators/zprobe/cli.py",
+          "start": "# zprobe-v60-start\n",
+          "end": "    bundle, pdk, foreign = _replay_inputs(args, args.calibration"
+        },
+        {
+          "path": "generators/zprobe/cli.py",
+          "start": "# zprobe-v60-start\n",
+          "end": "def _expect_option("
+        },
+        {
+          "path": "generators/zprobe/cli.py",
+          "start": "# zprobe-v60-start\n",
+          "end": "    sub = commands.add_parser('validate-receipt'"
+        },
+        {
+          "path": "generators/zprobe/cli.py",
+          "start": "# zprobe-v60-start\n",
+          "end": "    data = canonical_json(validate_receipt(record))"
+        },
+        {
+          "path": "generators/zprobe/__init__.py",
+          "start": "# zprobe-v60-start\n",
+          "end": "# zprobe-v60-end\n"
+        },
+        {
+          "path": "generators/zprobe/__init__.py",
+          "start": "# zprobe-v60-end\n"
+        }
+      ],
+      "required": true
+    },
+    {
       "release": "5.5",
       "min_release": "5.5",
       "files": [],
@@ -736,12 +1176,1854 @@
           "start": "        if (not isinstance(pair, list) or len(pair) < 2",
           "end": "    if temperature_c != REFERENCE_TEMPERATURE_C:",
           "replacement": "        if (not isinstance(pair, list) or len(pair) != 2\n                or not all(isinstance(tag, str) and _VERSION.fullmatch(tag) for tag in pair)\n                or tuple(map(int, pair[0].split('.'))) >= tuple(map(int, pair[1].split('.')))\n                or checkout_version not in pair):\n            raise ValueError(error)\n"
+        }
+      ]
+    },
+    {
+      "name": "legacy_install_sources",
+      "min_release": "6.0",
+      "release": "6.0",
+      "files": [],
+      "installed": [],
+      "installed_source_patches": [
+        {
+          "path": "examples/sram/bit/measure.py",
+          "input_sha256": "3dd1cee5c869e509e94f0279c2c4b64e2eb834a04cb31da553d489d44bb010ac",
+          "output_sha256": "c69ef31d9be5e36e36177d866a3605b50f5a343e86a9f459b413dbf402f680ec",
+          "patches": [
+            [
+              126,
+              2,
+              "        \"read_retained\": held_bit is not None and end_bit == held_bit and min(separations) > 0,\n        \"min_read_node_separation_v\": min(separations),\n"
+            ],
+            [
+              123,
+              1,
+              "        \"sensed_bit\": int(sensed > 0) if sensed else None,\n"
+            ],
+            [
+              116,
+              1,
+              "    separations = [a - b if held_bit == 1 else b - a for a, b in read]\n"
+            ],
+            [
+              65,
+              4,
+              "        peak = max(peak, abs(gap))\n    return tuple(lobes) if len(lobes) == 2 else (0.0, 0.0)\n"
+            ]
+          ]
+        },
+        {
+          "path": "generators/pex/rules.py",
+          "input_sha256": "14c9da8d461bf787d0602c9b01180afe3716364aa08f29603dfb8ea0c93b6f50",
+          "output_sha256": "33c207b0e5518ab0323fffe6a1527863f3d867ffeac3e6ce6260e954fa8b2535",
+          "patches": [
+            [
+              33,
+              5,
+              ""
+            ]
+          ]
+        },
+        {
+          "path": "env/lock.py",
+          "input_sha256": "2acc48c5b580bcd24acc8ac9143476c4ebc995e4ad244b394383f6045c722b38",
+          "output_sha256": "e0ea023d97eb7c86fc008938db7b6755c366462c90632787c6ce9fe4e18f9262",
+          "patches": [
+            [
+              196,
+              16,
+              "            visited.add(identity)\n            media = descriptor[\"mediaType\"]\n            if \"manifest\" in media or \"index\" in media:\n                document = json.load(archive.extractfile(member))\n                pending.extend(document.get(\"manifests\", []))\n                pending.extend(document.get(\"layers\", []))\n                if \"config\" in document:\n                    pending.append(document[\"config\"])\n"
+            ],
+            [
+              191,
+              4,
+              "            identity = descriptor[\"digest\"]\n            member = blobs[identity]\n            if descriptor[\"size\"] != member.size:\n                raise ValueError(\"OCI blob size mismatch\")\n            if identity in visited:\n"
+            ],
+            [
+              171,
+              16,
+              "                blobs[\"sha256:\" + actual] = member\n"
+            ],
+            [
+              167,
+              1,
+              "                with archive.extractfile(member) as stream:\n"
+            ],
+            [
+              161,
+              3,
+              "            if name.startswith(\"blobs/\") and member.isfile():\n"
+            ],
+            [
+              150,
+              7,
+              "        index = json.load(archive.extractfile(members[\"index.json\"]))\n        roots = index[\"manifests\"]\n"
+            ],
+            [
+              110,
+              28,
+              ""
+            ],
+            [
+              62,
+              5,
+              "            if item[\"image\"].rsplit(\"@sha256:\", 1)[-1] != item[\"sha256\"]:\n"
+            ],
+            [
+              17,
+              17,
+              ""
+            ]
+          ]
+        },
+        {
+          "path": "tools/strict_io.py",
+          "input_sha256": "82458d2bb542ac16663c4675b30dbc33a8f51bb08575c1439d4a411351e1e9c2",
+          "output_sha256": "f5553712f68f18b9efef162c37fd7bfaccada7cb20c06968b10b1ced6f57d532",
+          "patches": [
+            [
+              846,
+              3,
+              "            elif isinstance(node, ast.ExceptHandler) and all(isinstance(item, ast.Pass) for item in node.body):\n"
+            ],
+            [
+              207,
+              1,
+              ""
+            ]
+          ]
+        },
+        {
+          "path": "checks/mixed/execution.py",
+          "input_sha256": "ad0514d4d199d2b31b9a4ee0b4974b49dbd5c4297db548c0fc84bb6634117810",
+          "output_sha256": "dc98cdbf3658070a3f1ef8e59c17783a911c77863fd74c94f1ba729d7dfc7907",
+          "patches": [
+            [
+              186,
+              16,
+              "    result = timed_run([str(arg) for arg in argv], log, mode=mode, timeout=timeout, case=case,\n                       capture_output=True, text=True,\n                       env={**os.environ, 'QT_QPA_PLATFORM': 'offscreen', **(extra_env or {})}, **kwargs)\n"
+            ],
+            [
+              160,
+              3,
+              "            if not timed_out and (text or encoding or errors):\n                stream = stack.enter_context(io.TextIOWrapper(stream, encoding=encoding, errors=errors))\n"
+            ],
+            [
+              105,
+              1,
+              "            return json.loads(line)\n"
+            ],
+            [
+              16,
+              1,
+              ""
+            ],
+            [
+              6,
+              0,
+              "import json\n"
+            ]
+          ]
+        },
+        {
+          "path": "checks/sram/functional/scoreboard.py",
+          "input_sha256": "db3e7ffe874fb97179f4e87e9b07f920c93a35eca8016be54462dc4be4f31679",
+          "output_sha256": "e28740c48f6ff025fb291d47264f0c908dcc1d0381cdd71e732fa3cab9e8d3eb",
+          "patches": [
+            [
+              201,
+              1,
+              "        if clocks != [(rise, 1), (fall, 0)]:\n"
+            ],
+            [
+              185,
+              1,
+              "        while event and event[0] <= end:\n"
+            ],
+            [
+              160,
+              4,
+              "    edge_time = rise if active else fall\n"
+            ],
+            [
+              159,
+              0,
+              "    if not 0 < rise < fall < period:\n        raise ValueError('Invalid exported clock timing')\n"
+            ],
+            [
+              147,
+              1,
+              "    \"\"\"Replay logic transitions in time order, then sample at each period end.\"\"\"\n"
+            ]
+          ]
+        },
+        {
+          "path": "generators/digital/library.py",
+          "input_sha256": "aa11b7624b84cd113d5fc48df39bc802d62356edf891f239ac501aefa10eb916",
+          "output_sha256": "b6cdab72e5272b7868e19e08659ac788d554c8454accb18246a18d4f7e9c698b",
+          "patches": [
+            [
+              241,
+              1,
+              "        for groups, words in _statements(text):\n"
+            ],
+            [
+              145,
+              4,
+              ""
+            ],
+            [
+              141,
+              2,
+              ""
+            ],
+            [
+              137,
+              3,
+              "                yield groups, words\n"
+            ],
+            [
+              130,
+              3,
+              "            groups.append((words[0], ' '.join(words[2:-1])))\n"
+            ],
+            [
+              127,
+              1,
+              "            words.append(token.strip('\"'))\n"
+            ],
+            [
+              122,
+              2,
+              "def _statements(text):\n    \"\"\"Attributes of a Liberty file with the groups that enclose each; a group opening has no words.\"\"\"\n"
+            ]
+          ]
+        },
+        {
+          "path": "generators/sram/contract.py",
+          "input_sha256": "92c551ee607f1d87e69c30eba00a29af32d5ffe6240b78435752b84f9ebb7309",
+          "output_sha256": "909df33daa1371d8d63e1f8c38690575c647157b6b4f71d771737117a006ae21",
+          "patches": [
+            [
+              283,
+              7,
+              "            _condition_states(check['when'], controls)\n    if covered != {bit for port in inputs for bit in port_bits[port['name']]}:\n"
+            ],
+            [
+              281,
+              1,
+              ""
+            ],
+            [
+              275,
+              1,
+              "        covered.update(_endpoint_bits(check['pin'], inputs, port_bits))\n"
+            ],
+            [
+              270,
+              1,
+              "    covered.clear()\n"
+            ],
+            [
+              204,
+              1,
+              "    if modes != actions.keys() or selected.keys() != set(_CONTROL_STATES):\n"
+            ],
+            [
+              199,
+              2,
+              "        modes.add(name)\n        for state in _condition_states(mode['when'], controls):\n"
+            ],
+            [
+              191,
+              1,
+              "    modes, selected = set(), {}\n"
+            ],
+            [
+              78,
+              9,
+              ""
+            ],
+            [
+              74,
+              2,
+              ""
+            ]
+          ]
+        },
+        {
+          "path": "tools/zpdk45_mc.py",
+          "input_sha256": "ee043ff79ba1da2440c3fd799348311ddc33a0e600769065bdd729898bf6875d",
+          "output_sha256": "4f16dff8f1afc73e39765e4cd67d5e67e7ff09d0a7fc9fb9b6859e3d7254b7c0",
+          "patches": [
+            [
+              693,
+              0,
+              "            if deck.increment:\n                return log, read_table(work / 'dc.dat', 'v-sweep', columns)\n"
+            ],
+            [
+              645,
+              1,
+              "        if stream.readline().split() != [axis, *vectors]:\n"
+            ],
+            [
+              588,
+              1,
+              "        line = next((line for line in log.splitlines() if BAD_LOG.search(line)), '')\n"
+            ],
+            [
+              585,
+              2,
+              "    match = BAD_LOG.search(log)\n"
+            ],
+            [
+              567,
+              15,
+              "                _deck(preamble, commands(VECTORS)), nonce, sweep, vectors, poison, increment)\n"
+            ],
+            [
+              560,
+              4,
+              "            if not increment:\n                yield f'alter V_zmc_gate {voltage:.17g}'\n                yield 'op'\n                yield 'setscale v(_zmc_gate)'\n                yield f'wrdata dc{index}.dat ' + signals\n"
+            ],
+            [
+              557,
+              2,
+              "        signals = ' '.join(columns)\n        if increment:\n            yield 'save ' + signals\n            yield f'dc V_zmc_gate {sweep[0]:.17g} {sweep[-1]:.17g} {increment:.17g}'\n            yield 'wrdata dc.dat ' + signals\n"
+            ],
+            [
+              554,
+              1,
+              "    # A single DC analysis reuses the setup for an exactly spaced sweep.\n    # Other orders use independent operating points and retain every bias.\n    increment = sweep[1] - sweep[0]\n    if (any(not (v * 2**20).is_integer() for v in sweep)\n            or any(b - a != increment for a, b in zip(sweep, sweep[1:]))):\n        increment = 0.\n"
+            ],
+            [
+              506,
+              0,
+              "    increment: float\n"
+            ],
+            [
+              443,
+              1,
+              "        for nm, coefficients in points.items():\n            match = remaining & (abs(ticks[:, 1] - nm * 1e-9 / grid) <= 1e-8)\n            sigma[match] = coefficients\n            remaining[match] = False\n        if remaining.any():\n            raise ValueError(f'No MC coefficients for {FAMILIES[index]} at the drawn length')\n"
+            ],
+            [
+              441,
+              1,
+              "            sigma[remaining] = points[None]\n"
+            ],
+            [
+              439,
+              1,
+              "        remaining = family == index\n"
+            ],
+            [
+              398,
+              11,
+              ""
+            ],
+            [
+              263,
+              2,
+              "                            or (command == '.model' and len(words) >= 2 and reserved_models.fullmatch(words[1]))\n"
+            ],
+            [
+              259,
+              1,
+              ""
+            ],
+            [
+              236,
+              4,
+              ""
+            ],
+            [
+              231,
+              3,
+              "                if lines and lines[-1]:\n"
+            ],
+            [
+              223,
+              5,
+              "                if lines and lines[-1] and line:\n"
+            ],
+            [
+              193,
+              1,
+              ""
+            ],
+            [
+              48,
+              1,
+              ""
+            ]
+          ]
+        },
+        {
+          "path": "examples/repro_bundles/pex_coupling_drop/verify.py",
+          "input_sha256": "12f8fedabfafeb232328fbbef2a2b0b7a4075c27952953f2579268d7ba8a5d4c",
+          "output_sha256": "f0c4406af38450df5a6f10085e6650f0c75063bc2f6a24e78ebc3bff84f191ab",
+          "patches": [
+            [
+              298,
+              2,
+              "sys.exit(main())\n"
+            ],
+            [
+              206,
+              1,
+              "                spice_gap_fF=abs(spice_coupling * scale + add - cc) + abs(spice_ground / 2 - wire['ground']))\n"
+            ],
+            [
+              203,
+              1,
+              ""
+            ],
+            [
+              200,
+              2,
+              "    if not all(map(finite, (cc, wire['ground'], wire['total'], spice_ground, spice_coupling))):\n"
+            ],
+            [
+              193,
+              5,
+              "    spice_ground, spice_coupling = read_spice(files['rc.spice'])\n"
+            ],
+            [
+              97,
+              91,
+              "    ground = coupling = 0.0\n    for words in map(str.split, text.splitlines()):\n        if words and words[0][0] in 'rR':\n            num(words[3])  # a resistor is not part of the capacitance sums, but it must still be a finite number\n        elif words and words[0][0] in 'cC':\n            value = num(words[3].lower().removesuffix('f'))\n            if words[2] == '0':\n                ground += value\n            else:\n                coupling += value\n    return ground, coupling\n"
+            ],
+            [
+              23,
+              2,
+              ""
+            ],
+            [
+              15,
+              7,
+              ""
+            ]
+          ]
+        },
+        {
+          "path": "examples/repro_bundles/sta_false_optimism_guard/verify.py",
+          "input_sha256": "8e5780b7f25a3346a6b71b1f48a3791404bbc583e6b3535e5f906b91b8e45b8b",
+          "output_sha256": "bc8a8f651cb340a532f1d70c01941ca871382d9495464c0d3898b00b1281669a",
+          "patches": [
+            [
+              363,
+              2,
+              "sys.exit(main())\n"
+            ],
+            [
+              258,
+              6,
+              "            return start * 1e12 + (t - dt + dt * (0.5 - v[-1]) / (new[-1] - v[-1])) * 1e12\n"
+            ],
+            [
+              242,
+              1,
+              "    while t < 2e-9:\n"
+            ],
+            [
+              158,
+              78,
+              "        kind = words[0][0].upper()\n        if kind == 'V':\n            start = number(re.search(r'PULSE\\(\\s*\\S+\\s+\\S+\\s+(\\S+)', line, re.I)[1])\n        elif kind == 'R':\n            res.append((words[1], words[2], number(words[3]) * (1 if words[0] == 'Rdrv' else r_scale)))\n        elif kind == 'C':\n            cap[words[1]] = cap.get(words[1], 0.0) + number(words[3])\n    if any(a[1] != b[0] for a, b in zip(res, res[1:])):\n        raise Refused('the netlist is not a single ladder')\n"
+            ],
+            [
+              152,
+              5,
+              "        words = line.split(';')[0].split()\n        if not words or words[0].startswith(('*', '.')):\n"
+            ],
+            [
+              144,
+              7,
+              "    start, res, cap = 0.0, [], {}\n"
+            ],
+            [
+              110,
+              32,
+              ""
+            ],
+            [
+              66,
+              1,
+              "    return num(match[1]) * SUFFIX[match[2]]\n"
+            ],
+            [
+              62,
+              3,
+              "def number(token):\n    match = re.fullmatch(r'([-+]?[\\d.]+(?:e[-+]?\\d+)?)([fpnk]?)', token.lower())\n    if match is None:\n"
+            ],
+            [
+              25,
+              2,
+              ""
+            ],
+            [
+              15,
+              7,
+              ""
+            ]
+          ]
+        },
+        {
+          "path": "generators/digital/liberty/config.py",
+          "input_sha256": "786410060b6415e19fda2dfa84f69d9a306f6493a430da1189f5fdf3c1fa5617",
+          "output_sha256": "f7879ec5a596bef2ea48cee4a7db6a5c9b88e6ffceebd8cd0bb614d04fc80417",
+          "patches": [
+            [
+              212,
+              7,
+              "        arc('clock', clock, 'Q', 'rising_edge')\n    for axis in ('setup', 'hold'):\n        arc('capture', clock, 'D', axis + ('_falling' if latch else '_rising'))\n"
+            ],
+            [
+              207,
+              4,
+              "            arc('capture', clock, data, axis, when='!'+select)\n            arc('capture', clock, alternate, axis, when=select)\n            arc('capture', clock, select, axis, when=f'!{data} & {alternate}')\n            arc('capture', clock, select, axis, when=f'{data} & !{alternate}')\n        return spec\n    if latch:\n        arc('data', 'D', 'Q', 'combinational', sense='positive_unate')\n        arc('gate', clock, 'Q', 'rising_edge')\n"
+            ],
+            [
+              205,
+              1,
+              "            arc('clock', clock, 'Q', 'rising_edge', when=condition)\n"
+            ],
+            [
+              203,
+              1,
+              ""
+            ],
+            [
+              198,
+              2,
+              "        if spec['inputs'] != [data, alternate, select, clock]:\n"
+            ],
+            [
+              196,
+              0,
+              "    scan = scan_selection(name)\n"
+            ],
+            [
+              165,
+              23,
+              "    if output == 'Y':\n        spec['function'] = function(name)\n        for pin in spec['inputs']:\n            sides = [p for p in spec['inputs'] if p != pin]\n            for bits in product((0, 1), repeat=len(sides)):\n                side = dict(zip(sides, bits))\n                before = logic_value(name, dict(side, **{pin: 0}))\n                after = logic_value(name, dict(side, **{pin: 1}))\n                if before == after:\n                    continue\n                positive = after > before\n                spec['arcs'].append(dict(source=pin, side=side,\n                    when=' & '.join(('' if bit else '!') + p for p, bit in side.items()),\n                    sense='positive_unate' if positive else 'negative_unate',\n                    positive=positive))\n"
+            ],
+            [
+              145,
+              16,
+              "    ports, rows = topology(name)\n    cell = build(name)\n    output = next((p for p in ports if p in ('Y', 'Q')), None)\n    spec = dict(inputs=[p for p in ports if p not in (output, 'VDD', 'VSS')],\n"
+            ],
+            [
+              143,
+              1,
+              ""
+            ],
+            [
+              129,
+              4,
+              "    pins = topology(name)[0][:-3]\n    table = truth_table(name)\n"
+            ],
+            [
+              113,
+              5,
+              "    pins = ports[:-3]\n    return tuple((bits, switch_value(rows, dict(zip(pins, bits)), 'Y'))\n"
+            ]
+          ]
+        },
+        {
+          "path": "generators/digital/stdcells/junction.py",
+          "input_sha256": "23dc0dfd35a5ee840ea11966ddc455561804e8760f84afef5e6a18d39404aa3c",
+          "output_sha256": "917687c752c0615e28f38b0d78075fc07a51f2ba519a5b8de77fac2f47a395a3",
+          "patches": [
+            [
+              56,
+              34,
+              ""
+            ],
+            [
+              5,
+              1,
+              ""
+            ],
+            [
+              3,
+              1,
+              ""
+            ]
+          ]
+        },
+        {
+          "path": "generators/sram/timing/stimulus.py",
+          "input_sha256": "61e22139402990bad9f970ca94f64b8d21d676a1c20bf59738d61b66b4a958be",
+          "output_sha256": "d9113df368fd94d7bbb2edda26fc5f2ba0ba356230e473d2a6a3d23f315a7701",
+          "patches": [
+            [
+              143,
+              1,
+              "    write_checks = {pin for check in data['timing']['input_checks'] if 'write' in check.get('modes', ())\n"
+            ],
+            [
+              28,
+              11,
+              ""
+            ],
+            [
+              9,
+              1,
+              ""
+            ]
+          ]
+        },
+        {
+          "path": "tools/_receipt_io.py",
+          "input_sha256": "7dd7520f0c19e6abab86381adee60a4c345dd4492f01564e315d3a48d0fbeb7b",
+          "output_sha256": "7dbd4d57b890a327eb1d2c55aa4b0c14653e2d1594a51bc046b4ac651d956555",
+          "patches": [
+            [
+              201,
+              1,
+              "                _rename_noreplace(parent_fd, stage.name, out.name)\n"
+            ],
+            [
+              138,
+              10,
+              "        if any(tag not in (0x01, 0x04, 0x10, 0x20) or perm & ~7 or identity != 0xffffffff\n               for tag, perm, identity in entry.iter_unpack(acl[4:])):\n            raise ValueError('Receipt parent ACL grants named access')\n"
+            ],
+            [
+              133,
+              1,
+              "            if error.errno == errno.ENOTSUP and not (info.st_mode & stat.S_IWGRP):\n"
+            ],
+            [
+              125,
+              2,
+              ""
+            ],
+            [
+              121,
+              2,
+              "    if info.st_mode & stat.S_IWGRP and not private_group(info, user, group):\n"
+            ],
+            [
+              21,
+              75,
+              ""
+            ],
+            [
+              16,
+              3,
+              "from tools.clkbuf_handoff import _rename_noreplace\nfrom tools.release_closure import open_directory, open_entry, output_lock, safe_path\n\n"
+            ],
+            [
+              6,
+              1,
+              ""
+            ],
+            [
+              3,
+              2,
+              "from contextlib import contextmanager\n"
+            ]
+          ]
+        },
+        {
+          "path": "tools/clkbuf_handoff.py",
+          "input_sha256": "04678eb896d30a1c74e18598115bf90de58fd3397c7d0d9c0c73adaad4e033dc",
+          "output_sha256": "94ea39976f3c04e579dbe850f227015a6e81065b0748107f2fabd2a5ac6ed6e5",
+          "patches": [
+            [
+              16,
+              2,
+              "    renameat2 = getattr(ctypes.CDLL(None, use_errno=True), 'renameat2', None)\n    if renameat2 is None:\n        raise OSError(errno.ENOSYS, 'Atomic handoff publication requires renameat2')\n    renameat2.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint)\n    renameat2.restype = ctypes.c_int\n    if renameat2(parent_fd, os.fsencode(staged_name), parent_fd, os.fsencode(out_name), RENAME_NOREPLACE) != 0:\n        error = ctypes.get_errno()\n        if error in (errno.EEXIST, errno.ENOTEMPTY):\n            raise FileExistsError(error, 'Output already exists', out_name)\n        raise OSError(error, os.strerror(error), out_name)\n"
+            ],
+            [
+              15,
+              0,
+              "RENAME_NOREPLACE = 1\n\n\n"
+            ],
+            [
+              5,
+              0,
+              "import ctypes\nimport errno\n"
+            ]
+          ]
+        },
+        {
+          "path": "tools/release_closure.py",
+          "input_sha256": "fd321796e6d50545749bde4c3f5aface29d638e34f8b02cf07e36efe8c16f666",
+          "output_sha256": "b4e9f97a59e074fbdd3254df3c774c7a995328af19bfb14a2d4572c5c3247592",
+          "patches": [
+            [
+              11,
+              1,
+              "from math import fsum, isfinite\n"
+            ],
+            [
+              9,
+              1,
+              ""
+            ],
+            [
+              6,
+              1,
+              ""
+            ]
+          ]
+        },
+        {
+          "path": "tools/single_die_closure.py",
+          "input_sha256": "312e560473648eb5930419c0e0c55f0773bf0f12ca6daff2c4be55553eb31322",
+          "output_sha256": "6e51500463168596733b6b0609cd3b65341e58c84a14801892abe49f83f68e28",
+          "patches": [
+            [
+              866,
+              2,
+              "                require(input_digests(pdk) == inputs, 'installed PDK or tool lock changed during closure')\n"
+            ],
+            [
+              855,
+              1,
+              "            with tempfile.TemporaryDirectory(prefix='v20-closure-work-', dir=pdk.parent) as work:\n"
+            ],
+            [
+              801,
+              3,
+              "    print('ldo_coupled: simulating the stand-alone extracted LDO on the representative grid', flush=True)\n    files['ldo_coupled/result.json'] = canonical_json(normalized_evidence(v20_ldo_ir_signoff.run()))\n    ldo = ldo_gate(stage_json(files, 'ldo_coupled/result.json'), grid)\n"
+            ],
+            [
+              794,
+              6,
+              "    print('power_ir: checking three-corner IR drop on the representative grid', flush=True)\n    selections = {corner: load_corner(corner, kit_root=pdk) for corner in ('low', 'typ', 'high')}\n    files['power_ir/result.json'] = canonical_json(normalized_evidence(v20_power_ir_check.run_check(selections)))\n    grid = stage_json(files, 'power_ir/result.json')\n    grid_summary = grid_gate(grid)\n"
+            ],
+            [
+              777,
+              3,
+              "    with tempfile.TemporaryDirectory(prefix='v20-physical-', dir=scratch) as temporary:\n"
+            ],
+            [
+              773,
+              2,
+              "    floor = floorplan_gate(files, {'floorplan/floorplan.gds': hashlib.sha256(files['floorplan/floorplan.gds']).hexdigest()})\n"
+            ],
+            [
+              748,
+              16,
+              ""
+            ],
+            [
+              716,
+              1,
+              ""
+            ],
+            [
+              676,
+              26,
+              ""
+            ],
+            [
+              638,
+              2,
+              "    require(canonical_json(power['domains']) == canonical_json(grid['domains']), 'power_ir/ldo_coupled: power domains disagree')\n"
+            ],
+            [
+              626,
+              2,
+              "            and all(case['cout_f'] == 200e-12 for case in cases), 'ldo_coupled: unexpected PVT/ESR matrix or capacitance')\n"
+            ],
+            [
+              608,
+              2,
+              "    require(max(vout - load for load, vout, _ in operating_points) <= analog <= native.IR_BUDGET_V['analog'],\n"
+            ],
+            [
+              319,
+              2,
+              "            'tool_lock_sha256': sha256_file(ROOT/'env/tools.lock.json')}\n"
+            ],
+            [
+              317,
+              1,
+              ""
+            ],
+            [
+              306,
+              7,
+              ""
+            ],
+            [
+              227,
+              1,
+              "        os.close(fd)\n"
+            ],
+            [
+              225,
+              0,
+              "        actual = os.fstat(fd)\n        if not stat.S_ISREG(actual.st_mode) or identity(actual) != identity(entry_stat(parent_fd, name)):\n            raise PathError('invalid output lock')\n        fcntl.flock(fd, fcntl.LOCK_EX)\n"
+            ],
+            [
+              223,
+              1,
+              "    name = '.v20-single-die-closure.lock'\n    fd = os.open(name, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600, dir_fd=parent_fd)\n"
+            ],
+            [
+              43,
+              61,
+              ""
+            ],
+            [
+              20,
+              1,
+              ""
+            ]
+          ]
+        },
+        {
+          "path": "examples/mixed/bundle_sar_write/replay.py",
+          "input_sha256": "f8abe798d199b4a35b95a4a0ddbd416b2b505316798e89185f41cd5a9f2931e9",
+          "output_sha256": "166cc128428ff680cfe53ef9953df2eb57eca89e10608e436ecc8adfb358508b",
+          "patches": [
+            [
+              117,
+              4,
+              "        elif (tag[0] != '.' and tag[0] in 'asbegfhntw') or BRANCH_REFERENCE.search(line):\n"
+            ],
+            [
+              115,
+              1,
+              "            if tag not in ('set', 'op', 'print', 'tran', 'ac', 'let', 'linearize', 'meas', 'quit'):\n"
+            ],
+            [
+              100,
+              2,
+              ""
+            ],
+            [
+              91,
+              1,
+              ""
+            ],
+            [
+              85,
+              2,
+              ""
+            ],
+            [
+              71,
+              1,
+              "    active, seen, control, ended = None, set(), False, False\n"
+            ],
+            [
+              34,
+              3,
+              ""
+            ]
+          ]
+        },
+        {
+          "path": "generators/pex/thkox.py",
+          "input_sha256": "38fe48749dea31d35ab8ed36d1c0ab8454de3da19232f88df2cf938508137ef9",
+          "output_sha256": "1fc7593899c141275c027b4e73e76d884a31234b9db8915e3876692832f53a40",
+          "patches": [
+            [
+              571,
+              2,
+              "        script.write_text('import sys\\n'\n                          f'sys.path.insert(0, {str(ROOT)!r})\\n'\n                          'from generators.pex.thkox import native\\n'\n                          'native(request)\\n')\n"
+            ],
+            [
+              566,
+              3,
+              "                                          corner=corner.selector, ports=ports, output=str(destination),\n                                          report=str(report), error=str(error), section_limit=section_limit,\n                                          section_store=str(Path(section_store).resolve())\n"
+            ],
+            [
+              557,
+              1,
+              "        tech = layout_rc.scaled_technology(extract.technology(), corner)\n"
+            ],
+            [
+              553,
+              2,
+              "        shutil.copyfile(layout, gds)\n        shutil.copyfile(netlist, reference)\n"
+            ],
+            [
+              545,
+              4,
+              "    corner = selected_inputs(kit, selector)\n    layout, netlist, output, app = (Path(path).resolve() for path in (layout, netlist, output, application))\n    for path in (layout, netlist):\n        if not path.is_file():\n            raise ValueError('layout and reference inputs must be regular files')\n        if report_aliases_input(output, path):\n            raise ValueError('output must differ from the saved inputs')\n    if not app.is_file():\n        raise ValueError('set TOOLS_PREFIX or --klayout to the pinned application')\n    ancestor = output.parent\n    while not ancestor.exists():\n        ancestor = ancestor.parent\n    if not ancestor.is_dir():\n        raise ValueError('output parent must be a directory')\n"
+            ],
+            [
+              542,
+              2,
+              ""
+            ],
+            [
+              538,
+              1,
+              "    from tools.zpdk45_lvs import report_aliases_input, selected_kit\n"
+            ],
+            [
+              517,
+              1,
+              "    report.update(rc_corner=corner.selector, reference_temperature_c=corners.REFERENCE_TEMPERATURE_C,\n                  units=dict(resistance='ohm', capacitance='F', dbu='nm'),\n                  dbu_nm=tech['dbu_nm'], substrate=bindings['substrate'], net_totals_F=totals,\n                  resistor_count=len(written), series_via1=series,\n                  scope=dict(sheet_resistance=list(layout_ports.METALS), cut_resistance=list(layout_ports.VIAS),\n                             wire_capacitance=['area', 'fringe', 'mutual', 'field_substrate'],\n                             device_capacitance='guarded device models'))\n"
+            ],
+            [
+              503,
+              1,
+              "    networks = {name: spice_writer.native_network(regions, ports[name], tech)\n                for name, regions in nets.items()}\n    caps, report = spice_writer.field_capacitances(\n        nets, tech, bindings['substrate'], ROOT, rectangles, job['section_limit'], job['section_store'])\n    outside = [notice for notice in report['notices'] if 'width beyond' in notice]\n    if outside:\n        raise ValueError(', '.join(outside))\n    caps = layout_rc.scale_capacitances(caps, corner)\n    if any(not math.isfinite(cap['farads']) or cap['farads'] <= 0 for cap in caps):\n        raise ValueError('invalid scaled wire capacitance')\n    report['components'] = layout_rc.scale_capacitances(report['components'], corner)\n    totals = dict.fromkeys(nets, 0.0)\n    for cap in caps:\n        for name in (cap['a'], cap['b']):\n            totals[name] += cap['farads']\n\n"
+            ],
+            [
+              492,
+              1,
+              "    if bindings['dbu_nm'] != tech['dbu_nm']:\n        raise ValueError('verified port DBU differs from the extraction technology')\n    geo, _, _, rectangles = spice_writer.read_layout(job['layout'], tech, kit)\n    provider = Coefficients(section_limit=job['section_limit'])\n    limits = {name: 512 * provider.environment(name)[0]['minimum_width']\n              for name in ('poly', *METALS)}\n    mapping = spice_writer.layer_mapping(kit)\n    for rect in rectangles:\n        name, _ = mapping[rect.layer, rect.datatype]\n        if name in limits and min(rect.x2 - rect.x1, rect.y2 - rect.y1) * tech['dbu_nm'] > limits[name]:\n            raise ValueError(f'{name}: width beyond verified extrapolation range')\n    nets = layout_rc.named_regions(geo, bindings['nets'], tech)\n    ports = layout_rc.wire_ports(bindings)\n"
+            ],
+            [
+              490,
+              1,
+              "    corner = selected_inputs(kit, job['corner'])\n    tech = layout_rc.scaled_technology(extract.technology(), corner)\n"
+            ],
+            [
+              489,
+              0,
+              "    from generators.pex.coefficients import Coefficients\n\n"
+            ],
+            [
+              479,
+              4,
+              "    if (kit/LIBRARY).read_bytes() != thkox_library_source(ROOT).read_bytes():\n"
+            ],
+            [
+              473,
+              2,
+              "def selected_inputs(kit, selector):\n    from generators.symbols.schematic import thkox_library_source\n\n"
+            ],
+            [
+              451,
+              9,
+              ""
+            ],
+            [
+              439,
+              3,
+              "        tap = active.overlapping(well) - island\n"
+            ],
+            [
+              425,
+              1,
+              "    discovered = defaultdict(deque)\n"
+            ],
+            [
+              419,
+              3,
+              "    expected = {name for name, in schematic.reference['expected_nets']}\n    anchors, metal = metal_regions(db, masks, labels, inputs, expected, tech)\n"
+            ],
+            [
+              392,
+              7,
+              ""
+            ],
+            [
+              189,
+              142,
+              "    geo = {layer: masks[layer] for layer in (*METALS, CUT) if not masks[layer].is_empty()}\n    return anchors, layout_rc.named_regions(geo, anchors, tech)\n"
+            ],
+            [
+              163,
+              20,
+              "def metal_regions(db, masks, labels, inputs, expected, tech):\n    \"\"\"Map labelled access points to conductor components through via1.\"\"\"\n    if len(labels) != len(expected) or {label[0] for label in labels} != expected:\n        raise ValueError('IO_PEX_TOPOLOGY: expected one top metal label per schematic net')\n"
+            ],
+            [
+              143,
+              1,
+              ""
+            ],
+            [
+              137,
+              5,
+              "            for shape in top.shapes(index).each():\n                if not shape.is_text() or shape.text.x % inputs.grid or shape.text.y % inputs.grid:\n                    raise ValueError('IO_PEX_GEOMETRY: expected an on-grid top metal label')\n                text = shape.text\n"
+            ],
+            [
+              111,
+              1,
+              "    \"\"\"Read transformed rectangles and top metal labels from the LVS snapshot.\"\"\"\n"
+            ],
+            [
+              40,
+              2,
+              "    if (len(cards) < 3 or cards[0][:2] != ['.subckt', cell] or len(cards[0]) < 3\n            or cards[-1] not in (['.ends', cell], ['.ends'])):\n"
+            ],
+            [
+              29,
+              1,
+              ""
+            ],
+            [
+              18,
+              1,
+              "from generators.pex import corners, extract, layout_ports, layout_rc, spice_writer\n"
+            ],
+            [
+              10,
+              0,
+              "import math\n"
+            ],
+            [
+              5,
+              1,
+              "from dataclasses import asdict, dataclass\n"
+            ],
+            [
+              3,
+              1,
+              "from collections import defaultdict, deque\n"
+            ]
+          ]
         },
         {
           "path": "generators/pex/layout_rc.py",
-          "start": "            if name == MODULE and selected_release < (4, 0):",
-          "end": "                raise ValueError(f'stale installed reader: {name}')",
-          "replacement": "            if (kit/name).read_bytes() != (root/name).read_bytes():\n"
+          "input_sha256": "df4d9eb5b41796083de61c1f2155314e408a177b622393b62d529175d9ce4a64",
+          "output_sha256": "883ec7173b747456f3989c9a4ac178d6e1940d9c04ea57d554becaf117373589",
+          "patches": [
+            [
+              319,
+              10,
+              "    spice_writer.write_text(job['output'], render(bindings, networks, caps, corner, kit), report)\n"
+            ],
+            [
+              300,
+              3,
+              "    caps, report = spice_writer.field_capacitances(\n        nets, tech, bindings['substrate'], ROOT, rectangles, job['section_limit'], job['section_store'])\n    widths_outside_range = [notice for notice in report['notices'] if 'width beyond' in notice]\n    if widths_outside_range:\n"
+            ],
+            [
+              278,
+              21,
+              "    ports = wire_ports(bindings)\n    networks = {name: spice_writer.native_network(regions, ports[name], tech)\n"
+            ],
+            [
+              271,
+              1,
+              "              for name in ('poly', *layout_ports.METALS)}\n"
+            ],
+            [
+              269,
+              1,
+              "    widths = Coefficients(section_limit=job['section_limit'])\n"
+            ],
+            [
+              265,
+              1,
+              "    tech = scaled_technology(extract.technology(), corner)\n"
+            ],
+            [
+              264,
+              0,
+              "    kit = Path(job['kit'])\n    corner = selected_corner(kit, job['corner'])\n"
+            ],
+            [
+              260,
+              2,
+              "def write_layout_rc(job):\n    \"\"\"Run inside the pinned KLayout application after saved-port verification.\"\"\"\n"
+            ],
+            [
+              184,
+              1,
+              "        x0, y0, x1, y1 = port['rect']\n        layer = layers[port['layer']]\n        native = graph.probe_net(layer, pya.Box(x0, y0, x1, y1).center())\n"
+            ],
+            [
+              155,
+              1,
+              "              for name, row in tech['layers'].items()\n              if name in (*layout_ports.METALS, *layout_ports.VIAS)}\n"
+            ],
+            [
+              139,
+              12,
+              "def scaled_technology(tech, corner):\n"
+            ],
+            [
+              118,
+              4,
+              "        request.write_text(json.dumps(dict(mode='layout_rc', layout=str(saved['layout']),\n                                          kit=str(kit), corner=corner.selector, ports=bindings,\n                                          output=str(destination), error=str(error), report=str(report),\n                                          section_limit=section_limit,\n                                          section_store=str(Path(section_store).resolve())\n                                          if section_store else None)))\n"
+            ],
+            [
+              85,
+              15,
+              ""
+            ],
+            [
+              82,
+              1,
+              "    ancestor = output.parent\n    while not ancestor.exists():\n        ancestor = ancestor.parent\n"
+            ],
+            [
+              72,
+              1,
+              "    if type(section_limit) is not int or section_limit < 1:\n        raise ValueError('--section-limit must be a positive integer')\n    kit = (selected_kit() or ROOT/'build/pdk').resolve()\n    corner = selected_corner(kit, selector)\n    inputs = {name: Path(path).resolve() for name, path in\n              (('layout', layout), ('netlist', netlist), ('placements', placements))}\n"
+            ],
+            [
+              68,
+              3,
+              "def run(layout, cell, netlist, placements, output, application, section_limit,\n        section_store, selector, *, timeout=None):\n    \"\"\"Verify a private snapshot and publish only a complete native output.\"\"\"\n    from tools.zpdk45_drc import run_tool\n    from tools.zpdk45_lvs import report_aliases_input, selected_kit\n"
+            ],
+            [
+              57,
+              4,
+              ""
+            ],
+            [
+              31,
+              1,
+              "    \"\"\"Verify the installed inputs against the checkout used by the solvers.\"\"\"\n"
+            ],
+            [
+              21,
+              7,
+              ""
+            ],
+            [
+              10,
+              1,
+              ""
+            ]
+          ]
+        },
+        {
+          "path": "tools/zpdk45_cli.py",
+          "input_sha256": "4dd9f6be49f5287df1fceb6374e14692f50fd607b8342ba5e333c0ec6beb1cd1",
+          "output_sha256": "bc17102726630582406eb1438eb348a4c4d35a8832add690bd531b292b8ab2ae",
+          "patches": [
+            [
+              192,
+              3,
+              "    env = {name: os.environ[name] for name in ('PATH', 'TMPDIR') if name in os.environ}\n    if 'TMPDIR' in env and Path(env['TMPDIR']).resolve() != Path(parent):\n        # The verifier must not write its temporary files into the bundle either.\n        env['TMPDIR'] = parent\n"
+            ]
+          ]
+        },
+        {
+          "path": "generators/analog/sizing.py",
+          "input_sha256": "304068a4dd1a7a49b105666e5e2f9485616b85c04598d20608a5be72c70a1189",
+          "output_sha256": "53be22db82b256736f644f8801b41dec78b82a79171747bdb6a0ca0f1037d841",
+          "patches": [
+            [
+              111,
+              1,
+              "                  (after[metric] - base[metric]) / step for metric in ('gain_db', 'gbw_hz', 'headroom_v')}\n"
+            ],
+            [
+              109,
+              1,
+              "        step = LEVER_STEP if role else after['devices']['m5']['id'] / base['devices']['m5']['id'] - 1\n"
+            ],
+            [
+              96,
+              8,
+              "        (changed[role] if role else changed)[key] *= 1 + LEVER_STEP\n"
+            ],
+            [
+              92,
+              1,
+              "    \"\"\"Raise each knob 20 %; sensitivity is per unit fractional increase, for I_tail that of the measured M5 current.\"\"\"\n"
+            ],
+            [
+              74,
+              1,
+              "    tail = _solve(n, lengths['tail'], 2 * current, targets['tail'], lambda v: (vtail, 0.0), (0.2, vdd))\n"
+            ],
+            [
+              15,
+              12,
+              ""
+            ],
+            [
+              8,
+              1,
+              ""
+            ],
+            [
+              5,
+              2,
+              "import math, numpy as np\n"
+            ],
+            [
+              3,
+              1,
+              ""
+            ]
+          ]
+        },
+        {
+          "path": "examples/analog/bundle_sizing/replay.py",
+          "input_sha256": "87d020b2b2b2a1a500929fa39a7f32de2787ec1e0f08208170d6f8e20345fbc1",
+          "output_sha256": "a40b077b10617638814783239c08ddbb967d912805687748a9e10f9364a1b95f",
+          "patches": [
+            [
+              75,
+              2,
+              ""
+            ],
+            [
+              68,
+              4,
+              "    result = {'gain_db': 20 * math.log10(abs(low)), 'gbw_hz': None, 'pm_deg': None}\n"
+            ],
+            [
+              56,
+              3,
+              "    op = {name: {key: abs(float(value)) for owner, key, value in printed if owner == name} for name in DEVICES}\n"
+            ]
+          ]
+        },
+        {
+          "path": "examples/analog/bundle_sizing/manifest.json",
+          "input_sha256": "588fc70bbed94f3680e3b589bcc9f41a7bd047cf1009b9b788a60b9a5c0ddb7c",
+          "output_sha256": "e32ce0d117c492c8b636bad25f11db62ee2c6783ff1980d7eb16bffcab5985b7",
+          "patches": [
+            [
+              0,
+              1,
+              "{\"files\":{\"capabilities.json\":\"5242cbbc1bd152ad022e186b5a30568d02acf4080d1ff0d68e24e1d96ef361c0\",\"fault.json\":\"20ec3cf9ef8de6fb66fe21c0f03634a2d1b046152cf9d27913a365cce116c07a\",\"nominal.json\":\"924372562c2c74c0be24b5d0cfe47d50fe56228a29dd5132c61df82d70f5d097\",\"repaired.json\":\"aeef1c3b8c064d622164f406f9a603a7fac1ec0c2bf37e0438844cbb04762711\",\"replay.py\":\"a40b077b10617638814783239c08ddbb967d912805687748a9e10f9364a1b95f\"},\"library_sha256\":\"e4ba2b070491b09409a998a46329a416bcefcac9261c2956abc74de7b3eb44cd\",\"schema_version\":1}\n"
+            ]
+          ]
+        },
+        {
+          "path": "checks/kit/cold_start_ux.py",
+          "input_sha256": "7b479b2ae932fbf60a411183a4db65d039b09fb2966c03bba85494d03e789081",
+          "output_sha256": "01da45530a5ece8a283cfc067614efd074af8bbe3b7ee854ef86ffb94d233576",
+          "patches": [
+            [
+              11,
+              2,
+              ""
+            ],
+            [
+              58,
+              2,
+              "def _reach(path, seen=()):\n    \"\"\"Digest of what lies behind a path: the bytes of a file, or the entries of a folder (links followed once each).\"\"\"\n"
+            ],
+            [
+              60,
+              0,
+              "    if real in seen:\n        return 'cycle'\n"
+            ],
+            [
+              62,
+              1,
+              "        table = hashlib.sha256()\n        for name in sorted(os.listdir(real)):\n            table.update(name.encode('utf-8', 'surrogateescape') + b'\\0'\n                         + _reach(os.path.join(real, name), (*seen, real)).encode() + b'\\n')\n        return table.hexdigest()\n"
+            ],
+            [
+              81,
+              1,
+              "            if path.is_symlink():                       # a link to a directory is listed with the folders\n"
+            ],
+            [
+              85,
+              3,
+              "            elif not path.is_dir():\n"
+            ],
+            [
+              134,
+              1,
+              "        if PurePosixPath(path).parts[-2:-1] != ('__pycache__',):       # a cache folder at the root has no slash before it\n"
+            ],
+            [
+              143,
+              1,
+              "def write_marker(root, config):\n"
+            ],
+            [
+              146,
+              8,
+              "    path.write_text(json.dumps(config, indent=2, sort_keys=True) + '\\n', encoding='utf-8')\n"
+            ],
+            [
+              153,
+              39,
+              "def _files(base):\n    \"\"\"Relative paths of the regular files under `base`; an unlistable folder raises.\"\"\"\n    return {Path(folder, name).relative_to(base) for folder, _, names in walk(base) for name in names\n            if Path(folder, name).is_file()}\n"
+            ],
+            [
+              157,
+              9,
+              "    \"\"\"Switch a staged tree: files of `.staged/<tag>/` appear, those of the other versions go.\"\"\"\n"
+            ],
+            [
+              162,
+              17,
+              "    keep = _files(wanted)\n"
+            ],
+            [
+              164,
+              42,
+              "        for relative in _files(other) - keep:\n            (root/relative).unlink(missing_ok=True)\n    for relative in keep:\n        (root/relative).parent.mkdir(parents=True, exist_ok=True)\n        (root/relative).write_bytes((wanted/relative).read_bytes())\n        shutil.copymode(wanted/relative, root/relative)           # a script keeps its executable bit\n    config = read_marker(root)\n    config['version'] = tag\n    write_marker(root, config)\n"
+            ],
+            [
+              226,
+              2,
+              "    \"\"\"(Profile, cell names) of the installed views at `root`, judged as the source selector and as the installed flow judge it.\n"
+            ],
+            [
+              310,
+              6,
+              "def _installed(top, tree):\n    \"\"\"Exact relative paths of the readable files of an installed kit (links entered, scratch skipped when it is the tree).\"\"\"\n    return {name for name in reachable_paths(top, SCRATCH if _same(top, tree) else ()) if _readable(top/name)}\n"
+            ],
+            [
+              313,
+              3,
+              "def _newer_only(work, kit_root, tree, config, newer, older, switch, install, newer_exact, newer_files, keep=()):\n    \"\"\"Return (exact paths, module paths) of the newer install that the older install must not hold.\n"
+            ],
+            [
+              319,
+              3,
+              "    The two sets stay apart: an exact path is judged only against the exact paths of the downgraded tree (a\n    `.pyc` beside a kept `.py` is a different file); a module path (a `.pyc` folded to its `.py`) only against\n    their modules, so a compiled remnant of a source the older release lacks is found as well.\n"
+            ],
+            [
+              322,
+              1,
+              "    staged = (set(), set())\n"
+            ],
+            [
+              324,
+              7,
+              "        newer_paths, older_paths = ({relative.as_posix() for relative in _files(path)} for path in overlays)\n        staged = (newer_paths - older_paths,\n                  {module_path(name) for name in newer_paths} - {module_path(name) for name in older_paths})\n"
+            ],
+            [
+              335,
+              7,
+              "    exact = _installed(top, clean)\n    return (newer_exact - exact) | staged[0], (newer_files - {module_path(name) for name in exact}) | staged[1]\n"
+            ],
+            [
+              433,
+              3,
+              "        states = skipped({index if tokens[index] == '*' else index + 1 for index in states\n                          if index < len(tokens) and (tokens[index] == '*' or fnmatch.fnmatchcase(char, tokens[index]))})\n"
+            ],
+            [
+              581,
+              3,
+              "    newer_exact = _installed(top, tree)                   # files only, links entered\n"
+            ],
+            [
+              600,
+              1,
+              "    patterns = declared + _cell_files(set(newer_cells) - set(older_cells))     # the cells only 5.0 installs, by inventory\n"
+            ],
+            [
+              602,
+              3,
+              "    exact_only, module_only = _newer_only(work, kit_root, tree, config, newer, older, switch, install,\n                                          newer_exact, newer_files, keep)     # any other release-specific output\n"
+            ],
+            [
+              604,
+              5,
+              "    matched = _matches(patterns + literals(exact_only | module_only), newer_files | newer_exact)\n    middle_exact = set(reachable_paths(low, SCRATCH if _same(low, tree) else ()))\n    _installed(low, tree)                                 # a pipe, socket or device is no installable file on this leg either\n"
+            ],
+            [
+              606,
+              20,
+              "    left = (_matches(patterns, middle_modules | middle_exact) or _matches(literals(exact_only), middle_exact)\n            or _matches(literals(module_only), middle_modules))\n    reachable = {name for name in matched if os.path.lexists(low/name)}      # also through a directory link\n    checks['older_has_no_newer_only_files'] = int(bool(middle_exact) and not left and not reachable)\n"
+            ],
+            [
+              642,
+              1,
+              "        verdict = 'FAIL'                                   # a control that missed its fault is a failed run, not a crash\n"
+            ]
+          ]
+        },
+        {
+          "path": "generators/zprobe/sta_audit.py",
+          "input_sha256": "9b37510d7fb87a5c7eb6a294e867d7604ec876c39ae0898b2faff184cfce07db",
+          "output_sha256": "268fcd0a0c73082fe00348e0a35c8540e345047f5f34ffe32cf8a57866419619",
+          "patches": [
+            [
+              1116,
+              1,
+              "    return len(table)\n"
+            ],
+            [
+              1114,
+              1,
+              "        if min(table[name]['delay_mean_ps'], table[name]['delay_sigma_ps']) <= 0:\n            raise AuditError(f'{name}: delay_mean_ps and delay_sigma_ps must be > 0')\n    if not table:\n"
+            ],
+            [
+              1112,
+              1,
+              "            if isinstance(entry, dict) and opt in entry and number(entry, opt) < 0:\n"
+            ],
+            [
+              1100,
+              11,
+              "    table = collected_table(entries, ('delay_mean_ps', 'delay_sigma_ps', 'slew_mean_ps', 'slew_sigma_ps'))\n    for name, entry in (entries.items() if isinstance(entries, dict) else ()):\n"
+            ],
+            [
+              1097,
+              1,
+              "    \"\"\"Check a collected LVF table and its zero-variation run; return the number of entries.\n\n    early_sigma_ps and late_sigma_ps are optional; if present they must be finite and >= 0.\n    \"\"\"\n"
+            ],
+            [
+              917,
+              1,
+              "PMOS_DIR_TEXTS = frozenset({'slower_at_+20mV', 'slower_baseline_at_+20mV'})\n"
+            ],
+            [
+              908,
+              1,
+              "\n# Collected receipts state limits with their unit (strictly ps) and directions as fixed text. In them each of these\n# identifiers accepts only its own form; the stated limit may tighten the canonical one but never relax it.\n"
+            ],
+            [
+              906,
+              0,
+              "# Required controls that state verdict evidence only; a number or an interval is not evidence for them.\n"
+            ],
+            [
+              903,
+              1,
+              "# Required controls with one accepted outcome: the deliberately inverted PMOS stimulus must be rejected (FAIL/FAIL).\n# An unresolved INCONCLUSIVE/UNSUPPORTED pair does not count as recorded; any other evidence is a FAIL.\n"
+            ],
+            [
+              902,
+              0,
+              "# Numeric evidence for a required control must lie inside the task's limit for it (verdict words are not numeric).\n"
+            ],
+            [
+              50,
+              1,
+              ""
+            ]
+          ]
+        },
+        {
+          "path": "generators/digital/flow/kit_select.py",
+          "input_sha256": "981b46ff156ebe7483d3308c0a033142315cc9356d07e331c4b5b056dc137b82",
+          "output_sha256": "505777e3652226d97fb499e5d348be2385c2b35e8ae70445f88133995f653c81",
+          "patches": [
+            [
+              1207,
+              1,
+              "    profile = EULER_V2 if value >= EULER_FIRST else LEGACY\n"
+            ],
+            [
+              1185,
+              1,
+              "    (and, when it has a pair, the same pair); a profile at 5.0 or later must find every\n"
+            ],
+            [
+              1173,
+              5,
+              ""
+            ],
+            [
+              1067,
+              1,
+              "        read = re.search(rf'^SITE {re.escape(SITE)}\\n.*?\\bSIZE ([\\d.]+) BY ([\\d.]+) ;', text, re.M | re.S)   # as scripts.floorplan\n"
+            ],
+            [
+              874,
+              184,
+              ""
+            ],
+            [
+              846,
+              3,
+              "            size = [i for i, token in enumerate(tokens[position:end]) if token == 'SIZE']\n            sites[name] = tuple(float(tokens[position + size[0] + k]) for k in (1, 3)) if size else None\n"
+            ],
+            [
+              710,
+              1,
+              "        if not match.group(0).startswith('#'):\n            tokens.append(match.group(0))\n"
+            ],
+            [
+              702,
+              5,
+              ""
+            ],
+            [
+              700,
+              1,
+              ""
+            ],
+            [
+              695,
+              2,
+              "    \"\"\"Words of a LEF file (`;` is a word, `#` comments are dropped); ValueError for an unterminated string.\"\"\"\n    tokens, position = [], 0\n"
+            ],
+            [
+              690,
+              1,
+              "_LEF_WORD = re.compile(r'#[^\\n]*|\"[^\"\\n]*\"|;|[^\\s;\"#]+')\n"
+            ],
+            [
+              621,
+              2,
+              "    tokens = _liberty_tokens(text)\n    index = tokens.index('library') if 'library' in tokens else -1\n    library = tokens[index + 2].strip('\"') if index >= 0 and tokens[index + 1:index + 2] == ['('] else ''\n"
+            ],
+            [
+              615,
+              2,
+              "    match = re.search(r'__(min|max)\\.lib', name)\n    return match[1] if match and match.end() == len(name) else 'default'\n"
+            ],
+            [
+              525,
+              2,
+              "        elif depth == 1 and token in ('nom_voltage', 'nom_temperature') and tokens[position + 1:position + 2] == [':']:\n"
+            ],
+            [
+              520,
+              2,
+              ""
+            ],
+            [
+              517,
+              1,
+              "    tokens, depth, found = _liberty_tokens(text), 0, {}\n"
+            ],
+            [
+              489,
+              2,
+              ""
+            ],
+            [
+              484,
+              1,
+              "            arguments = [t.strip('\"').strip() for t in tokens[position + 2:end] if t != ',']\n"
+            ],
+            [
+              463,
+              2,
+              ""
+            ],
+            [
+              389,
+              11,
+              ""
+            ],
+            [
+              338,
+              1,
+              "                    element[2] = abs(struct.unpack('>i', body)[0])\n"
+            ],
+            [
+              254,
+              4,
+              "        return len(xs) >= 4 and (xs[0], ys[0]) == (xs[-1], ys[-1]) and wide > 0 and high > 0\n    return kind == PATH and len(xs) >= 2 and (wide > 0 or high > 0 or width > 0)\n"
+            ],
+            [
+              82,
+              1,
+              "KNOWN = ('3.0', '4.0', '4.5', '5.0', '5.5')\n"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "name": "pre_55_layout_rc",
+      "release": "5.5",
+      "files": [],
+      "installed": [],
+      "installed_source_patches": [
+        {
+          "path": "generators/pex/layout_rc.py",
+          "input_sha256": "883ec7173b747456f3989c9a4ac178d6e1940d9c04ea57d554becaf117373589",
+          "output_sha256": "460eeb551b332d095ed7c0688fbb6c686b304366ad374861030eba8855964f54",
+          "patches": [
+            [
+              39,
+              9,
+              "            if (kit/name).read_bytes() != (root/name).read_bytes():\n"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "name": "sar_bundle_sources",
+      "release": "6.0",
+      "files": [],
+      "installed": [],
+      "installed_source_patches": [
+        {
+          "path": "examples/mixed/bundle_sar_write/README.md",
+          "input_sha256": "066798c6b8a6b850b2d6bf2da34571c3e3374c6b052c1b38e0c9ec70e4415aad",
+          "output_sha256": "4f533015aa7a008375adc1221143a4f415207f910c29f6e5cade9b08ebf4c2d2",
+          "patches": [
+            [
+              84,
+              1,
+              "The simulated excess step is −1.617 mV, about 8.4% from the full network\n"
+            ],
+            [
+              76,
+              6,
+              "For the nominal coupon, the full extracted network predicts a −1.764 mV\nexcess step every 32 codes. Direct coupling of 0.132 fF from the DAC top plate\nto the fine bottom plates dominates. Those edges alone predict −2.001 mV,\nand removing them leaves +0.051 mV. Keeping all edges incident on the fine\nnode alone gives −0.130 mV. Keeping only fine-node shunts and control-line\nedges gives +1.033 mV. The balanced coupling to complementary control lines\n"
+            ],
+            [
+              59,
+              8,
+              ""
+            ]
+          ]
+        },
+        {
+          "path": "examples/mixed/bundle_sar_write/fixture.py",
+          "input_sha256": "4b1db9fb2c6a181ec359d110118bcb2c89a6c383dd3dcd74b0857b1642e6eb66",
+          "output_sha256": "bcf6e61c0eb1657467fa376637077c3bca9181533e197a928a72903a1e51b12f",
+          "patches": [
+            [
+              3,
+              2,
+              "CASE = '{\"aggressor_delta\":[[\"dac\",\"wr\",1.7618289412388374e-17],[\"fine\",\"wr\",5.862940827703224e-17],[\"p4\",\"wr\",1.9993140308096373e-17],[\"p5\",\"wr\",3.809359872948838e-18],[\"p6\",\"wr\",3.809359872948838e-18],[\"p7\",\"wr\",3.809359872948838e-18],[\"p8\",\"wr\",3.809359872948838e-18],[\"p9\",\"wr\",7.618719745897675e-18],[\"sub\",\"wr\",3.001798316186526e-15],[\"vss\",\"wr\",4.120621126309772e-17]],\"cards\":[\".subckt sar_cdac avdd cm eval gate held hi0 hi1 hi2 hi3 hi4 hi5 hi6 hi7 hi8 hi9 kelvin lo0 lo1 lo2 lo3 lo4 lo5 lo6 lo7 lo8 lo9 q qb ref reset sub vin vss wr wrret\",\"XC0 fine p0 cap_mom bottom=1 top=2 fingers=8 L=1640\",\"XC1 fine p1 cap_mom bottom=1 top=2 fingers=8 L=1640\",\"XC2 fine p1 cap_mom bottom=1 top=2 fingers=8 L=1640\",\"XC3 fine p2 cap_mom bottom=1 top=2 fingers=8 L=1640\",\"XC4 fine p2 cap_mom bottom=1 top=2 fingers=8 L=1640\",\"XC5 fine p2 cap_mom bottom=1 top=2 fingers=8 L=1640\",\"XC6 fine p2 cap_mom bottom=1 top=2 fingers=8 L=1640\",\"XC7 fine p3 cap_mom bottom=1 top=2 fingers=8 L=1640\",\"XC8 fine p3 cap_mom bottom=1 top=2 fingers=8 L=1640\",\"XC9 fine p3 cap_mom bottom=1 top=2 fingers=8 L=1640\",\"XC10 fine p3 cap_mom bottom=1 top=2 fingers=8 L=1640\",\"XC11 fine p3 cap_mom bottom=1 top=2 fingers=8 L=1640\",\"XC12 fine p3 cap_mom bottom=1 top=2 fingers=8 L=1640\",\"XC13 fine p3 cap_mom bottom=1 top=2 fingers=8 L=1640\",\"XC14 fine p3 cap_mom bottom=1 top=2 fingers=8 L=1640\",\"XC15 fine p4 cap_mom bottom=1 top=2 fingers=8 L=1640\",\"XC16 fine p4 cap_mom bottom=1 top=2 fingers=8 L=1640\",\"XC17 fine p4 cap_mom bottom=1 top=2 fingers=8 L=1640\",\"XC18 fine p4 cap_mom bottom=1 top=2 fingers=8 L=1640\",\"XC19 fine p4 cap_mom bottom=1 top=2 fingers=8 L=1640\",\"XC20 fine p4 cap_mom bottom=1 top=2 fingers=8 L=1640\",\"XC21 fine p4 cap_mom bottom=1 top=2 fingers=8 L=1640\",\"XC22 fine p4 cap_mom bottom=1 top=2 fingers=8 L=1640\",\"XC23 fine p4 cap_mom bottom=1 top=2 fingers=8 L=1640\",\"XC24 fine p4 cap_mom bottom=1 top=2 fingers=8 L=1640\",\"XC25 fine p4 cap_mom bottom=1 top=2 fingers=8 L=1640\",\"XC26 fine p4 cap_mom bottom=1 top=2 fingers=8 L=1640\",\"XC27 fine p4 cap_mom bottom=1 top=2 fingers=8 L=1640\",\"XC28 fine p4 cap_mom bottom=1 top=2 fingers=8 L=1640\",\"XC29 fine p4 cap_mom bottom=1 top=2 fingers=8 L=1640\",\"XC30 fine p4 cap_mom bottom=1 top=2 fingers=8 L=1640\",\"XC31 fine vss cap_mom bottom=1 top=2 fingers=8 L=1640\",\"XC32 dac fine cap_mom bottom=1 top=2 fingers=8 L=1690\",\"XC33 dac p5 cap_mom bottom=1 top=2 fingers=8 L=1640\",\"XC34 dac p6 cap_mom bottom=1 top=2 fingers=8 L=1640\",\"XC35 dac p6 cap_mom bottom=1 top=2 fingers=8 L=1640\",\"XC36 dac p7 cap_mom bottom=1 top=2 fingers=8 L=1640\",\"XC37 dac p7 cap_mom bottom=1 top=2 fingers=8 L=1640\",\"XC38 dac p7 cap_mom bottom=1 top=2 fingers=8 L=1640\",\"XC39 dac p7 cap_mom bottom=1 top=2 fingers=8 L=1640\",\"XC40 dac p8 cap_mom bottom=1 top=2 fingers=8 L=1640\",\"XC41 dac p8 cap_mom bottom=1 top=2 fingers=8 L=1640\",\"XC42 dac p8 cap_mom bottom=1 top=2 fingers=8 L=1640\",\"XC43 dac p8 cap_mom bottom=1 top=2 fingers=8 L=1640\",\"XC44 dac p8 cap_mom bottom=1 top=2 fingers=8 L=1640\",\"XC45 dac p8 cap_mom bottom=1 top=2 fingers=8 L=1640\",\"XC46 dac p8 cap_mom bottom=1 top=2 fingers=8 L=1640\",\"XC47 dac p8 cap_mom bottom=1 top=2 fingers=8 L=1640\",\"XC48 dac p9 cap_mom bottom=1 top=2 fingers=8 L=1640\",\"XC49 dac p9 cap_mom bottom=1 top=2 fingers=8 L=1640\",\"XC50 dac p9 cap_mom bottom=1 top=2 fingers=8 L=1640\",\"XC51 dac p9 cap_mom bottom=1 top=2 fingers=8 L=1640\",\"XC52 dac p9 cap_mom bottom=1 top=2 fingers=8 L=1640\",\"XC53 dac p9 cap_mom bottom=1 top=2 fingers=8 L=1640\",\"XC54 dac p9 cap_mom bottom=1 top=2 fingers=8 L=1640\",\"XC55 dac p9 cap_mom bottom=1 top=2 fingers=8 L=1640\",\"XC56 dac p9 cap_mom bottom=1 top=2 fingers=8 L=1640\",\"XC57 dac p9 cap_mom bottom=1 top=2 fingers=8 L=1640\",\"XC58 dac p9 cap_mom bottom=1 top=2 fingers=8 L=1640\",\"XC59 dac p9 cap_mom bottom=1 top=2 fingers=8 L=1640\",\"XC60 dac p9 cap_mom bottom=1 top=2 fingers=8 L=1640\",\"XC61 dac p9 cap_mom bottom=1 top=2 fingers=8 L=1640\",\"XC62 dac p9 cap_mom bottom=1 top=2 fingers=8 L=1640\",\"XC63 dac p9 cap_mom bottom=1 top=2 fingers=8 L=1640\",\"Xhigh0 p0 hi0 ref vss nfet_core_x w=600n l=50n nf=1 m=1\",\"Xlow0 p0 lo0 kelvin vss nfet_core_x w=600n l=50n nf=1 m=1\",\"Xhigh1 p1 hi1 ref vss nfet_core_x w=600n l=50n nf=1 m=1\",\"Xlow1 p1 lo1 kelvin vss nfet_core_x w=600n l=50n nf=1 m=1\",\"Xhigh2 p2 hi2 ref vss nfet_core_x w=600n l=50n nf=1 m=1\",\"Xlow2 p2 lo2 kelvin vss nfet_core_x w=600n l=50n nf=1 m=1\",\"Xhigh3 p3 hi3 ref vss nfet_core_x w=600n l=50n nf=1 m=1\",\"Xlow3 p3 lo3 kelvin vss nfet_core_x w=600n l=50n nf=1 m=1\",\"Xhigh4 p4 hi4 ref vss nfet_core_x w=600n l=50n nf=1 m=1\",\"Xlow4 p4 lo4 kelvin vss nfet_core_x w=600n l=50n nf=1 m=1\",\"Xhigh5 p5 hi5 ref vss nfet_core_x w=600n l=50n nf=1 m=1\",\"Xlow5 p5 lo5 kelvin vss nfet_core_x w=600n l=50n nf=1 m=1\",\"Xhigh6 p6 hi6 ref vss nfet_core_x w=600n l=50n nf=1 m=1\",\"Xlow6 p6 lo6 kelvin vss nfet_core_x w=600n l=50n nf=1 m=1\",\"Xhigh7 p7 hi7 ref vss nfet_core_x w=600n l=50n nf=1 m=1\",\"Xlow7 p7 lo7 kelvin vss nfet_core_x w=600n l=50n nf=1 m=1\",\"Xhigh8 p8 hi8 ref vss nfet_core_x w=600n l=50n nf=1 m=1\",\"Xlow8 p8 lo8 kelvin vss nfet_core_x w=600n l=50n nf=1 m=1\",\"Xhigh9 p9 hi9 ref vss nfet_core_x w=600n l=50n nf=1 m=1\",\"Xlow9 p9 lo9 kelvin vss nfet_core_x w=600n l=50n nf=1 m=1\",\"Xresetfine fine reset cm vss nfet_core_x w=600n l=50n nf=1 m=1\",\"Xresetdac dac reset cm vss nfet_core_x w=600n l=50n nf=1 m=1\",\"Xsample held gate vin vss nfet_core_x w=2000n l=50n nf=1 m=1\",\"Xtail tail eval vss vss nfet_core_x w=2000n l=50n nf=1 m=1\",\"Xina a held tail vss nfet_core_x w=1000n l=50n nf=1 m=1\",\"Xrega q qb a vss nfet_core_x w=500n l=50n nf=1 m=1\",\"Xpulla q qb avdd avdd pfet_core_x w=750n l=50n nf=1 m=1\",\"Xprea a eval avdd avdd pfet_core_x w=500n l=50n nf=1 m=1\",\"Xpreq q eval avdd avdd pfet_core_x w=500n l=50n nf=1 m=1\",\"Xinb b dac tail vss nfet_core_x w=1000n l=50n nf=1 m=1\",\"Xregb qb q b vss nfet_core_x w=500n l=50n nf=1 m=1\",\"Xpullb qb q avdd avdd pfet_core_x w=750n l=50n nf=1 m=1\",\"Xpreb b eval avdd avdd pfet_core_x w=500n l=50n nf=1 m=1\",\"Xpreqb qb eval avdd avdd pfet_core_x w=500n l=50n nf=1 m=1\",\"Xsubstrate sub vss res_poly W=300 L=9000\",\"Xguard sub vss res_poly W=300 L=500\",\"Xreturn wrret vss res_poly W=300 L=1000\",\"Xwire wr vss res_poly W=300 L=5000\",\".ends sar_cdac\"],\"ledger_sha256\":[\"0f875dbfeccb320417bf096f4073c750e21bd08918a7281c8668a462a5b621f9\",\"55f25d9df5423ff7f4bf24e2f5b195fb656e312a14531c40a4f8e70193b45193\"],\"models_sha256\":{\"zpdk45_mc.lib\":\"392017e9c5a91ba840278e10c5f7ddb772063557be90c0c8566f748333ba504a\",\"zpdk45_passive.lib\":\"68582daeefe2def78dbfd0e8df5a40f6e11e0b192e63ed7c05bbf424e149e107\"},\"nominal\":[[\"a\",\"avdd\",1.270881267957931e-17],[\"a\",\"eval\",4.399692914347323e-18],[\"a\",\"held\",1.0793724845473222e-18],[\"a\",\"q\",8.472541786386207e-18],[\"a\",\"qb\",8.565925798474333e-18],[\"a\",\"sub\",1.2984451383691345e-16],[\"a\",\"vss\",8.472541786386207e-18],[\"a\",\"wr\",9.315735428813566e-17],[\"avdd\",\"b\",1.270881267957931e-17],[\"avdd\",\"dac\",4.2362708931931036e-18],[\"avdd\",\"eval\",1.7318619621124913e-17],[\"avdd\",\"q\",1.7038467584860538e-17],[\"avdd\",\"qb\",1.7038467584860538e-17],[\"avdd\",\"sub\",3.5607301679599867e-16],[\"avdd\",\"tail\",4.2362708931931036e-18],[\"avdd\",\"vss\",8.472541786386207e-18],[\"avdd\",\"wr\",2.785594407093837e-17],[\"b\",\"dac\",1.0793724845473222e-18],[\"b\",\"eval\",4.399692914347323e-18],[\"b\",\"q\",8.565925798474333e-18],[\"b\",\"qb\",8.472541786386207e-18],[\"b\",\"sub\",1.4285923716407712e-16],[\"b\",\"vss\",8.472541786386207e-18],[\"b\",\"wr\",7.142549761779071e-18],[\"cm\",\"fine\",4.2362708931931036e-18],[\"cm\",\"reset\",4.423038917369354e-18],[\"cm\",\"sub\",7.178944352221324e-17],[\"cm\",\"vss\",4.2362708931931036e-18],[\"dac\",\"eval\",1.270881267957931e-17],[\"dac\",\"fine\",9.949941260387302e-17],[\"dac\",\"gate\",4.2362708931931036e-18],[\"dac\",\"held\",8.472541786386207e-18],[\"dac\",\"hi0\",4.2362708931931036e-18],[\"dac\",\"hi1\",4.2362708931931036e-18],[\"dac\",\"hi2\",4.2362708931931036e-18],[\"dac\",\"hi3\",4.2362708931931036e-18],[\"dac\",\"hi4\",4.2362708931931036e-18],[\"dac\",\"hi5\",4.2362708931931036e-18],[\"dac\",\"hi6\",4.2362708931931036e-18],[\"dac\",\"hi7\",4.2362708931931036e-18],[\"dac\",\"hi8\",4.2362708931931036e-18],[\"dac\",\"hi9\",4.2362708931931036e-18],[\"dac\",\"kelvin\",4.236270893193104e-17],[\"dac\",\"lo0\",4.2362708931931036e-18],[\"dac\",\"lo1\",4.2362708931931036e-18],[\"dac\",\"lo2\",4.2362708931931036e-18],[\"dac\",\"lo3\",4.2362708931931036e-18],[\"dac\",\"lo4\",4.2362708931931036e-18],[\"dac\",\"lo5\",4.2362708931931036e-18],[\"dac\",\"lo6\",4.2362708931931036e-18],[\"dac\",\"lo7\",4.2362708931931036e-18],[\"dac\",\"lo8\",4.2362708931931036e-18],[\"dac\",\"lo9\",4.2362708931931036e-18],[\"dac\",\"p0\",8.472541786386207e-18],[\"dac\",\"p1\",2.192270187227431e-17],[\"dac\",\"p2\",1.731575727592681e-17],[\"dac\",\"p3\",3.0765917361814915e-17],[\"dac\",\"p4\",5.342996664039802e-17],[\"dac\",\"p5\",1.3079486382733706e-17],[\"dac\",\"p6\",1.731575727592681e-17],[\"dac\",\"p7\",2.652964646862181e-17],[\"dac\",\"p8\",3.113659106496931e-17],[\"dac\",\"p9\",4.956436945035931e-17],[\"dac\",\"q\",1.270881267957931e-17],[\"dac\",\"qb\",8.472541786386207e-18],[\"dac\",\"ref\",4.236270893193104e-17],[\"dac\",\"reset\",8.635963807540426e-18],[\"dac\",\"sub\",2.5497013130412017e-15],[\"dac\",\"tail\",1.2802196691667436e-17],[\"dac\",\"vin\",4.2362708931931036e-18],[\"dac\",\"vss\",1.2027920389142126e-16],[\"dac\",\"wr\",2.3808499205930236e-18],[\"eval\",\"held\",4.2362708931931036e-18],[\"eval\",\"q\",2.1344776487119735e-17],[\"eval\",\"qb\",1.7108505593926633e-17],[\"eval\",\"sub\",3.8209476398316657e-16],[\"eval\",\"tail\",1.287223470073353e-17],[\"eval\",\"vss\",2.5511009371246745e-17],[\"eval\",\"wr\",1.1666164610905816e-17],[\"fine\",\"hi0\",4.2362708931931036e-18],[\"fine\",\"hi1\",4.2362708931931036e-18],[\"fine\",\"hi2\",4.2362708931931036e-18],[\"fine\",\"hi3\",4.2362708931931036e-18],[\"fine\",\"hi4\",4.2362708931931036e-18],[\"fine\",\"hi5\",4.2362708931931036e-18],[\"fine\",\"hi6\",4.2362708931931036e-18],[\"fine\",\"hi7\",4.2362708931931036e-18],[\"fine\",\"hi8\",4.2362708931931036e-18],[\"fine\",\"hi9\",4.2362708931931036e-18],[\"fine\",\"kelvin\",4.236270893193104e-17],[\"fine\",\"lo0\",4.2362708931931036e-18],[\"fine\",\"lo1\",4.2362708931931036e-18],[\"fine\",\"lo2\",4.2362708931931036e-18],[\"fine\",\"lo3\",4.2362708931931036e-18],[\"fine\",\"lo4\",4.2362708931931036e-18],[\"fine\",\"lo5\",4.2362708931931036e-18],[\"fine\",\"lo6\",4.2362708931931036e-18],[\"fine\",\"lo7\",4.2362708931931036e-18],[\"fine\",\"lo8\",4.2362708931931036e-18],[\"fine\",\"lo9\",4.2362708931931036e-18],[\"fine\",\"p0\",1.270881267957931e-17],[\"fine\",\"p1\",1.731575727592681e-17],[\"fine\",\"p2\",3.113659106496931e-17],[\"fine\",\"p3\",4.4586751150857416e-17],[\"fine\",\"p4\",6.725080042944052e-17],[\"fine\",\"p5\",3.113659106496931e-17],[\"fine\",\"p6\",3.113659106496931e-17],[\"fine\",\"p7\",3.113659106496931e-17],[\"fine\",\"p8\",3.113659106496931e-17],[\"fine\",\"p9\",5.3800640343552415e-17],[\"fine\",\"ref\",4.236270893193104e-17],[\"fine\",\"reset\",4.399692914347323e-18],[\"fine\",\"sub\",2.309073211854587e-15],[\"fine\",\"vss\",9.104121235957314e-17],[\"gate\",\"held\",1.6342202115421877e-19],[\"gate\",\"sub\",3.716592577312934e-17],[\"gate\",\"vin\",4.329654905281228e-18],[\"held\",\"sub\",1.121600891114149e-16],[\"held\",\"tail\",8.565925798474333e-18],[\"held\",\"vss\",1.270881267957931e-17],[\"held\",\"wr\",4.710222005065117e-18],[\"hi0\",\"p0\",1.6342202115421877e-19],[\"hi0\",\"ref\",4.329654905281228e-18],[\"hi0\",\"sub\",3.5719300658334224e-17],[\"hi1\",\"p1\",1.6342202115421877e-19],[\"hi1\",\"ref\",4.329654905281228e-18],[\"hi1\",\"sub\",3.7527582051828115e-17],[\"hi2\",\"p2\",1.6342202115421877e-19],[\"hi2\",\"ref\",4.329654905281228e-18],[\"hi2\",\"sub\",3.9335863445322e-17],[\"hi3\",\"p3\",1.6342202115421877e-19],[\"hi3\",\"ref\",4.329654905281228e-18],[\"hi3\",\"sub\",4.1144144838815885e-17],[\"hi4\",\"p4\",1.6342202115421877e-19],[\"hi4\",\"ref\",4.329654905281228e-18],[\"hi4\",\"sub\",4.295242623230977e-17],[\"hi5\",\"p5\",1.6342202115421877e-19],[\"hi5\",\"ref\",4.329654905281228e-18],[\"hi5\",\"sub\",4.476070762580366e-17],[\"hi6\",\"p6\",1.6342202115421877e-19],[\"hi6\",\"ref\",4.329654905281228e-18],[\"hi6\",\"sub\",4.656898901929754e-17],[\"hi7\",\"p7\",1.6342202115421877e-19],[\"hi7\",\"ref\",4.329654905281228e-18],[\"hi7\",\"sub\",4.837727041279143e-17],[\"hi8\",\"p8\",1.6342202115421877e-19],[\"hi8\",\"ref\",4.329654905281228e-18],[\"hi8\",\"sub\",5.018555180628531e-17],[\"hi9\",\"p9\",1.6342202115421877e-19],[\"hi9\",\"ref\",4.329654905281228e-18],[\"hi9\",\"sub\",5.1993833199779196e-17],[\"kelvin\",\"lo0\",4.329654905281228e-18],[\"kelvin\",\"lo1\",4.329654905281228e-18],[\"kelvin\",\"lo2\",4.329654905281228e-18],[\"kelvin\",\"lo3\",4.329654905281228e-18],[\"kelvin\",\"lo4\",4.329654905281228e-18],[\"kelvin\",\"lo5\",4.329654905281228e-18],[\"kelvin\",\"lo6\",4.329654905281228e-18],[\"kelvin\",\"lo7\",4.329654905281228e-18],[\"kelvin\",\"lo8\",4.329654905281228e-18],[\"kelvin\",\"lo9\",9.338401208812501e-20],[\"kelvin\",\"p0\",4.2362708931931036e-18],[\"kelvin\",\"p1\",8.472541786386207e-18],[\"kelvin\",\"p2\",8.472541786386207e-18],[\"kelvin\",\"p3\",8.472541786386207e-18],[\"kelvin\",\"p4\",8.472541786386207e-18],[\"kelvin\",\"p5\",8.472541786386207e-18],[\"kelvin\",\"p6\",8.472541786386207e-18],[\"kelvin\",\"p7\",8.472541786386207e-18],[\"kelvin\",\"p8\",8.472541786386207e-18],[\"kelvin\",\"p9\",4.2362708931931036e-18],[\"kelvin\",\"ref\",3.8126438038737934e-17],[\"kelvin\",\"sub\",9.481978502571415e-16],[\"kelvin\",\"vss\",7.625287607747587e-17],[\"lo0\",\"p0\",1.6342202115421877e-19],[\"lo0\",\"sub\",5.633207430883377e-17],[\"lo1\",\"p1\",1.6342202115421877e-19],[\"lo1\",\"sub\",5.814035570232765e-17],[\"lo2\",\"p2\",1.6342202115421877e-19],[\"lo2\",\"sub\",5.994863709582154e-17],[\"lo3\",\"p3\",1.6342202115421877e-19],[\"lo3\",\"sub\",6.175691848931543e-17],[\"lo4\",\"p4\",1.6342202115421877e-19],[\"lo4\",\"sub\",6.35651998828093e-17],[\"lo5\",\"p5\",1.6342202115421877e-19],[\"lo5\",\"sub\",6.537348127630319e-17],[\"lo6\",\"p6\",1.6342202115421877e-19],[\"lo6\",\"sub\",6.718176266979709e-17],[\"lo7\",\"p7\",1.6342202115421877e-19],[\"lo7\",\"sub\",6.899004406329097e-17],[\"lo8\",\"p8\",1.6342202115421877e-19],[\"lo8\",\"sub\",7.079832545678485e-17],[\"lo9\",\"p9\",1.6342202115421877e-19],[\"lo9\",\"sub\",7.260660685027873e-17],[\"p0\",\"p1\",4.2362708931931036e-18],[\"p0\",\"p2\",4.2362708931931036e-18],[\"p0\",\"p3\",8.472541786386207e-18],[\"p0\",\"p4\",1.270881267957931e-17],[\"p0\",\"p5\",4.2362708931931036e-18],[\"p0\",\"p6\",4.2362708931931036e-18],[\"p0\",\"p7\",4.2362708931931036e-18],[\"p0\",\"p8\",4.2362708931931036e-18],[\"p0\",\"p9\",8.472541786386207e-18],[\"p0\",\"ref\",4.2362708931931036e-18],[\"p0\",\"sub\",3.8501015433345503e-16],[\"p0\",\"vss\",1.1006581953486352e-17],[\"p1\",\"p2\",4.2362708931931036e-18],[\"p1\",\"p3\",8.472541786386207e-18],[\"p1\",\"p4\",1.270881267957931e-17],[\"p1\",\"p5\",4.2362708931931036e-18],[\"p1\",\"p6\",4.2362708931931036e-18],[\"p1\",\"p7\",4.2362708931931036e-18],[\"p1\",\"p8\",4.2362708931931036e-18],[\"p1\",\"p9\",4.2362708931931036e-18],[\"p1\",\"ref\",8.472541786386207e-18],[\"p1\",\"sub\",4.781208038232642e-16],[\"p1\",\"vss\",1.7360988293276007e-17],[\"p2\",\"p3\",4.2362708931931036e-18],[\"p2\",\"p4\",1.3079486382733706e-17],[\"p2\",\"p7\",8.843215489540604e-18],[\"p2\",\"p8\",8.843215489540604e-18],[\"p2\",\"p9\",4.2362708931931036e-18],[\"p2\",\"ref\",1.270881267957931e-17],[\"p2\",\"sub\",6.127823619942196e-16],[\"p2\",\"vss\",2.5833530079662214e-17],[\"p3\",\"p4\",2.192270187227431e-17],[\"p3\",\"p5\",4.6069445963475e-18],[\"p3\",\"p6\",8.843215489540604e-18],[\"p3\",\"p7\",8.843215489540604e-18],[\"p3\",\"p8\",8.843215489540604e-18],[\"p3\",\"p9\",8.843215489540604e-18],[\"p3\",\"ref\",1.6945083572772414e-17],[\"p3\",\"sub\",9.555148253260906e-16],[\"p3\",\"vss\",3.4721976586552013e-17],[\"p4\",\"p5\",9.213889192695e-18],[\"p4\",\"p6\",1.3450160085888104e-17],[\"p4\",\"p7\",1.3450160085888104e-17],[\"p4\",\"p8\",1.3450160085888104e-17],[\"p4\",\"p9\",1.8057104682235603e-17],[\"p4\",\"ref\",2.118135446596552e-17],[\"p4\",\"sub\",1.5176604907948184e-15],[\"p4\",\"vss\",4.3610423093441816e-17],[\"p5\",\"p6\",4.2362708931931036e-18],[\"p5\",\"p7\",4.2362708931931036e-18],[\"p5\",\"p8\",4.2362708931931036e-18],[\"p5\",\"p9\",8.472541786386207e-18],[\"p5\",\"ref\",2.541762535915862e-17],[\"p5\",\"sub\",7.027703738268926e-16],[\"p5\",\"vss\",5.1251155438820835e-17],[\"p6\",\"p7\",4.2362708931931036e-18],[\"p6\",\"p8\",4.2362708931931036e-18],[\"p6\",\"p9\",4.2362708931931036e-18],[\"p6\",\"ref\",2.9653896252351723e-17],[\"p6\",\"sub\",7.960084201319116e-16],[\"p6\",\"vss\",5.972369722520705e-17],[\"p7\",\"p8\",8.843215489540604e-18],[\"p7\",\"p9\",8.843215489540604e-18],[\"p7\",\"ref\",3.389016714554483e-17],[\"p7\",\"sub\",9.272950290383565e-16],[\"p7\",\"vss\",6.819623901159326e-17],[\"p8\",\"p9\",1.3450160085888104e-17],[\"p8\",\"ref\",3.8126438038737934e-17],[\"p8\",\"sub\",1.1877469332012094e-15],[\"p8\",\"vss\",7.666878079797945e-17],[\"p9\",\"ref\",4.236270893193104e-17],[\"p9\",\"sub\",1.819530847834421e-15],[\"p9\",\"vss\",8.555722730486926e-17],[\"q\",\"qb\",1.0042180334396185e-17],[\"q\",\"sub\",5.994381155325813e-16],[\"q\",\"tail\",4.2362708931931036e-18],[\"q\",\"vss\",1.270881267957931e-17],[\"q\",\"wr\",1.1428079618846513e-17],[\"qb\",\"sub\",6.775070787647632e-16],[\"qb\",\"tail\",4.2362708931931036e-18],[\"qb\",\"vss\",1.270881267957931e-17],[\"qb\",\"wr\",1.1428079618846513e-17],[\"ref\",\"sub\",1.39008299035514e-15],[\"ref\",\"vss\",7.625287607747587e-17],[\"reset\",\"sub\",2.1570099898498061e-16],[\"reset\",\"vss\",4.2362708931931036e-18],[\"sub\",\"tail\",4.469053336209491e-16],[\"sub\",\"vin\",1.0444454687011336e-16],[\"sub\",\"vss\",4.8949191170512975e-15],[\"sub\",\"wr\",2.9038714420235506e-15],[\"sub\",\"wrret\",9.98476389095615e-17],[\"tail\",\"vss\",1.270881267957931e-17],[\"tail\",\"wr\",7.142549761779071e-18],[\"vss\",\"wr\",3.4438228590453014e-17],[\"vss\",\"wrret\",4.2362708931931036e-18],[\"wr\",\"wrret\",2.3808499205930236e-18]],\"reference_masks_v\":{\"000\":0.023440100000000075,\"001\":0.023247099999999965,\"010\":0.023070000000000035,\"011\":0.022876399999999908,\"100\":0.03226680000000004,\"101\":0.0320743,\"110\":0.031899700000000086,\"111\":0.03170670000000009}}\\n'\nDIGEST = 'b2e1ff9828fa4d6adffe57504a51322d3033ffcbad887957e684c868305fa610'\n"
+            ]
+          ]
+        },
+        {
+          "path": "examples/mixed/bundle_sar_write/replay.py",
+          "input_sha256": "166cc128428ff680cfe53ef9953df2eb57eca89e10608e436ecc8adfb358508b",
+          "output_sha256": "b50c705d5296dfce1bd641d75e934e73024a828da8e8d326f1f1572033109e19",
+          "patches": [
+            [
+              303,
+              2,
+              "    data = json.loads(CASE)\n"
+            ],
+            [
+              288,
+              4,
+              ""
+            ],
+            [
+              125,
+              13,
+              "        sections += [line for line in body.splitlines() if not line.lstrip().startswith('*')]\n    # Model parameter continuations come from the installed libraries only.\n    cards = []\n    for line in sections:\n        if line.lstrip().startswith('+'):\n            cards[-1] += ' ' + line.lstrip()[1:]\n        else:\n            cards.append(line)\n    return '\\n'.join(cards), names\n"
+            ],
+            [
+              92,
+              2,
+              ""
+            ],
+            [
+              77,
+              1,
+              "        if ended or tag in ('.inc', '.include', '.lib', '.splice'):\n"
+            ],
+            [
+              74,
+              2,
+              ""
+            ],
+            [
+              71,
+              2,
+              "        if not line or line.startswith('* ') or line == '*':\n            continue\n        if line.startswith(('+', '*', '#')):\n"
+            ],
+            [
+              54,
+              1,
+              "                         'capacitance on the two floating nodes, accounting for about 8.4% nominal step '\n"
+            ],
+            [
+              34,
+              6,
+              "BRANCH_REFERENCE = re.compile(r'(?<!\\w)(?:[vi]\\s*\\(|time(?!\\w))')\n"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "name": "standard_cell_timing_qualification",
+      "release": "6.0",
+      "files": [
+        "liberty/v60_min_pulse_width.json"
+      ],
+      "installed": [
+        "libs.ref/zpdk45_std/liberty_qualification/*"
+      ]
+    },
+    {
+      "release": "6.0",
+      "label": "model inputs for earlier converter measurements",
+      "files": [
+        "models/lib/sar_replay"
+      ],
+      "installed": [
+        "models/lib/sar_replay/zpdk45_mc.lib",
+        "models/lib/sar_replay/zpdk45_passive.lib"
+      ],
+      "required": true
+    },
+    {
+      "name": "pex_qualification_updates",
+      "min_release": "6.0",
+      "release": "6.0",
+      "files": [],
+      "installed": [],
+      "fragments": [
+        {
+          "path": "checks/pex/native.py",
+          "start": "from itertools import combinations\n"
+        },
+        {
+          "path": "checks/pex/native.py",
+          "start": "from checks.pex.layout_rc.check import native_port_measurement\n"
+        },
+        {
+          "path": "checks/pex/native.py",
+          "start": "    ports_by_net = {}\n",
+          "end": "    tech = audit['tech']\n",
+          "replacement": "    measurements = []\n    for port in terminals:\n        pin = next(p for p in audit['ports'] if p.key == 'pin.'+port.net)\n        native = ex.net_resistance(audit['nets'][port.net],\n            [(p.layer, pya.Polygon(pya.Box(*p.rect))) for p in (pin, port)], audit['tech'])\n        written = resistance(text, audit['aliases'][pin.key], audit['aliases'][port.key])\n        assert math.isfinite(native) and native >= 0\n        assert math.isclose(written, native, rel_tol=1e-9, abs_tol=0)\n        measurements.append(dict(terminal=port.key, native_ohm=native, written_ohm=written))\n"
+        },
+        {
+          "path": "checks/pex/native.py",
+          "start": ", terminal_pair_resistances=pairs"
+        },
+        {
+          "path": "checks/pex/layout_rc/check.py",
+          "start": "from itertools import combinations\n"
+        },
+        {
+          "path": "checks/pex/layout_rc/check.py",
+          "start": "def terminal_pairs(landings):\n",
+          "end": "    if set(expected) != set(case.devices):\n",
+          "replacement": "def compare_resistances(deck, case, expected):\n"
+        },
+        {
+          "path": "checks/pex/layout_rc/check.py",
+          "start": "    if pairs is None:\n",
+          "end": "\n\ndef oracle_request(case, inputs):\n"
+        },
+        {
+          "path": "checks/pex/layout_rc/check.py",
+          "start": "def native_port_measurement(geometry, ports, tech):\n",
+          "end": "def measure_native(job):\n"
+        },
+        {
+          "path": "checks/pex/layout_rc/check.py",
+          "start": "    from generators.pex import extract, layout_rc\n",
+          "replacement": "    from generators.pex import extract\n"
+        },
+        {
+          "path": "checks/pex/layout_rc/check.py",
+          "start": "    landings = job['landings']\n",
+          "end": "\n    results = {}\n"
+        },
+        {
+          "path": "checks/pex/layout_rc/check.py",
+          "start": "        measure = {net: native_port_measurement(regions[net], ports, tech)\n",
+          "end": "    return results\n",
+          "replacement": "\n        def measure(net, landing):\n            layer, anchor = job['labels'][net]\n            ports = [(layer, pya.Polygon(pya.Box(*anchor))), ('metal1', pya.Polygon(pya.Box(*landing)))]\n            return extract.net_resistance(geo, ports, tech)\n\n        results[selector] = {name: {term: measure(net, rect) for term, (net, rect) in ports.items()}\n                             for name, ports in job['landings'].items()}\n"
+        },
+        {
+          "path": "checks/pex/layout_rc/check.py",
+          "start": "    cases = (('guide', guide, CORNERS), ('two-stage', chain, CORNERS), ('via', via, CORNERS),\n",
+          "end": "    results = {}\n",
+          "replacement": "    references = native_references((guide, chain, via), inputs, kit, work)\n"
+        },
+        {
+          "path": "checks/pex/layout_rc/check.py",
+          "start": "    resistance_comparisons = 0\n    for (name, case, selectors), measurements in zip(cases, references, strict=True):\n",
+          "replacement": "    for name, case, selectors in (('guide', guide, CORNERS), ('two-stage', chain, CORNERS),\n                                  ('via', via, CORNERS), ('short', short, CORNERS),\n                                  ('long', long, CORNERS), ('coupled', coupled, ('typ',))):\n"
+        },
+        {
+          "path": "checks/pex/layout_rc/check.py",
+          "start": "                reference = measurements[selector]\n",
+          "end": "            except ValueError as exc:\n"
+        },
+        {
+          "path": "checks/pex/layout_rc/check.py",
+          "start": "    with check_step('isolated lead comparison'):\n",
+          "end": "    with check_step('isolated lead comparison'):\n",
+          "replacement": "    for (name, case), measurements in zip((('guide', guide), ('two-stage', chain), ('via', via)),\n                                          references, strict=True):\n        for selector in CORNERS:\n            with check_step(f'{name} {selector} resistance comparison'):\n                compare_resistances(results[name][0][selector], case, measurements[selector])\n"
+        },
+        {
+          "path": "checks/pex/layout_rc/check.py",
+          "start": "                        'two-port resistance comparisons': resistance_comparisons,\n",
+          "replacement": "                        'two-port resistance comparisons': 3 * sum(\n                            len(case.devices) * 4 for case in (guide, chain, via)),\n"
+        },
+        {
+          "path": "checks/pex/io/oracle.py",
+          "start": "    terminal_nets: dict\n"
+        },
+        {
+          "path": "checks/pex/io/oracle.py",
+          "start": "    return Deck(text, terminals, tuple(resistors), capacitors,\n                {name: device['terminals'] for name, device in expected.items()})\n",
+          "replacement": "    return Deck(text, terminals, tuple(resistors), capacitors)\n"
+        },
+        {
+          "path": "checks/pex/io/oracle.py",
+          "start": "    relative(delta_r, expected_r, RESISTANCE_BAND, f'IO_PEX_WIRE_R: {MEASURED}.D')\n",
+          "replacement": "    relative(delta_r, expected_r, RESISTANCE_BAND, 'IO_PEX_WIRE_R')\n"
+        },
+        {
+          "path": "checks/pex/io/oracle.py",
+          "start": "    if short.terminal_nets != long.terminal_nets:\n",
+          "end": "    vias = [single_series_via(deck, DRAIN, port, expected_via)\n"
+        },
+        {
+          "path": "checks/pex/io/oracle.py",
+          "start": "                terminal_resistance_ohm=terminal_resistance,\n"
+        },
+        {
+          "path": "checks/pex/io/simulation.py",
+          "start": "\"\"\"Check thick-oxide operating points and a routed IO pad with both diode polarities.\"\"\"\n",
+          "replacement": "\"\"\"Read back the body-tied, zero-drain-bias point from the installed library.\"\"\"\n"
+        },
+        {
+          "path": "checks/pex/io/simulation.py",
+          "start": "# Project floor for the fully driven body-tied IO coupons at half-supply Vds.\n",
+          "end": "\n\ndef geometry_from_masks"
+        },
+        {
+          "path": "checks/pex/io/simulation.py",
+          "start": "def dc_deck(deck, schematic, kit, *, conducting=False):\n",
+          "replacement": "def dc_deck(deck, schematic, kit):\n"
+        },
+        {
+          "path": "checks/pex/io/simulation.py",
+          "start": "        drain = SUPPLY / 2 if conducting else rail\n        expected[name] = [drain, SUPPLY - rail, rail, rail]\n",
+          "replacement": "        expected[name] = [rail, SUPPLY - rail, rail, rail]\n"
+        },
+        {
+          "path": "checks/pex/io/simulation.py",
+          "start": "    if conducting:\n        signals.extend('@' + f'm.xcoupon.{name.lower()}.m1[id]' for name in expected)\n"
+        },
+        {
+          "path": "checks/pex/io/simulation.py",
+          "start": "def verify_point(values, expected, expected_geometry, *, conducting=False):\n",
+          "replacement": "def verify_point(values, expected, expected_geometry):\n"
+        },
+        {
+          "path": "checks/pex/io/simulation.py",
+          "start": "    # Allow access drops of at most 5% of the applied half-supply drain bias\n",
+          "end": "    offset = 2\n"
+        },
+        {
+          "path": "checks/pex/io/simulation.py",
+          "start": "        targets = [Decimal(str(value)) for value in biases]\n",
+          "end": "            raise ValueError(f'IO_PEX_DC: {name} local D/G/S/B voltage is outside the measured point')\n",
+          "replacement": "        if local != [Decimal(str(value)) for value in biases]:\n"
+        },
+        {
+          "path": "checks/pex/io/simulation.py",
+          "start": "def verify_conducting_point(values, expected, geometry):\n",
+          "end": "    (work/'bench.cir').write_text(text)\n",
+          "replacement": "def run(binary, work, gds, deck, schematic, kit):\n    text, signals, bias = dc_deck(deck, schematic, kit)\n"
+        },
+        {
+          "path": "checks/pex/io/simulation.py",
+          "start": "    return values\n",
+          "end": "    geometry = geometry_from_masks(gds, kit, schematic)\n"
+        },
+        {
+          "path": "checks/pex/io/simulation.py",
+          "start": "    score = verify_point(values, bias, geometry)\n    conducting = work/'conducting'\n    conducting.mkdir(exist_ok=True)\n    score['conducting'] = conducting_point(binary, conducting, deck, schematic, kit, geometry)\n    folder = work/'routed'\n    folder.mkdir(exist_ok=True)\n    score['routed_pad'] = routed_pad(folder, kit, work.parent/'sections')\n    return score, values, bias, geometry\n",
+          "replacement": "    return verify_point(values, bias, geometry), values, bias, geometry\n"
+        },
+        {
+          "path": "checks/pex/post_sim/check.py",
+          "start": "def corner_errors(rows):\n",
+          "end": "def completed_rows(status, log, version):\n"
+        },
+        {
+          "path": "checks/pex/post_sim/check.py",
+          "start": "        total_R_ohm=math.fsum(row[3] for row in netlist_oracle.elements(deck.text, 'R')),\n        total_C_F=math.fsum(deck.capacitors.values()),\n"
+        },
+        {
+          "path": "checks/pex/post_sim/check.py",
+          "start": "    errors.extend(corner_errors(measurements['corners']))\n"
         }
       ]
     }

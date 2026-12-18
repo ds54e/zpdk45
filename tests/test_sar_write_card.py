@@ -26,6 +26,7 @@ from generators.mixed.mom_cdac_array import BRIDGE_LENGTH, FAULTS, FINGERS, LENG
 from generators.pcells.tapvia import Inputs as LayoutInputs
 from generators.pex.layout_ports_multi import Extraction, parse_schematic
 from models.passive.generate import Inputs
+from tools import zpdk45_drc
 from tools.strict_io import canonical_json
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -96,6 +97,19 @@ class SarWriteTests(unittest.TestCase):
         self.assertEqual(produce('msb_plate_inverted')[0]['Xhigh9']['G'], 'lo9')
         self.assertEqual(produce('sampling_window_collision')[0]['Xsample']['G'], 'gate_late')
 
+    def test_coupon_passes_klayout_drc(self):
+        tech = zpdk45_drc.generate.load_tech(ROOT/'tech')
+        app = zpdk45_drc.executable('klayout')
+        for fault in (None, 'cdac_top_aggressor', 'kelvin_return_shorted'):
+            with self.subTest(fault=fault), redirect_stdout(io.StringIO()) as printed:
+                work = self.work/(fault or 'nominal')
+                work.mkdir()
+                gds, cdl, report = (work/f'sar.{suffix}' for suffix in ('gds', 'cdl', 'lyrdb'))
+                build(gds, cdl, fault=fault)
+                self.assertEqual(zpdk45_drc.run(gds, report, app), 0, printed.getvalue())
+                counts, warnings = zpdk45_drc.report_counts(report, tech)
+                self.assertEqual(counts.keys() - (warnings & {'PRJ.DENSITY.1'}), set())
+
     def test_boundary_command_refuses_unauthorized_elements(self):
         self.netlist.write_text(DECK)
         self.assertEqual(self.replay_cli('--check-netlist', self.netlist).returncode, 0)
@@ -122,6 +136,31 @@ class SarWriteTests(unittest.TestCase):
                 replay.check_boundaries(DECK.replace('.end\n', f'* .subckt bootstrap_drive\n{line}\n.end\n'))
         with self.assertRaises(replay.BoundaryError):
             replay.check_boundaries(DECK.replace('.end\n', '.subckt bootstrap_drive a b\n.ends\n.end\n'))
+
+    def test_control_rejects_redirection_in_allowed_commands(self):
+        for line in ('set < fixture.txt', 'print v(a) > result.txt'):
+            with self.subTest(line=line), self.assertRaisesRegex(replay.BoundaryError,
+                                                                 'unscanned simulator command'):
+                replay.check_boundaries(DECK.replace('.end\n', f'.control\n{line}\n.endc\n.end\n'))
+
+    def test_boundary_rejects_additional_top_level_element_prefixes(self):
+        for card in ('K1 L1 L2 0.9', 'O1 a 0 b 0 line', 'P1 a 0 b 0 line',
+                     'U1 a b 0 line', 'Y1 a 0 b 0 line'):
+            for line in (card, card[0].lower() + card[1:]):
+                with self.subTest(line=line), self.assertRaisesRegex(replay.BoundaryError,
+                                                                     'outside a declared boundary'):
+                    replay.check_boundaries(DECK.replace('.end\n', f'{line}\n.end\n'))
+
+    def test_boundary_accepts_fixture_and_supported_top_level_cards(self):
+        data = json.loads(fixture.CASE)
+        caps = {(a, b): value for a, b, value in data['nominal']}
+        circuit = replay.deck_from_fixture(data['cards'], caps)
+        replay.check_boundaries(f'SPICE title\n{circuit}\n.end\n')
+
+        cards = ('Rload a b 1k', 'C1 a 0 1p', 'L1 b 0 1n', 'M1 a b 0 0 nmos',
+                 'V1 a 0 1', 'I1 b 0 1m', 'X1 a b 0 sar_control_logic')
+        control = ('.control', 'set numdgt=17', 'op', 'print v(a)', 'quit', '.endc')
+        replay.check_boundaries(DECK.replace('.end\n', '\n'.join((*cards, *control, '.end', ''))))
 
     def test_missing_ngspice_is_a_tool_failure(self):
         (self.work/'libs.tech').mkdir()
@@ -249,12 +288,14 @@ class SarWriteTests(unittest.TestCase):
 
     @unittest.skipIf(os.environ.get('ZPDK45_TEST_MODE') == 'fast', 'requires pinned ngspice 44.2 and KLayout')
     def test_live_extraction_and_spice_replay(self):
+        result, ledger, missing, netlist, cards = capture(self.work/'live', None)
+        aggressor_ledger = capture(self.work/'aggressor', 'cdac_top_aggressor')[1]
+        self.assertEqual([ledger['sha256'], aggressor_ledger['sha256']], json.loads(fixture.CASE)['ledger_sha256'])
         (self.work/'libs.tech').mkdir()
         (self.work/'libs.tech/ngspice').symlink_to(ROOT/'models/lib', target_is_directory=True)
         with redirect_stdout(io.StringIO()) as printed:
             self.assertEqual(replay.replay_fixture(self.work, ngspice if os.getenv('TOOLS_PREFIX') and Path(ngspice := sar_write_card.executable('ngspice')).is_file() else 'ngspice'), 0)
         self.assertEqual([json.loads(line)['verdict'] for line in printed.getvalue().splitlines()], ['PASS', 'FAIL', 'PASS'])
-        result, ledger, missing, netlist, cards = capture(self.work/'live', None)
         self.assertEqual((ledger['double_counted_edges'], ledger['missing_edges'], missing), (0, 0, 1))
         self.assertEqual(ledger['edge_count'], len(result.edges))
         self.assertTrue(netlist.startswith(cards[0]) and netlist.count('Cpex') >= len(result.edges))

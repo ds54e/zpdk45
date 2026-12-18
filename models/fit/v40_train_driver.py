@@ -768,8 +768,11 @@ def cube_value(sim, parameters, row, metric, temp, vg, vd, vs):
     if metric == 'gummel_residual':
         # Keep midpoint-referred gate/body voltages fixed as D and S exchange.
         other = dict(row, VDS_V=-vd, VSB_V=vs + vd)
-        fwd = dc(row, vg)[0]
-        rev = dc(other, vg - vd)[0]
+        # The drain/source difference cancels symmetric terminal leakage.
+        drain, source, _ = dc(row, vg)
+        fwd = (source - drain) / 2
+        drain, source, _ = dc(other, vg - vd)
+        rev = (source - drain) / 2
         return float(abs(fwd + rev) / max(abs(fwd), abs(rev), 1e-15))
 
     def admittance(drive, sense, frequency, gate):
@@ -813,8 +816,11 @@ def cube_value(sim, parameters, row, metric, temp, vg, vd, vs):
 def evaluate(sim, parameters, rows, stage):
     """Return one verdict per measured row, plus the AC current-bias residuals."""
     thick = sim.family.endswith('_thkox')
-    values = (thick_values(sim, parameters, rows, stage) if thick else
-              thin_values(sim, parameters, stage))
+    if thick and rows and all(row['kind'] == 'cube' for row in rows):
+        values = {}
+    else:
+        values = (thick_values(sim, parameters, rows, stage) if thick else
+                  thin_values(sim, parameters, stage))
     by_kind = {kind: [row for row in rows if row['kind'] == kind]
                for kind in ('ac13', 'temperature', 'cube')}
     results, body, transport = ac13_residuals(sim, parameters, by_kind['ac13'], stage)
@@ -1011,42 +1017,50 @@ def diagnostic(family, values):
 
 
 def refit(family, bin_mode, seed, max_iter, targets):
-    os.environ.update(ZPDK45_OPT_LOOP='1', OMP_THREAD_LIMIT='1')
-    start = time.monotonic()
-    with TemporaryDirectory(prefix='zpdk45-refit-', dir='/dev/shm') as scratch:
-        sim = BinarySimulator(family, bin_mode, scratch)
-        version = sim.version()
-        rows = targets.rows
-        defaults, initial, (rank, state, outcome, winner), history = optimize(sim, rows, seed, max_iter)
-        scores, values, _ = outcome
-        recommended = False
-        if bin_mode == 'ks3_2bin':
-            single = BinarySimulator(family, 'single', scratch)
-            alternative = {key: value for key, value in state.items() if key != 'short_delvto'}
-            single_outcome = evaluate(single, alternative, rows, len(STAGES) - 1)
-            single_vector = stage_loss(rows, single_outcome, len(STAGES) - 1)
-            recommended = rank[1] < fit_cost(single_vector)
-            sim.calls += single.calls
-        control = {}
-        if family == 'pfet_core':
-            dsub_control = state | {'dsub': defaults['dsub']}
-            control = diagnostic(family, thin_values(sim, dsub_control, 0))
-        passed = sum(score.passed for score in scores.values())
-        max_residual = max((score.relative for score in scores.values()), default=None)
-        return dict(family=family, seed=seed, bin_mode=bin_mode, ngspice_version=version,
-                    candidate_parameters=state, training_target_pass_count=f'{passed}/{len(rows)}',
-                    training_targets_passed=passed, training_targets_total=len(rows),
-                    training_targets_measured=len(scores),
-                    unmeasured_training_targets=[r['id'] for r in rows if r['id'] not in scores],
-                    max_relative_training_residual=max_residual, ks3_recommended=recommended,
-                    eval_seconds=time.monotonic() - start, simulator_calls=sim.calls,
-                    holdout_touched=False, training_sha256s=dict(targets.sha256s),
-                    exclusion_sha256s=dict(targets.exclusion_sha256s), stages=history,
-                    selected_start=winner, diagnostics=diagnostic(family, values),
-                    bin_seam_m=SEAM_M if bin_mode == 'ks3_2bin' else None,
-                    diagnostics_with_default_dsub=control,
-                    default_diagnostics=dict(dsub=defaults['dsub'], vsat=defaults['vsat'],
-                                             **diagnostic(family, initial)))
+    previous_env = {key: os.environ.get(key) for key in ('ZPDK45_OPT_LOOP', 'OMP_THREAD_LIMIT')}
+    try:
+        os.environ.update(ZPDK45_OPT_LOOP='1', OMP_THREAD_LIMIT='1')
+        start = time.monotonic()
+        with TemporaryDirectory(prefix='zpdk45-refit-', dir='/dev/shm') as scratch:
+            sim = BinarySimulator(family, bin_mode, scratch)
+            version = sim.version()
+            rows = targets.rows
+            defaults, initial, (rank, state, outcome, winner), history = optimize(sim, rows, seed, max_iter)
+            scores, values, _ = outcome
+            recommended = False
+            if bin_mode == 'ks3_2bin':
+                single = BinarySimulator(family, 'single', scratch)
+                alternative = {key: value for key, value in state.items() if key != 'short_delvto'}
+                single_outcome = evaluate(single, alternative, rows, len(STAGES) - 1)
+                single_vector = stage_loss(rows, single_outcome, len(STAGES) - 1)
+                recommended = rank[1] < fit_cost(single_vector)
+                sim.calls += single.calls
+            control = {}
+            if family == 'pfet_core':
+                dsub_control = state | {'dsub': defaults['dsub']}
+                control = diagnostic(family, thin_values(sim, dsub_control, 0))
+            passed = sum(score.passed for score in scores.values())
+            max_residual = max((score.relative for score in scores.values()), default=None)
+            return dict(family=family, seed=seed, bin_mode=bin_mode, ngspice_version=version,
+                        candidate_parameters=state, training_target_pass_count=f'{passed}/{len(rows)}',
+                        training_targets_passed=passed, training_targets_total=len(rows),
+                        training_targets_measured=len(scores),
+                        unmeasured_training_targets=[r['id'] for r in rows if r['id'] not in scores],
+                        max_relative_training_residual=max_residual, ks3_recommended=recommended,
+                        eval_seconds=time.monotonic() - start, simulator_calls=sim.calls,
+                        holdout_touched=False, training_sha256s=dict(targets.sha256s),
+                        exclusion_sha256s=dict(targets.exclusion_sha256s), stages=history,
+                        selected_start=winner, diagnostics=diagnostic(family, values),
+                        bin_seam_m=SEAM_M if bin_mode == 'ks3_2bin' else None,
+                        diagnostics_with_default_dsub=control,
+                        default_diagnostics=dict(dsub=defaults['dsub'], vsat=defaults['vsat'],
+                                                 **diagnostic(family, initial)))
+    finally:
+        for key, value in previous_env.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
 
 
 def main(argv=None):

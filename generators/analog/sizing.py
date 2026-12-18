@@ -1,15 +1,30 @@
 # SPDX-FileCopyrightText: 2026 The ZPDK45 contributors
 # SPDX-License-Identifier: Apache-2.0
 """Size a five-transistor OTA from 5D gm/Id tables and confirm it by ngspice OP and AC."""
+from functools import lru_cache
 from itertools import product
-import math, numpy as np
+from pathlib import Path
+import math, numpy as np, re
 
+from tools.strict_io import parse_strict_json
 from examples.analog.bundle_sizing.replay import TARGETS, judge, simulate
 from models.fit.gm_id_lut import LIBRARY, SealedCard, identity, qualification_limit, unsupported
 
 REQUIRED, OPTIONAL = ('vdd', 'vicm', 'cload_f', *TARGETS), ('nfet', 'pfet')
 GM_ID = {'pair': (18, 14, 10), 'load': (12, 8), 'tail': (14, 10)}  # Project values, in 1/V.
 GBW_MARGIN, LEVER_STEP, REPLAYS = 1.15, 0.2, 4
+DEVICES, GRID_NM = Path(__file__).resolve().parents[2] / 'devices', 5  # contracts in nm; the drawing grid in nm
+
+
+@lru_cache(maxsize=None)
+def _limits(model):
+    """The (min, max) of W and L in nm from the device contract, following interface_from for HVT cards."""
+    if not re.fullmatch(r'[np]fet_(core|hvt)', model):
+        raise ValueError(f'unsupported model {model!r}')
+    path = next(DEVICES.glob(f'**/{model}.json'))
+    card = parse_strict_json(path.read_bytes(), model)
+    return _limits(card['interface_from']) if 'interface_from' in card else \
+        {key: (card['parameters'][key]['min'], card['parameters'][key]['max']) for key in 'WL'}
 
 
 class _Refused(Exception):
@@ -57,7 +72,7 @@ def _candidate(spec, n, p, lengths, targets):
     vtail = vicm - pair['vgs_v']
     if vtail <= 0 or pair['vds_v'] <= 0:
         raise _Refused('ANA-HEADROOM')
-    tail = _solve(n, lengths['tail'], 2 * current, targets['tail'], lambda v: (vtail, 0.0), (0.2, vdd))
+    tail = _solve(n, lengths['tail'], 2 * current, targets['tail'], lambda v: (vtail, 0.0), (0.2, min(vdd, n.axes[2][-1])))
     here = (tail['w'], tail['l'], tail['vgs_v'])  # Diode at Vds = Vgs, tail at Vtail: correct the current.
     ibias = 2 * current * _get(n, 'id_w', *here, tail['vgs_v'], 0.0) / _get(n, 'id_w', *here, vtail, 0.0)
     headroom = min(pair['vds_v'] - pair['vdsat_v'], load['vgs_v'] - load['vdsat_v'], vtail - tail['vdsat_v'])
@@ -75,19 +90,26 @@ def _candidate(spec, n, p, lengths, targets):
 
 
 def measure_levers(circuit, base, corner, library):
-    """Raise each knob 20 %; sensitivity is per unit fractional increase, for I_tail that of the measured M5 current."""
+    """Raise each knob 20 % (back 20 % at the upper bound); sensitivity is per unit fractional increase."""
     knobs, levers = {f'{key.upper()}_{role}': (role, key) for key in 'wl' for role in ('pair', 'load', 'tail')}, {}
     for name, (role, key) in {**knobs, 'I_tail': (None, 'ibias_a')}.items():
         changed = {k: dict(v) if isinstance(v, dict) else v for k, v in circuit.items()}
-        (changed[role] if role else changed)[key] *= 1 + LEVER_STEP
+        target, old = (changed[role] if role else changed), (circuit[role] if role else circuit)[key]
+        if role:  # Snap to the grid inside this dimension's contract bounds; step back when the snapped +20 % is out.
+            low, high = _limits(circuit[role]['model'])[key.upper()]
+            snap = lambda x: round(x * 1e9 / GRID_NM) * GRID_NM
+            forward, backward = snap(old * (1 + LEVER_STEP)), max(snap(old * (1 - LEVER_STEP)), low)
+            target[key] = (backward if forward > high or forward == snap(old) else forward) * 1e-9
+        else:
+            target[key] = old * (1 + LEVER_STEP)
         try:
             after = simulate(changed, library, corner)
         except RuntimeError:
             levers[name] = None
             continue
-        step = LEVER_STEP if role else after['devices']['m5']['id'] / base['devices']['m5']['id'] - 1
+        step = (target[key] - old) / old if role else after['devices']['m5']['id'] / base['devices']['m5']['id'] - 1
         slopes = {metric: None if not step or None in (base[metric], after[metric]) else
-                  (after[metric] - base[metric]) / step for metric in ('gain_db', 'gbw_hz', 'headroom_v')}
+                  (after[metric] - base[metric]) / step for metric in ('gain_db', 'gbw_hz', 'pm_deg', 'headroom_v')}
         levers[name] = {metric: None if slope is None else
                         {'direction': 'up' if slope > 0 else 'down' if slope < 0 else 'flat', 'sensitivity': slope}
                         for metric, slope in slopes.items()}

@@ -117,7 +117,7 @@ def _pwl(events, vdd, initial=0):
 def leakage_vectors(spec):
     pins = spec['inputs']
     if 'sequential' in spec:  # Store both data values with the clock low and high.
-        return [dict(zip(pins, bits)) for bits in ((0, 0), (1, 0), (1, 1), (0, 1))]
+        return [dict(D=data, CLK=clk) for data, clk in ((0, 0), (1, 0), (1, 1), (0, 1))]
     return [dict(zip(pins, bits)) for bits in product((0, 1), repeat=len(pins))]
 
 
@@ -133,9 +133,17 @@ def deck(name, spec, kind, vt, corner, work):
     if kind == 'leak':
         vectors = leakage_vectors(spec)
         for k, vector in enumerate(vectors):
-            for pin, value in vector.items():
-                waves[pin].append((k*HOLD, value))
-            measures.append(f'.meas tran il{k} avg i(VDD) from={(k+.8)*HOLD:.6g} to={(k+1)*HOLD:.6g}')
+            start = k*HOLD
+            window = f'from={(k+.8)*HOLD:.6g} to={(k+1)*HOLD:.6g}'
+            if 'sequential' in spec:
+                # Set D before the rising edge and hold it through the final CLK level.
+                waves['D'].append((start+1e-9, vector['D']))
+                waves['CLK'] += [(start, 0), (start+2e-9, 1), (start+4e-9, 0), (start+6e-9, vector['CLK'])]
+                measures.append(f'.meas tran q{k} avg v({out}) {window}')
+            else:
+                for pin, value in vector.items():
+                    waves[pin].append((start, value))
+            measures.append(f'.meas tran il{k} avg i(VDD) {window}')
         stop = len(vectors)*HOLD
     elif 'sequential' in spec:
         for t, pin, value in ((1, 'CLK', 1), (3, 'CLK', 0), (3.5, 'D', 1), (5, 'CLK', 1), (7, 'CLK', 0),
@@ -154,7 +162,7 @@ def deck(name, spec, kind, vt, corner, work):
         measures += [f'.meas tran drise trig v({arc["source"]}) val={half:.6g} rise=1 targ v({out}) val={half:.6g} {same}=1',
                      f'.meas tran dfall trig v({arc["source"]}) val={half:.6g} fall=1 targ v({out}) val={half:.6g} {flip}=1']
         stop = 5e-9
-    lines = ['High-threshold standard-cell card', f'.include {Path(work)/netlist}',
+    lines = ['High-threshold standard-cell card', f'.include "{(Path(work)/netlist).as_posix()}"',
              model_line(vt, corner), f'VDD VDD 0 {vdd}', 'VSS VSS 0 0.0', f'.temp {cond["temp_c"]:.6g}',
              '.options tnom=27',
              '.options reltol=1e-4 abstol=1e-15 gmin=1e-15 chgtol=1e-18']
@@ -175,8 +183,20 @@ def measure(name, spec, vt, corner, work):
         if run.returncode or re.search(r'(?im)^\s*(?:error|fatal)\b', run.stdout + run.stderr):
             raise ValueError(f'{path.name}: ngspice failed')
         if kind == 'leak':
+            vectors = leakage_vectors(spec)
+            if 'sequential' in spec:
+                vdd = conditions()[corner]['vdd']
+                for k, vector in enumerate(vectors):
+                    target = vector['D']
+                    raw = found.get(f'q{k}', 'failed')
+                    if raw == 'failed':
+                        raise ValueError(f'{path.name}: missing settled Q measurement q{k}')
+                    q = float(raw)
+                    latched = q > 0.9*vdd if target else q < 0.1*vdd
+                    if not isfinite(q) or not latched:
+                        raise ValueError(f'{path.name}: q{k}={q:g} V, expected Q={target} with CLK={vector["CLK"]}')
             currents = [-float(v) for k, v in found.items() if re.fullmatch(r'il\d+', k)]
-            if len(currents) != len(leakage_vectors(spec)):
+            if len(currents) != len(vectors):
                 raise ValueError(f'{path.name}: missing leakage measurement')
             values['ioff_a'] = sum(currents)/len(currents)
         else:

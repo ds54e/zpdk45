@@ -110,6 +110,16 @@ The transistor subcircuits take drain, gate, source and body in that order.
 The netlist uses SPICE units, so `400n` means 400 nm. With one finger,
 the netlist width equals the per-finger width entered in the PCell.
 
+For physical LVS, wire power and ground through explicit `.subckt` ports,
+such as `VSS` or a port named `gnd`. LVS reference netlists reject `.global`
+cards and SPICE node `0`, and report `IMPLICIT_SUBCKT_GND` for an unported
+`gnd`. Power ERC accepts node `0`, explicit ports and `.global gnd`. It
+rejects an unported `gnd` inside a subcircuit unless `.global gnd` is declared.
+It checks the selected circuit and the subcircuits that it instantiates, including
+those called through other subcircuits.
+Both checks require an explicit connection because ngspice 44.2 maps bare
+`gnd` to global node `0` by default unless `set no_auto_gnd` is enabled.
+
 <!-- guide: own-layout-schematic -->
 ```sh
 cat > build/own-layout/inverter.spice <<'SPICE'

@@ -22,7 +22,7 @@ from checks.mixed import converter, corners, layout_check
 from checks.mixed.execution import child_process, pinned_versions, timed_command
 from checks.mixed.measurement import assess
 from env.lock import load_lock
-from generators.digital.library import EULER_FIRST
+from generators.digital.flow.kit_select import uses_euler
 from generators.klayout.manifest import check_version, executable
 from generators.klayout.release import kit_version
 
@@ -172,7 +172,7 @@ def run(out):
             or control['delay_ps'] is None):
         errors.append(f'Held-low done pad did not produce the expected incomplete conversion: {control}')
     write_json(work/'measurements.json', summary)
-    record = corners.record_path(release_50=selected >= EULER_FIRST)
+    record = corners.record_path(release_50=uses_euler(selected))
     errors.extend(corners.record_errors(summary['corners'], record))
     if errors:
         raise CheckFailure(errors, result['counts'], result['tool_versions'], measurements=summary)

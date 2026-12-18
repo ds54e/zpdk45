@@ -15,6 +15,8 @@ from env.python_requirement import require_python
 require_python()
 
 import argparse
+from contextlib import contextmanager
+from dataclasses import dataclass
 import grp
 from hashlib import sha256
 from itertools import pairwise
@@ -33,8 +35,10 @@ from checks.models.noise.fixture import check_scale, sweep
 from examples.analog.sim import netlist
 from generators.digital.stdcells import generate as stdcells
 from generators.klayout.manifest import executable
+from generators.klayout.release import kit_version
 from models.corner.loader import tt_section
 from models.fit.run import parse_library
+from tech.schemas_v40 import _validate_package
 from tools import mirrored_flow_ir_em as pdn, utility_cells as utility
 from tools.shard_plan import parse_json
 from tools.release_closure import open_directory, open_entry, safe_path
@@ -45,6 +49,7 @@ CORE = LIB / 'zpdk45.lib'
 MC = LIB / 'zpdk45_mc.lib'
 PASSIVE = LIB / 'zpdk45_passive.lib'
 OTA_DESIGN = ROOT / 'examples/analog/design/ota5t.json'
+PACKAGE = ROOT / 'tech/package.json'
 NGSPICE_VERSION = '44.2'
 BOLTZMANN = 1.380649e-23
 CELSIUS_OFFSET = 273.15
@@ -81,7 +86,9 @@ PULSE_PERIOD_NS = 4
 DECAP_CELLS_PER_CLUSTER = 8
 TRANSIENT_STEP_PS = 0.5
 TRANSIENT_STOP_NS = 1.5
+PACKAGE_STOP_NS = 60  # Project value for the single-pulse supply to settle before charge comparison.
 IR_LIMIT_MV = 50
+MESH_DROP_LIMIT_MV = 15
 DECAP_REDUCTION = 0.10
 STAGGER_REDUCTION = 0.20
 CHARGE_RTOL = 0.05
@@ -127,6 +134,8 @@ def _table(path, scale, columns, *, grid=None):
     if grid is not None:
         if len(rows) != len(grid):
             raise ValueError(f'{path.name}: found {len(rows)} rows, expected {len(grid)}')
+        if not all(map(math.isfinite, grid)) or any(b <= a for a, b in pairwise(grid)):
+            raise ValueError(f'{path.name}: invalid or non-increasing expected coordinates')
         for expected, row in zip(grid, rows, strict=True):
             check_scale(row[0], expected)
     return rows
@@ -135,27 +144,41 @@ def _table(path, scale, columns, *, grid=None):
 class _Spice:
     def __init__(self, work):
         self.work = Path(work)
+        self.simulation_dirs = []
         self.binary = executable('ngspice')
         banner = self._run(['--version'], self.work)
         if not re.search(rf'\bngspice-{re.escape(NGSPICE_VERSION)}(?![\w.])', banner):
             raise ValueError(f'Expected ngspice {NGSPICE_VERSION}')
 
-    def _run(self, args, work):
+    def _run(self, args, work, *, timeout=60):
         result = subprocess.run([self.binary, *args], cwd=work, text=True, stdout=subprocess.PIPE,
-                                stderr=subprocess.STDOUT, timeout=60, env=single_thread_env(extra={'LC_ALL': 'C'}))
+                                stderr=subprocess.STDOUT, timeout=timeout, env=single_thread_env(extra={'LC_ALL': 'C'}))
         if result.returncode or re.search(r'(?im)\berror\b|\bfatal\b|aborted|no such vector|unknown parameter',
                                           result.stdout):
             raise RuntimeError(f'{work.name}: ngspice failed\n{result.stdout[-3000:]}')
         return result.stdout
 
-    def simulate(self, name, circuit, commands):
+    def simulate(self, name, circuit, commands, *, timeout=60):
         work = self.work / name
         work.mkdir()
+        self.simulation_dirs.append(work)
         deck = ['ZPDK45 predictive fixture', circuit, '.control', 'set wr_singlescale', 'set wr_vecnames',
                 'set numdgt=17', *commands, 'quit', '.endc', '.end', '']
         (work / 'bench.cir').write_text('\n'.join(deck), encoding='utf-8')
-        self._run(['-n', '-b', 'bench.cir'], work)
+        self._run(['-n', '-Dno_spinit', '-b', 'bench.cir'], work, timeout=timeout)
         return work
+
+
+@contextmanager
+def _spice_session(work):
+    spice = _Spice(work)
+    try:
+        yield spice
+    finally:
+        for directory in spice.simulation_dirs:
+            for path in directory.iterdir():
+                if path.suffix in ('.raw', '.dat'):
+                    path.unlink(missing_ok=True)
 
 
 def _library(path, section='tt'):
@@ -471,7 +494,8 @@ Cload out 0 {OTA_LOAD_F:g}"""
 
 def run_noise_suite(work):
     """Run the resistor, core MOS, and shipped OTA benches in an empty work directory."""
-    return _run_noise_suite(_Spice(work))
+    with _spice_session(work) as spice:
+        return _run_noise_suite(spice)
 
 
 def _run_noise_suite(spice):
@@ -480,6 +504,26 @@ def _run_noise_suite(spice):
                  for name, row in coverage.items()), 'library_noise_coverage', 'Shipped TT noise coverage changed')
     return dict(provenance='project value', resistor=_resistor_bench(spice), coverage=coverage,
                 mos_bias_v=dict(vgs=MOS_VGS, vds=MOS_VDS), mos=_mos_bench(spice), ota=_ota_bench(spice))
+
+
+@dataclass(frozen=True)
+class TransientFixture:
+    segments: tuple
+    clusters: tuple
+    resistance: dict
+    inverter: str
+    decap: str
+    package: dict | None
+
+
+def _package_feed():
+    raw = PACKAGE.read_bytes()
+    package = parse_json(raw)
+    _validate_package(package)
+    if type(package['schema_version']) is not int or package['schema_version'] != 1:
+        raise ValueError('package.json: unsupported schema version')
+    return dict(topology=package['topology'], profile='nominal', sha256=_digest(raw),
+                **{key: package['profiles']['nominal'][key] for key in ('r_ohm', 'l_nh', 'c_pf')})
 
 
 def _transient_fixture():
@@ -495,7 +539,8 @@ def _transient_fixture():
                      for i in range(len(plan.rows)))
     inverter = stdcells.cdl(stdcells.build('INV_X4', rail_profile=pdn.SITE))
     decap = utility.build_utility_cell('DECAP_X8', rail_profile=pdn.SITE).cdl
-    return segments, clusters, resistance, inverter, decap
+    package = _package_feed() if kit_version() >= (6, 0) else None
+    return TransientFixture(tuple(segments), clusters, resistance, inverter, decap, package)
 
 
 def _rail_droop_metrics(times, supply_waves, ground_waves):
@@ -511,35 +556,53 @@ def _rail_droop_metrics(times, supply_waves, ground_waves):
 
 
 def _transient_case(spice, name, fixture, skews, use_decap, *, mesh_multiplier=1, step_ps=TRANSIENT_STEP_PS):
-    segments, clusters, _, inverter, decap = fixture
-    lines = [_library(CORE), f'.temp {ROOM_C}', f'Vdd src 0 {pdn.VDD}', 'Vss ret 0 0',
-             f'Rfeedvdd src vdd {PACKAGE_FEED_OHM}', f'Rfeedvss vss ret {PACKAGE_FEED_OHM}', inverter]
+    clusters, package = fixture.clusters, fixture.package
+    if not pdn.finite_number(mesh_multiplier) or mesh_multiplier <= 0:
+        raise ValueError('Mesh resistance multiplier must be positive and finite')
+    if not pdn.finite_number(step_ps) or step_ps <= 0:
+        raise ValueError('Transient sampling step must be positive and finite')
+    stop_ns = TRANSIENT_STOP_NS if package is None else PACKAGE_STOP_NS
+    pulse_period_ns = PULSE_PERIOD_NS if package is None else 2 * stop_ns
+    lines = [_library(CORE), f'.temp {ROOM_C}', f'Vdd src 0 {pdn.VDD}', 'Vss ret 0 0']
+    if package is None:
+        lines += [f'Rfeedvdd src vdd {PACKAGE_FEED_OHM}', f'Rfeedvss vss ret {PACKAGE_FEED_OHM}']
+    else:
+        lines += [f'Rfeedvdd src pkg_vdd {package["r_ohm"]}', f'Lfeedvdd pkg_vdd vdd {package["l_nh"]}n',
+                  f'Rfeedvss vss pkg_vss {package["r_ohm"]}', f'Lfeedvss pkg_vss ret {package["l_nh"]}n',
+                  f'Cfeed vdd vss {package["c_pf"]}p']
+    lines.append(fixture.inverter)
     decap_cells = DECAP_CELLS_PER_CLUSTER if use_decap else 0
     if decap_cells:
-        lines.append(decap)
-    lines.extend(f'Rmesh{i} {r.first} {r.second} {r.ohms * mesh_multiplier:.17g}' for i, r in enumerate(segments))
+        lines.append(fixture.decap)
+    lines.extend(f'Rmesh{i} {r.first} {r.second} {r.ohms * mesh_multiplier:.17g}'
+                 for i, r in enumerate(fixture.segments))
     n_cluster = len(clusters)
     outputs = [f'out{i}' for i in range(n_cluster)]
     supply_nodes, ground_nodes = zip(*clusters, strict=True)
     for i, ((vdd, vss), skew, out) in enumerate(zip(clusters, skews, outputs, strict=True)):
         delay = PULSE_DELAY_PS + skew
-        lines += [f'Vin{i} in{i} 0 PULSE(0 {pdn.VDD} {delay}p {PULSE_EDGE_PS}p {PULSE_EDGE_PS}p '
-                  f'{PULSE_HIGH_PS}p {PULSE_PERIOD_NS}n)',
+        input_return = '0' if package is None else vss
+        lines += [f'Vin{i} in{i} {input_return} PULSE(0 {pdn.VDD} {delay}p {PULSE_EDGE_PS}p {PULSE_EDGE_PS}p '
+                  f'{PULSE_HIGH_PS}p {pulse_period_ns}n)',
                   f'Xinv{i} in{i} {out} {vdd} {vss} INV_X4', f'Cload{i} {out} {vss} {CLUSTER_LOAD_F:g}']
         lines.extend(f'Xdecap{i}_{j} {vdd} {vss} DECAP_X8' for j in range(decap_cells))
     columns = ('i(vdd)', *(f'v({node})' for node in (*supply_nodes, *ground_nodes, *outputs)))
+    if package is not None:
+        columns += ('v(vdd)', 'v(vss)')
+        lines.append('.save ' + ' '.join(columns))
     work = spice.simulate(name, '\n'.join(lines), [
-        f'tran {step_ps}p {TRANSIENT_STOP_NS}n 0 {step_ps}p', 'wrdata transient.dat ' + ' '.join(columns),
-    ])
+        f'tran {step_ps}p {stop_ns}n 0 {step_ps}p', 'wrdata transient.dat ' + ' '.join(columns),
+    ], timeout=60 if package is None else 180)
     rows = _table(work / 'transient.dat', 'time', columns)
     check_scale(rows[0][0], 0)
-    check_scale(rows[-1][0], TRANSIENT_STOP_NS * 1e-9)
+    check_scale(rows[-1][0], stop_ns * 1e-9)
     if max(b[0] - a[0] for a, b in pairwise(rows)) > step_ps * 1e-12 * (1 + 1e-6):
         raise ValueError('Transient sampling exceeded the maximum step')
     waves = list(zip(*rows, strict=True))
     supply_waves = waves[2:2 + n_cluster]
     ground_waves = waves[2 + n_cluster:2 + 2 * n_cluster]
-    for i, (wave, ground) in enumerate(zip(waves[2 + 2 * n_cluster:], ground_waves, strict=True)):
+    output_waves = waves[2 + 2 * n_cluster:2 + 3 * n_cluster]
+    for i, (wave, ground) in enumerate(zip(output_waves, ground_waves, strict=True)):
         local_swing = [v - vss for v, vss in zip(wave, ground, strict=True)]
         logic = [v > pdn.VDD / 2 for v in local_swing]
         _require(min(local_swing) < 0.1 * pdn.VDD and logic[0] and logic[-1]
@@ -550,12 +613,27 @@ def _transient_case(spice, name, fixture, skews, use_decap, *, mesh_multiplier=1
     total = -math.fsum((b[0] - a[0]) * (a[1] + b[1]) / 2 for a, b in pairwise(rows))
     switched = total + rows[0][1] * (rows[-1][0] - rows[0][0])
     _require(switched > 0 and total > 0, 'switched_charge', f'{name}: nonpositive supply charge')
-    return dict(skew_ps=list(skews), decap_count=n_cluster * decap_cells,
-                **_rail_droop_metrics(waves[0], supply_waves, ground_waves),
-                total_supply_charge_c=total, switched_charge_c=switched)
+    row = dict(skew_ps=list(skews), decap_count=n_cluster * decap_cells,
+               **_rail_droop_metrics(waves[0], supply_waves, ground_waves),
+               total_supply_charge_c=total, switched_charge_c=switched)
+    if package is not None:
+        # Compare the die entry and cluster rail pairs at the same sample.
+        die_span = tuple(vdd - vss for vdd, vss in zip(*waves[-2:], strict=True))
+        row['peak_on_die_mesh_drop_mv'] = 1e3 * max(
+            die - (vdd - vss) for supply, ground in zip(supply_waves, ground_waves, strict=True)
+            for die, vdd, vss in zip(die_span, supply, ground, strict=True))
+        # Compare charge over the original cycle duration. The extra settling
+        # time measures the switching charge and would otherwise amplify idle leakage.
+        row['integrated_supply_charge_c'] = total
+        row['total_supply_charge_c'] = switched - rows[0][1] * TRANSIENT_STOP_NS * 1e-9
+    return row
 
 
 def _droop_limit(row):
+    if 'peak_on_die_mesh_drop_mv' in row:
+        mesh_drop = row['peak_on_die_mesh_drop_mv']
+        _require(mesh_drop <= MESH_DROP_LIMIT_MV, 'dynamic_ir_limit',
+                 f'On-die mesh drop {mesh_drop:.6g} mV exceeds {MESH_DROP_LIMIT_MV} mV')
     droop = row['peak_total_droop_mv']
     _require(droop <= IR_LIMIT_MV, 'dynamic_ir_limit', f'{droop:.6g} mV exceeds {IR_LIMIT_MV} mV')
 
@@ -571,7 +649,8 @@ def run_transient_ir_suite(work):
 
     The parallel DECAP_X8 cell count per cluster is a "project value".
     """
-    return _run_transient_ir_suite(_Spice(work), _transient_fixture())
+    with _spice_session(work) as spice:
+        return _run_transient_ir_suite(spice, _transient_fixture())
 
 
 def _run_transient_ir_suite(spice, fixture):
@@ -591,13 +670,15 @@ def _run_transient_ir_suite(spice, fixture):
         _require(max(errors.values()) <= CHARGE_RTOL, 'switched_charge',
                  f'{name}: greatest charge difference {max(errors.values()):.6g}')
         row['charge_relative_errors'] = errors
-    segments, clusters, resistance, _, _ = fixture
-    return dict(provenance='project value', supply_v=pdn.VDD, resistive_corner='high',
-                feed_ohm_per_rail=PACKAGE_FEED_OHM, input_edge_ps=PULSE_EDGE_PS, max_step_ps=TRANSIENT_STEP_PS,
+    feed = (dict(feed_ohm_per_rail=PACKAGE_FEED_OHM) if fixture.package is None else
+            dict(package=fixture.package, on_die_mesh_drop_limit_mv=MESH_DROP_LIMIT_MV,
+                 stop_ns=PACKAGE_STOP_NS, charge_reference_ns=TRANSIENT_STOP_NS))
+    return dict(provenance='project value', supply_v=pdn.VDD, resistive_corner='high', **feed,
+                input_edge_ps=PULSE_EDGE_PS, max_step_ps=TRANSIENT_STEP_PS,
                 decap_bank=dict(cell='DECAP_X8', cells_per_cluster=DECAP_CELLS_PER_CLUSTER, provenance='project value'),
-                load_f_per_cluster=CLUSTER_LOAD_F, mesh_segments=len(segments), cluster_rail_nodes=clusters,
-                resistance={name: float(value) for name, value in resistance.items()}, scenarios=rows,
-                synchronous_decap_reduction=decap_reduction, staggered_reduction=stagger_reduction,
+                load_f_per_cluster=CLUSTER_LOAD_F, mesh_segments=len(fixture.segments),
+                cluster_rail_nodes=fixture.clusters, resistance={name: float(value) for name, value in fixture.resistance.items()},
+                scenarios=rows, synchronous_decap_reduction=decap_reduction, staggered_reduction=stagger_reduction,
                 droop_limit_mv=IR_LIMIT_MV)
 
 
@@ -712,7 +793,8 @@ def _control_fault(name, spice, *, fixture=None, synchronous=None):
     elif name == 'resistor_temp_mismatch':
         _resistor_case(spice, *RESISTORS_NM[0], 'typ', 125, reference_c=ROOM_C)
     elif name == 'excessive_pdn_resistance':
-        _droop_limit(_transient_case(spice, name, fixture, STAGGERED, True, mesh_multiplier=FAULT_MESH_MULTIPLIER))
+        multiplier = FAULT_MESH_MULTIPLIER if fixture.package is None else 6
+        _droop_limit(_transient_case(spice, name, fixture, STAGGERED, True, mesh_multiplier=multiplier))
     elif name == 'disabled_decap_control':
         if synchronous is None:
             synchronous = _transient_case(spice, 'sync_baseline', fixture, SYNC, False)
@@ -729,7 +811,8 @@ def _run_control(name, work, *, fixture=None, synchronous=None):
     gates = dict(zip(CONTROL_NAMES[:4], ('mos_flicker_and_corner', 'resistor_4ktr',
                                         'dynamic_ir_limit', 'decap_mitigation'), strict=True))
     try:
-        _control_fault(name, _Spice(work), fixture=fixture, synchronous=synchronous)
+        with _spice_session(work) as spice:
+            _control_fault(name, spice, fixture=fixture, synchronous=synchronous)
     except Regression as failure:
         if failure.gate != gates[name]:
             raise
@@ -742,17 +825,21 @@ def _input_digests():
              Path(__file__).resolve(), Path(pdn.__file__), Path(utility.__file__), Path(stdcells.__file__),
              Path(netlist.__file__), ROOT / 'tech/stack.json', ROOT / 'tech/extraction_corners.json',
              ROOT / 'env/tools.lock.json')
+    if kit_version() >= (6, 0):
+        paths += (PACKAGE,)
     return {path.relative_to(ROOT).as_posix(): _digest(path.read_bytes()) for path in paths}
 
 
 def _measure(*, run_controls):
     inputs = _input_digests()
-    with TemporaryDirectory(prefix='zpdk45-noise-ir-') as directory:
+    with TemporaryDirectory(prefix='zpdk45-noise-ir-') as directory, _spice_session(Path(directory)) as spice:
         work = Path(directory)
-        spice = _Spice(work)
         simulator = dict(version=NGSPICE_VERSION, sha256=_digest(Path(spice.binary).read_bytes()), omp_thread_limit=1)
         noise = _run_noise_suite(spice)
         fixture = _transient_fixture()
+        package_digest = fixture.package['sha256'] if fixture.package is not None else None
+        if package_digest != inputs.get(PACKAGE.relative_to(ROOT).as_posix()):
+            raise ValueError('Package input changed during measurement')
         transient = _run_transient_ir_suite(spice, fixture)
         controls = {}
         if run_controls:

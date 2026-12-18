@@ -7,13 +7,15 @@ including externally shorted equipotential ports. Geometry is read back from
 the GDS, in the technology DBU, before the numerical process is called.
 """
 import json
+import os
 from pathlib import Path
 
+from generators.klayout import release
 from generators.pex import extract, spice_writer as writer
 from generators.pex.rules import ROOT
 
 
-def prepare(case, folder, tech):
+def prepare(case, folder, tech, *, kit_version):
     import pya
     name = case['name']
     layout = pya.Layout()
@@ -32,7 +34,7 @@ def prepare(case, folder, tech):
             raise ValueError(f'{name}: coupon vertex outside database grid')
         cell.shapes(layer).insert(pya.Box(*map(int,coords)))
         top.insert(pya.CellInstArray(cell.cell_index(),pya.Trans()))
-    mapping = writer.layer_mapping()
+    mapping = writer.layer_mapping(ROOT)
     active_layer = next(k for k,v in mapping.items() if v==('active','drawing'))
     for rect in case.get('device_regions',()):
         top.shapes(layout.layer(*active_layer)).insert(pya.Box(*(int(v/tech['dbu_nm']) for v in rect)))
@@ -61,8 +63,8 @@ def prepare(case, folder, tech):
     if index is not None:
         active = pya.Region(loaded.top_cell().begin_shapes_rec(index)).merged()
     poly_count = sum(geo['poly'].count() for geo in nets.values() if 'poly' in geo)
-    request = writer.region_request(nets,active,poly_count,tech,'substrate',
-                                    wire_model=case.get('wire_model','complete'))
+    request = writer.region_request(nets,active,poly_count,tech,'substrate',ROOT,
+                                    wire_model=case.get('wire_model','complete'), kit_version=kit_version)
     request['audit_sections'] = not case.get('short')
     request['audit_area'] = bool(case.get('audit_area'))
     if case.get('resistance'):
@@ -76,7 +78,8 @@ def prepare(case, folder, tech):
             ports = [writer.Port(label,net,layer,rect) for label,rect in (
                 (net,(box.left,box.bottom,box.right,box.bottom+w)),
                 (net+'_far',(box.left,box.top-w,box.right,box.top)))]
-            edges, nodes = writer.native_network(nets[net],ports,writer.metal_technology(tech))
+            edges, nodes = writer.native_network(nets[net],ports,writer.metal_technology(tech),
+                                                 kit_version=kit_version)
             names = {v:k for k,v in nodes.items()}
             if len(names) != 2 or not edges:
                 raise ValueError(f'{net}: missing end-to-end native resistance')
@@ -86,18 +89,19 @@ def prepare(case, folder, tech):
     return request
 
 
-def solve_batches(requests, directory, jobs):
+def solve_batches(requests, directory, jobs, *, work=None):
+    from functools import partial
+
+    solve = partial(writer.solve_field_requests, root=ROOT, section_store=directory, work=work)
     if jobs == 1:
-        return writer.solve_field_requests(requests,ROOT,directory)
+        return solve(requests)
     # Only plain geometry requests enter these threads. All KLayout I/O
     # stays on the main thread. Each numerical process has a private
     # supervisor directory and a serial allocation from the caller.
     from concurrent.futures import ThreadPoolExecutor
-    from functools import partial
     from checks.common import job_budget
     if job_budget() != 1 or type(jobs) is not int or not 2 <= jobs <= 5:
         raise ValueError('Invalid numerical process allocation for the layout reader')
-    solve = partial(writer.solve_field_requests,root=ROOT,section_store=directory)
     with ThreadPoolExecutor(max_workers=jobs) as pool:
         chunks = list(pool.map(solve,[requests[i::jobs] for i in range(min(jobs,len(requests)))]))
     return [chunks[i%jobs][i//jobs] for i in range(len(requests))]
@@ -106,7 +110,17 @@ def solve_batches(requests, directory, jobs):
 def run(job):
     folder = Path(job['folder'])
     folder.mkdir(parents=True,exist_ok=True)
-    tech = extract.technology()
+    # Boundary and control subprocesses create their own nested coupon jobs.
+    stage = os.environ.get('ZPDK45_LIVE_PEX_STAGE')
+    if 'kit_version' in job:
+        kit_version = tuple(job['kit_version'])
+    elif stage and Path(stage) in folder.resolve().parents:
+        kit_version = release.version(os.environ['ZPDK45_LIVE_PEX_VERSION'])
+        if kit_version is None:
+            raise ValueError('Invalid live PEX kit version')
+    else:
+        kit_version = release.kit_version(ROOT/'tech')
+    tech = extract.technology(kit_version=kit_version)
     requests = []
     for case in job['cases']:
         if case.get('path') == 'request path only':
@@ -116,16 +130,19 @@ def run(job):
                       for i, (layer, a, b) in enumerate(case['wires'])]
             for i in case.get('short', ()):
                 shapes[i]['net'] = 'joined'
-            requests.append(dict(shapes=shapes, order=order, substrate='substrate', wire_model='complete',
-                                 section_limit=5000, poly_count=sum(s['layer']=='poly' for s in shapes),
-                                 device_regions=[], device_poly=[], audit_sections=not case.get('short')))
+            request = dict(shapes=shapes, order=order, substrate='substrate', wire_model='complete',
+                           section_limit=5000, poly_count=sum(s['layer']=='poly' for s in shapes),
+                           device_regions=[], device_poly=[], audit_sections=not case.get('short'))
+            if kit_version >= (6, 0):
+                request['kit_version'] = kit_version
         else:
-            requests.append(prepare(case, folder, tech))
+            request = prepare(case, folder, tech, kit_version=kit_version)
+        requests.append(request)
     for case,request_data in zip(job['cases'],requests):
         request_data['audit_keys'] = bool(job.get('store'))
         if case.get('save_request'):
             (folder/(case['name']+'.request.json')).write_text(json.dumps(request_data))
-    results = solve_batches(requests,job.get('store'),job.get('streams',1))
+    results = solve_batches(requests,job.get('store'),job.get('streams',1),work=folder)
     # Each serial numerical stream retries its own batch. Count a stopped
     # mesh once per stream even if multiple drawings reuse that geometry.
     events = {}

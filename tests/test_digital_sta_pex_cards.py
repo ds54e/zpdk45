@@ -67,7 +67,8 @@ def write_comparisons(directory, paths, pin_ff=0.0):
     for index, path in enumerate(paths):
         folder = Path(directory) / path['design'] / f'run{index:02d}'
         folder.mkdir(parents=True)
-        record = dict(design=path['design'], status='measured', timing_path=dict(endpoint=path['path_id']),
+        record = dict(design=path['design'], status='measured',
+                      timing_path=dict(startpoint='launch/Q', endpoint=path['path_id']),
                       modes={}, macro_boundary_paths=[])
         if path['spice_ps'] is None:
             record['macro_boundary_paths'].append(dict(path_id=path['path_id'].split('/')[-1],
@@ -1166,6 +1167,128 @@ class BundleTests(unittest.TestCase):
 
 class DigitalStaPexCardsTest(unittest.TestCase):
     def test_budget_gate_for_release_55(self):
-        result = run(sys.executable, '-m', 'tools.code_budget_gate', '--enforce', '--stage', 'v55', cwd=ROOT)
+        result = run(sys.executable, '-m', 'tools.code_budget_gate', '--enforce', '--stage', 'v60', cwd=ROOT)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_euler_rejects_malformed_liberty_syntax(self):
+        from generators.digital.library import check_euler_timing
+
+        files = sorted((ROOT / 'liberty/v50').glob('*.lib'))
+        self.assertEqual(len(files), 3)
+        for path in files:
+            check_euler_timing(path.read_text())
+        text = files[-1].read_text().rstrip()
+        self.assertTrue(text.endswith('}'))
+        for bad, reason in (
+                (text[:-1], 'unclosed Liberty group'),
+                (text + '\n}', 'unmatched Liberty closing brace'),
+                (text + '\ntrailing words', 'unterminated Liberty statement'),
+                (text.replace('cell (INV_X1) {', 'cell [ INV_X1 ] {', 1), 'malformed Liberty group header'),
+                *((text.replace('area : 0.532;', f'area {separator} 1.4112;', 1), 'malformed Liberty attribute')
+                  for separator in ('0', 'foo', '":"'))):
+            with self.subTest(reason=reason), self.assertRaisesRegex(ValueError, reason):
+                check_euler_timing(bad)
+
+    def test_measured_macro_comparison_keeps_both_controls(self):
+        with isolated_directory() as directory:
+            write_comparisons(directory, sta_card.fixture_paths())
+            for record in (directory / 'sram_ctrl').rglob('comparison.json'):
+                data = load_fixture_json(record)
+                if items := data['macro_boundary_paths']:
+                    for item in items:
+                        item['spice_ps'] = item['late_ps']
+                    write_json(record, data)
+            result = card_command('--comparison-dir', str(directory))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        sram = json.loads(result.stdout)['receipts']['sram_ctrl']
+        self.assertEqual(sram['verdict'], 'PASS')
+        self.assertEqual((sram['metrics']['judged_path_count'], sram['metrics']['boundary_path_count']), (4, 0))
+        self.assertEqual([control['observed'] for control in sram['negative_controls']], ['FAIL', 'FAIL'])
+
+    def test_supplied_measured_path_cannot_fill_macro_boundary_share(self):
+        paths = sta_card.fixture_paths()
+        boundary = next(path for path in paths if path['boundary'])
+        boundary.update(spice_ps=boundary['late_ps'], macro_boundary=True)
+        self.assertEqual(sta_card.judge(paths)['boundary_path_count'], 0)
+        with isolated_directory() as directory:
+            write_json(records := directory / 'paths.json', paths)
+            result = card_command('--paths', str(records))
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn('0 macro boundary paths supplied', result.stderr)
+
+    def test_path_structure_requires_two_nonblank_names(self):
+        good = dict(startpoint='first/Q', endpoint='last/D')
+        self.assertEqual(sta_card.path_structure(good), good)
+        for names in (dict(startpoint='first/Q'), dict(endpoint='last/D'),
+                      dict(good, startpoint=' \t'), dict(good, endpoint=' \t')):
+            with self.subTest(names=names), self.assertRaisesRegex(ValueError, 'nonblank startpoint and endpoint'):
+                sta_card.path_structure(names)
+
+    def test_routed_pin_access_uses_drawn_width_in_both_directions(self):
+        from checks.digital.paths.routed_rc import Model, Pin, Route, on_segment, pin_accesses
+
+        model = Model(1000)
+        layer, width = 'metal1', 71
+        for end, box, access, outside in (
+                ((200, 0), (80, -45, 120, -35), (100, -35), (100, -36)),
+                ((0, 200), (35, 80, 45, 120), (35, 100), (36, 100))):
+            with self.subTest(end=end):
+                a, b = (layer, 0, 0), (layer, *end)
+                pin = Pin('I', '', [(layer, *box)])
+                landings = pin_accesses(pin, {a, b}, {}, [(a, b, width)])
+                self.assertEqual(landings, [(layer, *access)])
+                self.assertEqual(pin_accesses(pin, {a, b}, {}, [(a, b, width - 2)]), [])
+                self.assertTrue(on_segment(landings[0], a, b, width))
+                self.assertFalse(on_segment((layer, *outside), a, b, width))
+                source = Pin('O', '', [(layer, -5, -5, 5, 5)])
+                route = Route('SIGNAL', True, dict(source=source, sink=pin), [(layer, width, 0, 0, *end)])
+                wire, summary = model.extract('net', route)
+                self.assertIn('sink', sta_card.reachable_nodes('source', wire.resistors))
+                self.assertEqual(summary['length_um'], {layer: .2})
+
+    def test_routed_pin_access_uses_exported_end_caps(self):
+        from checks.digital.paths.routed_rc import Model, read_geometry
+
+        model = Model(1000)
+        layer = 'metal1'
+        for end, cap_pin, side_pin, default, flush in (
+                ((2000, 1000), (2010, 1010, 2080, 1080), (1480, 1034, 1520, 1045),
+                 (965, 965, 2035, 1035), (1000, 965, 2000, 1035)),
+                ((1000, 2000), (1010, 2010, 1080, 2080), (1034, 1480, 1045, 1520),
+                 (965, 965, 1035, 2035), (965, 1000, 1035, 2000))):
+            # Default DEF points extend by half the width. Explicit zero extensions
+            # stop at the DEF points. Seven-column records also stop at the points.
+            for bounds, sink, connected in ((default, cap_pin, True), (flush, cap_pin, False),
+                                            ((), cap_pin, False), ((), side_pin, True)):
+                with self.subTest(end=end, bounds=bounds, sink=sink):
+                    rows = [('DBU', 1000), ('NET', 'net', 'SIGNAL', 1),
+                            ('PIN', 'source', 'INPUT', ''), ('BOX', layer, 965, 965, 1035, 1035),
+                            ('PIN', 'sink', 'OUTPUT', ''), ('BOX', layer, *sink),
+                            ('SEG', layer, 70, 1000, 1000, *end, *bounds)]
+                    units, routes = read_geometry('\n'.join('\t'.join(map(str, row)) for row in rows))
+                    self.assertEqual(units, 1000)
+                    if connected:
+                        wire, summary = model.extract('net', routes['net'])
+                        self.assertIn('sink', sta_card.reachable_nodes('source', wire.resistors))
+                        self.assertEqual(summary['length_um'], {layer: 1.0})
+                        self.assertTrue(all(value > 0 for _, _, value in wire.resistors))
+                    else:
+                        with self.assertRaisesRegex(ValueError, 'No routed pin access on net at sink'):
+                            model.extract('net', routes['net'])
+
+    def test_routed_geometry_preserves_sram_segment_format(self):
+        from checks.digital.paths.routed_rc import read_geometry
+        from checks.digital.sram_ctrl.physical import lead_gap
+
+        units, routes = read_geometry(
+            'DBU\t1000\nNET\tnet\tSIGNAL\t1\n'
+            'SEG\tmetal1\t70\t1000\t1000\t2000\t1000\n'
+            'SEG\tmetal1\t70\t1000\t2000\t2000\t2000\t965\t1965\t2035\t2035\n'
+        )
+        net = routes['net']
+        self.assertEqual(sum(abs(x1-x0) + abs(y1-y0) for _, _, x0, y0, x1, y1 in net.segments) / units, 2.0)
+        self.assertEqual(net.segment_bounds, [None, (965, 1965, 2035, 2035)])
+        for y in (1000, 2000):
+            with self.subTest(y=y):
+                self.assertIsNotNone(lead_gap(net.segments, 'metal1', (965, y-35, 1035, y+35)))
 

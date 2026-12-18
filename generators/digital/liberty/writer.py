@@ -57,8 +57,17 @@ def validated(data):
     return values
 
 
-def emit(data, *, parsed_capacitances=None, _legacy_arc_senses=False, library_suffix=''):
+def emit(data, *, parsed_capacitances=None, _legacy_arc_senses=False, library_suffix='',
+         min_pulse_widths=None):
+    """Write measured data with optional per-cell high and low limits in ps."""
     values = validated(data)
+    if min_pulse_widths is not None:
+        clocked = {name for name, spec in data['cells'].items() if 'clock' in spec}
+        if (not isinstance(min_pulse_widths, dict) or min_pulse_widths.keys() != clocked
+                or any(not isinstance(widths, dict) or widths.keys() != {'high', 'low'} or any(
+                    type(v) not in (int, float) or not math.isfinite(v) or v <= 0 for v in widths.values())
+                    for widths in min_pulse_widths.values())):
+            raise ValueError('Invalid clock pulse width limits in ps')
     voltage, temperature, identity = corner_conditions(data['corner'])
     corner = data['corner']
     slews, loads = data['slews_ps'], data['loads_ff']
@@ -114,7 +123,12 @@ def emit(data, *, parsed_capacitances=None, _legacy_arc_senses=False, library_su
                 for attr, value in zip(('capacitance', 'rise_capacitance', 'fall_capacitance'),
                                        ((parsed_capacitances or {}).get((name, pin), sum(caps)/2), *caps)):
                     lines.append(f'      {attr} : {num(value)};')
-                if spec.get('clock', '').split()[-1:] == [pin]: lines.append('      clock : true;')
+                if spec.get('clock', '').split()[-1:] == [pin]:
+                    lines.append('      clock : true;')
+                    if min_pulse_widths is not None:
+                        for phase in ('high', 'low'):
+                            width_ns = num(min_pulse_widths[name][phase]/1000)
+                            lines.append(f'      min_pulse_width_{phase} : {width_ns};')
             for arc in arcs(spec):
                 if arc['target'] != pin: continue
                 timing = arc['timing']; constraint = timing in CONSTRAINT_TIMINGS

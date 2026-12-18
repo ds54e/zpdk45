@@ -15,6 +15,23 @@ DEFAULT_LOCK = Path(__file__).with_name("tools.lock.json")
 LIBRELANE_LOCK = Path(__file__).with_name("librelane.lock.json")
 LIBRELANE_SOURCE = "sources/librelane-3.0.17.json"
 LIBRELANE_WHEEL_DIR = Path("share/zpdk45/librelane-wheels")
+REPO_SEGMENT = r"[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*"
+REGISTRY_LABEL = r"[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?"
+IMAGE_REFERENCE = re.compile(
+    rf"(?:(?:{REGISTRY_LABEL}(?:\.{REGISTRY_LABEL})*|\[[0-9a-fA-F:]+\])(?::[0-9]+)?/)?"
+    rf"(?:{REPO_SEGMENT}/)*{REPO_SEGMENT}(?::[A-Za-z0-9_][A-Za-z0-9_.-]{{0,127}})?"
+    r"@sha256:([0-9a-f]{64})"
+)
+MEDIA_TYPE_NAME = r"[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]{0,126}"
+OCI_MEDIA_TYPE = re.compile(rf"{MEDIA_TYPE_NAME}/{MEDIA_TYPE_NAME}")
+IMAGE_MANIFEST_TYPES = (
+    "application/vnd.oci.image.manifest.v1+json",
+    "application/vnd.docker.distribution.manifest.v2+json",
+)
+IMAGE_INDEX_TYPES = (
+    "application/vnd.oci.image.index.v1+json",
+    "application/vnd.docker.distribution.manifest.list.v2+json",
+)
 
 
 def load_lock(path=DEFAULT_LOCK):
@@ -43,7 +60,11 @@ def load_lock(path=DEFAULT_LOCK):
             raise ValueError("duplicate cache filename")
         filenames.add(filename)
         if item["kind"] == "image":
-            if item["image"].rsplit("@sha256:", 1)[-1] != item["sha256"]:
+            reference = item.get("image")
+            match = IMAGE_REFERENCE.fullmatch(reference) if isinstance(reference, str) else None
+            if match is None:
+                raise ValueError("invalid pinned image reference")
+            if match[1] != item["sha256"]:
                 raise ValueError("image digest disagrees with SHA-256")
         elif not item["url"].startswith("https://"):
             raise ValueError("file downloads require HTTPS")
@@ -87,6 +108,34 @@ def digest(stream):
     return result.hexdigest()
 
 
+def open_oci_member(archive, members, name):
+    member = members.get(name)
+    if member is None:
+        raise ValueError("missing OCI member: " + name)
+    if not member.isreg():
+        raise ValueError("OCI member is not a regular file: " + name)
+    stream = archive.extractfile(member)
+    if stream is None:
+        raise ValueError("unreadable OCI member: " + name)
+    return stream
+
+
+def reject_oci_json_constant(value):
+    raise ValueError("invalid OCI JSON constant: " + value)
+
+
+def read_oci_json(archive, members, name):
+    with open_oci_member(archive, members, name) as stream:
+        return json.load(stream, parse_constant=reject_oci_json_constant)
+
+
+def read_oci_document(archive, members, name):
+    document = read_oci_json(archive, members, name)
+    if not isinstance(document, dict) or document.get("schemaVersion") != 2:
+        raise ValueError("invalid OCI manifest or index: " + name)
+    return document
+
+
 def verify_image(path, expected):
     """Check the preserved registry manifest and every OCI archive blob."""
     with tarfile.open(path) as archive:
@@ -99,39 +148,68 @@ def verify_image(path, expected):
             if name in members or member.issym() or member.islnk():
                 raise ValueError("duplicate or linked OCI member")
             members[name] = member
-        index = json.load(archive.extractfile(members["index.json"]))
-        roots = index["manifests"]
+        layout = read_oci_json(archive, members, "oci-layout")
+        if not isinstance(layout, dict) or layout.get("imageLayoutVersion") != "1.0.0":
+            raise ValueError("invalid OCI image layout version")
+        roots = read_oci_document(archive, members, "index.json").get("manifests")
+        if (not isinstance(roots, list) or (len(roots) == 1
+                and (not isinstance(roots[0], dict) or "digest" not in roots[0]))):
+            raise ValueError("OCI manifest does not match the pinned image digest")
         if len(roots) != 1 or roots[0]["digest"] != "sha256:" + expected:
             raise ValueError("OCI manifest does not match the pinned image digest")
         blobs = {}
         for name, member in members.items():
-            if name.startswith("blobs/") and member.isfile():
+            if name == "blobs" or name.startswith("blobs/"):
+                if name in ("blobs", "blobs/sha256") and member.isdir():
+                    continue
                 parts = name.split("/")
                 if len(parts) != 3 or parts[1] != "sha256":
                     raise ValueError("unsupported OCI blob")
-                with archive.extractfile(member) as stream:
+                with open_oci_member(archive, members, name) as stream:
                     actual = digest(stream)
                 if parts[2] != actual:
                     raise ValueError("OCI blob SHA-256 mismatch")
-                blobs["sha256:" + actual] = member
+                blobs["sha256:" + actual] = name
+
+        def checked_blob(descriptor):
+            if not isinstance(descriptor, dict) or not isinstance(descriptor.get("digest"), str):
+                raise ValueError("invalid OCI blob descriptor")
+            name = blobs.get(descriptor["digest"])
+            if name is None:
+                raise ValueError("missing OCI blob: " + descriptor["digest"])
+            size = descriptor.get("size")
+            if type(size) is not int or size != members[name].size:
+                raise ValueError("OCI blob size mismatch")
+            media = descriptor.get("mediaType")
+            if not isinstance(media, str) or OCI_MEDIA_TYPE.fullmatch(media) is None:
+                raise ValueError("missing or invalid OCI descriptor mediaType")
+            return name, media
+
         pending = list(roots)
         visited = set()
         while pending:
             descriptor = pending.pop()
-            identity = descriptor["digest"]
-            member = blobs[identity]
-            if descriptor["size"] != member.size:
-                raise ValueError("OCI blob size mismatch")
-            if identity in visited:
+            name, media = checked_blob(descriptor)
+            if media not in IMAGE_MANIFEST_TYPES + IMAGE_INDEX_TYPES:
+                raise ValueError("unexpected OCI manifest or index mediaType: " + media)
+            if (name, media) in visited:
                 continue
-            visited.add(identity)
-            media = descriptor["mediaType"]
-            if "manifest" in media or "index" in media:
-                document = json.load(archive.extractfile(member))
-                pending.extend(document.get("manifests", []))
-                pending.extend(document.get("layers", []))
-                if "config" in document:
-                    pending.append(document["config"])
+            document = read_oci_document(archive, members, name)
+            if document.get("mediaType", media) != media:
+                raise ValueError("OCI manifest or index mediaType disagrees with its descriptor")
+            visited.add((name, media))
+            if media in IMAGE_INDEX_TYPES:
+                children = document.get("manifests")
+                if not isinstance(children, list) or "config" in document or "layers" in document:
+                    raise ValueError("invalid OCI image index")
+                pending.extend(children)
+            else:
+                layers = document.get("layers")
+                if not isinstance(layers, list) or not layers or "manifests" in document:
+                    raise ValueError("invalid OCI image manifest layers")
+                checked_blob(document.get("config"))
+                for layer in layers:
+                    checked_blob(layer)
 
 
 def verify_input(item, path):

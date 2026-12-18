@@ -17,9 +17,10 @@ from generators.digital.liberty.config import switch_value, truth_table
 from generators.digital.platform.choices import TAP_MASTER
 from generators.digital.stdcells import euler_v2
 from generators.digital.stdcells.generate import ALL_NAMES
+from generators.klayout import release
 from generators.klayout.netlist_ref import subcircuits, parse
 from generators.pcells.tapvia import Inputs
-from .junction_geometry import measure
+from .junction_geometry import measure, transistor_terms
 from .oracle import parse_lef, check_site
 from .views import read_gds
 
@@ -45,9 +46,22 @@ def expected_cells():
             if name in euler_v2.NAMES else euler_v2.utility_cell(name) for name in EULER_NAMES}
 
 
+def connected_metal2(drawing, landing):
+    """Follow whole metal islands through via1 cuts until no new metal2 is reached."""
+    lower, cuts, upper = (drawing[layer] for layer in PLANES)
+    reached = upper.overlapping(landing)
+    while True:
+        metal1 = lower.overlapping(cuts.overlapping(reached))
+        added = upper.overlapping(cuts.overlapping(metal1)) - reached
+        if added.is_empty():
+            return reached
+        reached |= added
+
+
 def check_lef(text, cells):
     import klayout.db as db
     got = parse_lef(text, PLANES)
+    selected = release.kit_version()
     i = Inputs()
     site = check_site(got)
     assert set(got['macros']) == {c.name for c in cells}
@@ -61,7 +75,7 @@ def check_lef(text, cells):
             result.insert(db.Box(*item))
         return result.merged()
 
-    def drawn(cell, rects, layer, purpose):
+    def drawn(rects, layer, purpose):
         entry = i.layers[layer]
         return [(r.x1, r.y1, r.x2, r.y2) for r in rects
                 if (r.layer, r.datatype) == (entry['gds_layer'], entry['purposes'][purpose])]
@@ -78,19 +92,23 @@ def check_lef(text, cells):
         for item in measure(cell, antenna=True):
             diffusion[item['net']] += item['antenna_area']*(i.dbu_nm/1000)**2
         outputs = signal_pins(cell.name)[1] if cell.name in euler_v2.NAMES else ()
+        drawing = {plane: region(drawn(cell.rectangles, plane, 'drawing')) for plane in PLANES}
         shapes = {plane: ([], []) for plane in PLANES}              # port boxes, obstruction boxes
         for name, pin in macro['pins'].items():
             plane = 'metal1' if name in RAILS else 'metal2'
-            landing, = [box for box in drawn(cell, cell.pins, plane, 'pin') if any(
+            landing, = [box for box in drawn(cell.pins, plane, 'pin') if any(
                 net == name and layer == i.layers[plane]['gds_layer']
                 and box[0] <= x <= box[2] and box[1] <= y <= box[3] for layer, _, net, x, y in cell.labels)]
             port = [dbu(r) for r in pin['PORT']['rects']]
-            # A signal pin is its landing or all metal2 joined to it; a rail port may be the rail alone.
-            metal = region(drawn(cell, cell.rectangles, plane, 'drawing')).interacting(region([landing]))
-            joined = region(port).interacting(region([landing]))
-            assert (set(pin['PORT']['planes']) == {plane} and (region([landing]) - region(port)).is_empty()
-                    and (joined ^ region(port)).is_empty()
-                    and (name in RAILS or port == [landing] or (metal ^ region(port)).is_empty())), (
+            pad, exposed = region([landing]), region(port)
+            if selected >= (6, 0) and name not in RAILS:
+                matches = (connected_metal2(drawing, pad) ^ exposed).is_empty()
+            else:
+                # Legacy signal ports may expose just the landing or its entire metal2 island.
+                matches = ((exposed.interacting(pad) ^ exposed).is_empty()
+                           and (name in RAILS or port == [landing]
+                                or (drawing[plane].interacting(pad) ^ exposed).is_empty()))
+            assert set(pin['PORT']['planes']) == {plane} and (pad - exposed).is_empty() and matches, (
                 f'{cell.name}.{name} geometry mismatch')
             shapes[plane][0].extend(port)
             use = {'VDD': 'POWER', 'VSS': 'GROUND'}.get(name, 'SIGNAL')
@@ -105,7 +123,7 @@ def check_lef(text, cells):
         for plane, item in zip(obstruction.get('planes', ()), obstruction.get('rects', ()), strict=True):
             shapes[plane][1].append(dbu(item))
         for plane, (port, blocked) in shapes.items():
-            assert ((region(port+blocked) ^ region(drawn(cell, cell.rectangles, plane, 'drawing'))).is_empty()
+            assert ((region(port+blocked) ^ drawing[plane]).is_empty()
                     and (region(port) & region(blocked)).is_empty()), f'{cell.name} {plane} obstruction mismatch'
     return got
 
@@ -131,12 +149,17 @@ def check_views(gds, lef, cdl, expected):
     check_lef(lef, (cell,))
     definitions, ignored = subcircuits(cdl)
     assert not ignored and set(definitions) == {cell.name.lower()}
-    written = tuple(definitions[cell.name.lower()][1])
+    _, terminals, devices = definitions[cell.name.lower()]
+    written = tuple(terminals)
     assert written == ports(cell.name), (
         f'{cell.name} CDL terminal order mismatch (expected {" ".join(ports(cell.name))}, '
         f'observed {" ".join(written)})')
     assert not parse(cdl, cell.name)[1]
-    assert sum(map(int, re.findall(r' NF=(\d+)', cdl))) == len(cell.devices), f'{cell.name}: CDL finger count differs'
+    fingers = 0
+    for words in devices:
+        _, nf, instances = transistor_terms(words, folded=True)
+        fingers += nf * instances
+    assert fingers == len(cell.devices), f'{cell.name}: CDL finger count differs'
     if cell.name in euler_v2.NAMES and (cell.name in ('CLKBUF_X4', 'FA_X1')
                                         or cell.name in ALL_NAMES and 'Y' in ports(cell.name)):
         check_logic(cell.name, cdl)

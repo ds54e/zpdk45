@@ -9,7 +9,11 @@ import json
 import math
 import os
 from pathlib import Path
+import re
+import stat
 import tempfile
+
+from tools.strict_io import safe_path
 
 MAX_BURNS = 3
 GENESIS = '0' * 64
@@ -57,11 +61,34 @@ def in_optimization():
     return _OPTIMIZING.get() or os.environ.get('ZPDK45_OPT_LOOP') == '1'
 
 
-def _read_ledger(path):
-    if not path.exists():
-        return []
+@contextmanager
+def _open_regular(path, mode, flags):
+    path = safe_path(path, allow_missing=True)
+    fd = os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK, 0o666)
     try:
-        data = parse_json(path.read_bytes())
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ValueError(f'holdout entry must be a regular file: {path}')
+        with os.fdopen(fd, mode, closefd=False) as stream:
+            yield stream
+    finally:
+        os.close(fd)
+
+
+def _read_optional(path):
+    try:
+        with _open_regular(path, 'rb', os.O_RDONLY) as stream:
+            return stream.read()
+    except FileNotFoundError:
+        return None
+
+
+def _valid_release(release):
+    return isinstance(release, str) and re.fullmatch(r'[A-Za-z0-9._-]+', release) is not None
+
+
+def _parse_ledger(payload):
+    try:
+        data = parse_json(payload)
         if (not isinstance(data, dict) or set(data) != {'schema_version', 'burns'}
                 or type(data['schema_version']) is not int or data['schema_version'] != 1):
             raise ValueError('invalid holdout ledger schema')
@@ -75,7 +102,7 @@ def _read_ledger(path):
                     or set(record) != {'release', 'burn', 'candidate_sha256', 'previous_sha256', 'sha256'}):
                 raise ValueError('invalid holdout burn record')
             release = record['release']
-            if not isinstance(release, str) or not release.strip():
+            if not _valid_release(release):
                 raise ValueError('invalid holdout release')
             counts[release] = counts.get(release, 0) + 1
             if (type(record['burn']) is not int or record['burn'] != counts[release]
@@ -99,8 +126,16 @@ def _write_atomic(path, payload):
             output.write(payload)
             output.flush()
             os.fsync(output.fileno())
+        path = safe_path(path, allow_missing=True)
+        try:
+            existing = path.lstat()
+        except FileNotFoundError:
+            pass
+        else:
+            if not stat.S_ISREG(existing.st_mode):
+                raise ValueError(f'holdout entry must be a regular file: {path}')
         os.replace(name, path)
-        fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+        fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
             os.fsync(fd)
         finally:
@@ -118,31 +153,38 @@ def evaluate_holdout(directory, release, candidate, evaluate, *, trusted_head=No
     """
     if in_optimization():
         raise ValueError('holdout is sealed during optimization')
-    if not isinstance(release, str) or not release.strip() or not callable(evaluate):
+    if not _valid_release(release) or not callable(evaluate):
         raise ValueError('a model release and evaluation callable are required')
     candidate_snapshot = canonical_json(candidate)
     candidate_hash = sha256(candidate_snapshot).hexdigest()
-    directory = Path(directory)
+    directory = safe_path(directory, allow_missing=True)
     directory.mkdir(parents=True, exist_ok=True)
     path = directory / 'holdout_ledger.json'
     anchor = directory / 'holdout_ledger.head'
-    with (directory / '.holdout_ledger.lock').open('ab') as lock:
+    with _open_regular(directory / '.holdout_ledger.lock', 'ab', os.O_WRONLY | os.O_CREAT | os.O_APPEND) as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        if not anchor.exists():
-            if path.exists():
+        committed_head = _read_optional(anchor)
+        payload = _read_optional(path)
+        if committed_head is None:
+            if payload is not None:
                 raise ValueError('holdout ledger is missing its commit head')
-            _write_atomic(anchor, (GENESIS + '\n').encode())
-        burns = _read_ledger(path)
-        history = {GENESIS, *(burn['sha256'] for burn in burns)}
-        if anchor.read_bytes().strip() not in {head.encode() for head in history}:
+            committed_head = GENESIS.encode()
+            _write_atomic(anchor, committed_head + b'\n')
+        burns = _parse_ledger(payload) if payload is not None else []
+        history = [GENESIS, *(burn['sha256'] for burn in burns)]
+        committed_head = committed_head.strip()
+        if committed_head not in {head.encode() for head in history[-2:]}:
             raise ValueError('holdout ledger was rolled back or replaced')
         if trusted_head is not None and trusted_head not in history:
             raise ValueError('holdout ledger is missing the trusted history')
         number = 1 + sum(burn['release'] == release for burn in burns)
         if number > MAX_BURNS:
             raise ValueError(f'holdout burn limit reached for {release}')
+        if committed_head != history[-1].encode():
+            # Repair an interrupted write before another reservation can extend the ledger.
+            _write_atomic(anchor, (history[-1] + '\n').encode())
         record = {'release': release, 'burn': number, 'candidate_sha256': candidate_hash,
-                  'previous_sha256': burns[-1]['sha256'] if burns else GENESIS}
+                  'previous_sha256': history[-1]}
         record['sha256'] = digest(record)
         _write_atomic(path, canonical_json({'schema_version': 1, 'burns': [*burns, record]}) + b'\n')
         # A crash between writes leaves a longer valid history. The callback

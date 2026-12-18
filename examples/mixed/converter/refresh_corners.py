@@ -3,6 +3,7 @@
 """Refresh the converter corner record and README from a mixed check result."""
 import argparse
 import json
+from math import isfinite
 from pathlib import Path
 
 from env.python_requirement import require_python
@@ -32,7 +33,10 @@ def refresh(mixed_result, root=ROOT):
             if field not in metadata:
                 continue
             value = metadata[field]
-            if field == 'record' and isinstance(value, str) and Path(value).name == record.name:
+            if field == 'record':
+                if not (isinstance(value, str) and Path(value).name == record.name):
+                    raise ValueError(f'Mixed result record {value!r} does not match {record.name}')
+                tagged = True
                 continue
             if version(value) != selected:
                 raise ValueError(f'Mixed result {field} {value!r} does not match {record.name}')
@@ -68,6 +72,14 @@ def refresh(mixed_result, root=ROOT):
                     if type(value) is not int or not 0 <= value <= limit:
                         raise ValueError(f'{location} has invalid {field}: '
                                          f'expected an integer from 0 to {limit}, got {value!r}')
+                delay = row.get('delay_ps')
+                # The delay is trip minus equalization time, so the recorded fast corner is legitimately negative.
+                if delay is not None and not (type(delay) in (int, float) and isfinite(delay)):
+                    raise ValueError(f'{location} has invalid delay_ps: expected a finite number, got {delay!r}')
+            else:
+                for field in ('code', 'done_edge', 'delay_ps'):
+                    if row.get(field) is not None:
+                        raise ValueError(f'{location} did not complete but reports {field} {row[field]!r}')
             fields = [f'{key} = {json.dumps(row[key], allow_nan=False)}'
                       for key in ('input_v', 'code', 'done_edge', 'delay_ps', 'completed')
                       if row.get(key) is not None]

@@ -21,6 +21,9 @@ from .method import (
 ENV = dict(os.environ, OMP_NUM_THREADS='1', OPENBLAS_NUM_THREADS='1')
 MEASURES = ('gross', 'idle0', 'idle1', 'q_start', 'q_before', 'q_after', 'q_end',
             'in_before', 'in_after', 'output_min', 'output_max')
+STATIC_DRIFT_FRACTION = .01
+STATIC_RESET_DC_FRACTION = .02
+STATIC_ROUNDOFF_W = 1e-15
 
 
 def stages(spec, before, q0):
@@ -178,7 +181,9 @@ def simulator():
     return Path(os.environ.get('TOOLS_PREFIX', ROOT/'build/tools')).resolve()/'bin/ngspice'
 
 
-def static_deck(name, spec, corner, before, q0):
+def static_deck(name, spec, corner, before, q0, *, selected=None):
+    from generators.klayout.release import kit_version
+
     voltage, temp, _ = corner_conditions(corner)
     output = spec['output']
     lines = [
@@ -198,21 +203,63 @@ def static_deck(name, spec, corner, before, q0):
         signal = (f'{bit*voltage:.16g}' if len(points) == 1 else
                   'PWL(' + ' '.join(f'{t:.16g}p {b*voltage:.16g}' for t, b in points) + ')')
         lines.append(f'VIN_{pin} {pin} 0 {signal}')
+    draw = f'let draw = {-voltage:.16g} * i(VDD)'
+    write_wave = f'write waveform.raw v({output}) i(VDD)'
     lines += [
         'Xdut ' + ' '.join([*spec['inputs'], output, 'VDD', 'VSS', name]),
-        f'Cload {output} 0 4f', '.control', 'tran 1p 6n 0 1p',
-        f'let draw = {-voltage:.16g} * i(VDD)',
-        'meas tran bias avg draw from=5n to=6n',
-        f'meas tran low min v({output}) from=5n to=6n',
-        f'meas tran high max v({output}) from=5n to=6n',
-        f'write waveform.raw v({output}) i(VDD)', 'quit', '.endc', '.end', '',
+        f'Cload {output} 0 4f', '.control',
+    ]
+    if (kit_version() if selected is None else selected) < (6, 0):
+        return '\n'.join([
+            *lines, 'tran 1p 6n 0 1p', draw, 'meas tran bias avg draw from=5n to=6n',
+            f'meas tran low min v({output}) from=5n to=6n',
+            f'meas tran high max v({output}) from=5n to=6n',
+            write_wave, 'quit', '.endc', '.end', '',
+        ])
+
+    error_ratio = (f'abs(candidate_bias - prior_bias) / '
+                   f'({STATIC_DRIFT_FRACTION} * max(abs(prior_bias), {STATIC_ROUNDOFF_W}))')
+    retry = [
+        'tran 5p 256n 0 5p', draw,
+        'meas tran prior_bias avg draw from=254n to=255n',
+        'meas tran candidate_bias avg draw from=255n to=256n',
+        'set bias_start = 255n', 'set bias_stop = 256n',
+    ]
+    if spec.get('sequential') == 'ff' and before.get('RN') == 0:
+        # Asserted reset fixes the stored state for an independent operating
+        # point. Restore the initialization vector before running transients.
+        lines += [f'alter VIN_{pin} dc = {bit*voltage:.16g}' for pin, bit in before.items()]
+        lines += ['op', f'let bias = {-voltage:.16g} * i(VDD)', 'set reset_bias = $&bias',
+                  f'let low = v({output})', 'let high = low', 'set reset_plot = $curplot']
+        lines += [f'alter VIN_{pin} dc = {bit*voltage:.16g}' for pin, bit in vectors[0][1].items()]
+        dc_error = (f'abs(candidate_bias - $reset_bias) / '
+                    f'({STATIC_RESET_DC_FRACTION} * max(abs($reset_bias), {STATIC_ROUNDOFF_W}))')
+        error_ratio = f'max({error_ratio}, {dc_error})'
+        # A forced reset permits a DC measurement when the transient
+        # disagrees with that operating point.
+        retry = ['setplot $reset_plot', 'print bias low high', write_wave, 'quit']
+    lines += [
+        'tran 1p 6n 0 1p',
+        draw, 'meas tran prior_bias avg draw from=4n to=5n',
+        'meas tran initial_bias avg draw from=5n to=6n',
+        'let candidate_bias = initial_bias', 'set bias_start = 5n', 'set bias_stop = 6n',
+        f'if {error_ratio} > 1', *(f'  {command}' for command in retry), 'end',
+        # Only emit a transient bias after its windows agree.
+        f'if {error_ratio} <= 1',
+        '  meas tran bias avg draw from=$bias_start to=$bias_stop',
+        f'  meas tran low min v({output}) from=$bias_start to=$bias_stop',
+        f'  meas tran high max v({output}) from=$bias_start to=$bias_stop',
+        'else', '  echo Static leakage did not converge', 'end',
+        write_wave, 'quit', '.endc', '.end', '',
     ]
     return '\n'.join(lines)
 
 
-def static(folder, binary, name, spec, corner, before, q0):
-    stimulus = static_deck(name, spec, corner, before, q0)
+def static(folder, binary, name, spec, corner, before, q0, *, selected=None):
+    stimulus = static_deck(name, spec, corner, before, q0, selected=selected)
     log, waveform, seconds = capture(folder, binary, stimulus)
+    if 'Static leakage did not converge' in log:
+        raise ValueError('Static leakage did not converge')
     pairs = re.findall(r'(?m)^\s*(bias|low|high)\s*=\s*(\S+)', log)
     values = {key: float(value) for key, value in pairs}
     if len(pairs) != 3 or values.keys() != {'bias', 'low', 'high'} or not all(

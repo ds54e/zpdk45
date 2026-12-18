@@ -202,7 +202,7 @@ def draw_cells(db, layout, top, plan):
                     net = bindings[name]
                     endpoints[net].append((layer, accesses[name].transformed(xf)))
                     if net in ROUTED and len(endpoints[net]) != 1: continue
-                    label = netlist_ref.hierarchy_name((), net) if net in ROUTED else net
+                    label = net
                 else:
                     label = netlist_ref.hierarchy_name((instance.lower(),), name)
                 top.shapes(layout.layer(layer, purpose)).insert(db.Text(label, point.x, point.y))
@@ -334,8 +334,7 @@ def audit_v22_pillars(work, supplied=None):
     inputs = Inputs()
     plan, grid, spans = fixture(inputs)
     geometry_record(plan, grid, spans, inputs)
-    widths = {profile: rail.profile_rail_width(profile) * inputs.dbu_nm
-              for profile in ('mirrored_70nm', 'full_140nm')}
+    widths = {profile: rail.profile_rail_width(profile) * inputs.dbu_nm for profile in ('mirrored_70nm', 'full_140nm')}
     if widths != {'mirrored_70nm': 70, 'full_140nm': 140} or pdn.SITE != PROFILE or mirrored.PROFILE != PROFILE:
         raise REGRESSION('Mirrored rail profile changed')
     if (pdn.IR_LIMITS != {'total_ir_drop_pct': 2.5} or pdn.EM_LIMITS != {'max_m1_current_density_ma_per_um': 1.0,

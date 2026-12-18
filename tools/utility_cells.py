@@ -21,7 +21,8 @@ import re
 import subprocess
 
 from checks.common import single_thread_env
-from generators.digital.stdcells import architecture, gds, junction, rail
+from generators.digital.platform.choices import STRAP_OFFSET_ROWS, STRAP_PITCH_ROWS, STRAP_SPACING_ROWS, STRAP_WIDTHS
+from generators.digital.stdcells import architecture, gds, junction, lef, rail
 from generators.digital.stdcells import generate as stdcells
 from generators.klayout.manifest import check_version, executable, validate_manifest
 from generators.pcells import dio_np
@@ -226,18 +227,27 @@ class _Layout:
         """Interval-pack horizontal M3 buses, with one M2 column per contact."""
         m3 = self.r('METAL3.1')
         enc = self.r('METAL3.4')
-        step = m3 + self.r('METAL3.2')
-        tracks = [[] for _ in range(int(self.height // step) - 1)]
+        spacing = self.r('METAL3.2')
+        step = m3 + spacing
+        # Project both PDN stripes into each row phase and its reflection.
+        stripe_width = STRAP_WIDTHS * m3
+        first = self.height * Fraction(str(STRAP_OFFSET_ROWS[0]))
+        second = first + stripe_width + STRAP_SPACING_ROWS * self.height
+        centers = [center for row_y in range(0, STRAP_PITCH_ROWS * self.height, self.height)
+                   for stripe in (first, second)
+                   for center in (stripe - row_y, self.height - (stripe - row_y))]
+        clearance = stripe_width / 2 + spacing
+        tracks = {y: [] for y in range(int(step), int(self.height - step) + 1, int(step))
+                  if all(y + m3 <= center - clearance or y >= center + clearance for center in centers)}
         for net, terminals in self.terminals.items():
             left = min(x for x, _ in terminals) - enc
             right = max(x for x, _ in terminals) + self.r('VIA2.1') + enc
-            for index, occupied in enumerate(tracks, 1):
-                if all(right + self.r('METAL3.2') <= a or b + self.r('METAL3.2') <= left for a, b in occupied):
+            for y, occupied in tracks.items():
+                if all(right + spacing <= a or b + spacing <= left for a, b in occupied):
                     occupied.append((left, right))
                     break
             else:
                 raise ValueError(f'No routing track for {net}')
-            y = index * step
             bus = left, y, right, y + m3
             self.add('metal3', bus)
             self.label('metal3', net, bus, pin=net in ports)
@@ -312,6 +322,12 @@ class _Layout:
                     self.r('VIA1.1') + self.r('VIA1.2'), self.r('VIA2.1') + self.r('VIA2.2'),
                     self.cut + 2 * self.m1_contact + self.r('METAL1.2'))
         gap = max(self.r('ACTIVE.2'), self.r('POLY.6'), pitch)
+        if name == 'ICG_X2':
+            # The facing columns also have the contact width and both active
+            # enclosures between them. Keep one full Metal1 spacing between pads.
+            enclosure = max(self.m1_contact, self.r('METAL1.4'))
+            gap = max(self.r('ACTIVE.2'), self.r('POLY.6'),
+                      pitch - self.cut - 2 * self.border, self.r('METAL1.2') + 2 * enclosure)
         x = 2 * self.site
         active_margin = self.r('ACTIVE.3')
         p_active = []
@@ -447,12 +463,72 @@ def build_utility_cell(name, *, rail_profile=rail.DEFAULT_RAIL_PROFILE):
     return _build(name, rail_profile)
 
 
+def utility_cell_lef(cell):
+    """Expose the GDS pin markers and obstruct the remaining drawn metal."""
+    inputs = Inputs()
+    arch = architecture.load()
+    scale = inputs.dbu_nm / 1000
+    site = lef.SITE if cell.rail_profile == rail.DEFAULT_RAIL_PROFILE else cell.rail_profile
+
+    def rect(bounds):
+        return '      RECT ' + ' '.join(junction.decimal(v * scale) for v in bounds) + ' ;'
+
+    pins, obstacles = {}, {}
+    for layer in ('metal1', 'metal2', 'metal3'):
+        entry = inputs.layers[layer]
+        number, purposes = entry['gds_layer'], entry['purposes']
+        metal = [lef.box(r) for r in cell.rectangles if (r.layer, r.datatype) == (number, purposes['drawing'])]
+        labels = [(name, x, y) for l, datatype, name, x, y in cell.labels
+                  if (l, datatype) == (number, purposes['label'])]
+        access = []
+        for pin in cell.pins:
+            if (pin.layer, pin.datatype) != (number, purposes['pin']):
+                continue
+            bounds = lef.box(pin)
+            names = [name for name, x, y in labels if pin.x1 < x < pin.x2 and pin.y1 < y < pin.y2]
+            if len(names) != 1 or names[0] in pins or lef.difference([bounds], metal):
+                raise ValueError(f'{cell.name}: invalid LEF pin geometry on {layer}')
+            pins[names[0]] = layer, bounds
+            access.append(bounds)
+        obstacles[layer] = sorted(set(lef.difference(metal, access)))
+    if pins.keys() != set(cell.ports):
+        raise ValueError(f'{cell.name}: missing or unexpected LEF pins')
+
+    kind = ' ANTENNACELL' if cell.name == 'ANTENNA_X1' else ''
+    lines = ['# Project-generated predictive utility cell abstract.', 'VERSION 5.8 ;',
+             'BUSBITCHARS "[]" ;', 'DIVIDERCHAR "/" ;',
+             'UNITS', f'  DATABASE MICRONS {int(1 / scale)} ;', 'END UNITS',
+             f'SITE {site}', '  CLASS CORE ;', '  SYMMETRY X Y ;',
+             f'  SIZE {junction.decimal(Fraction(str(arch["site_pitch_nm"])) / 1000)} BY '
+             f'{junction.decimal(cell.height * scale)} ;', f'END {site}',
+             f'MACRO {cell.name}', f'  CLASS CORE{kind} ;', '  ORIGIN 0 0 ;',
+             f'  SIZE {junction.decimal(cell.width * scale)} BY {junction.decimal(cell.height * scale)} ;',
+             '  SYMMETRY X Y ;', f'  SITE {site} ;']
+    for name in cell.ports:
+        layer, bounds = pins[name]
+        use = {'VDD': 'POWER', 'VSS': 'GROUND'}.get(name, 'SIGNAL')
+        direction = 'INOUT' if name in SUPPLIES else 'OUTPUT' if name in ('Y', 'GCK') else 'INPUT'
+        lines += [f'  PIN {name}', f'    DIRECTION {direction} ;', f'    USE {use} ;']
+        if name in SUPPLIES:
+            lines.append('    SHAPE ABUTMENT ;')
+        lines += ['    PORT', f'      LAYER {layer} ;', rect(bounds), '    END', f'  END {name}']
+    if any(obstacles.values()):
+        lines.append('  OBS')
+        for layer, rectangles in obstacles.items():
+            if rectangles:
+                lines.extend([f'    LAYER {layer} ;', *map(rect, rectangles)])
+        lines.append('  END')
+    return '\n'.join([*lines, f'END {cell.name}', 'END LIBRARY', ''])
+
+
 def write_utility_cell(cell, directory):
-    """Write deterministic .gds and .cdl views to a caller-owned directory."""
+    """Write deterministic GDS, CDL and LEF views to a caller-owned directory."""
     layout = Path(directory) / (cell.name + '.gds')
     netlist = layout.with_suffix('.cdl')
+    abstract = utility_cell_lef(cell)
     gds.write_gds(cell, layout)
     netlist.write_text(cell.cdl, encoding='ascii')
+    layout.with_suffix('.lef').write_text(abstract, encoding='ascii')
     return layout, netlist
 
 

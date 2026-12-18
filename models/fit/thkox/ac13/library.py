@@ -15,7 +15,7 @@ from models.fit.thkox.inputs import contract
 from models.fit.thkox.ac13 import inputs, records
 
 
-def wrapper(polarity, root, parameters):
+def wrapper(polarity, root, parameters, *, kit_version=None):
     device = contract(polarity, root=root)
     params = specifications(device, root)
     width, length = params['W'], params['L']
@@ -33,7 +33,9 @@ def wrapper(polarity, root, parameters):
         'nf': f"nf != {params['NF']['min']}",
         'm': f"m != {params['M']['min']}",
     }
-    lines = [f".subckt {name} {pins} w={width['min']*nm} l={length['min']*nm} "
+    w, l = (-1, -1) if kit_version is not None and kit_version >= (6, 0) else (
+        width['min'] * nm, length['min'] * nm)
+    lines = [f".subckt {name} {pins} w={w} l={l} "
              f"nf={params['NF']['min']} m={params['M']['min']}",
              f".model {model} {device['polarity']} (", '+ level=54', '+ version=4.8']
     lines.extend(f'+ {k}={v:.17g}' for k, v in sorted(parameters.items()))
@@ -45,7 +47,7 @@ def wrapper(polarity, root, parameters):
     return lines
 
 
-def render(root=inputs.ROOT):
+def render(root=inputs.ROOT, *, kit_version=None):
     fits = {p: records.verified(p, root) for p in 'np'}
     # REUSE-IgnoreStart
     lines = ['* /* SPDX-FileCopyrightText: 2026 The ZPDK45 contributors */',
@@ -53,7 +55,7 @@ def render(root=inputs.ROOT):
              '* Typical thick-oxide loaded AC and nominal DC', '.lib tt', '.options wnflag=1']
     # REUSE-IgnoreEnd
     for p, fit in fits.items():
-        lines.extend(wrapper(p, root, fit['chosen']['parameters']))
+        lines.extend(wrapper(p, root, fit['chosen']['parameters'], kit_version=kit_version))
     return ('\n'.join([*lines, '.endl tt', ''])).encode('ascii')
 
 

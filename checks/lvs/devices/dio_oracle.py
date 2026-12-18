@@ -20,8 +20,15 @@ def components(rectangles):
     return result
 
 
-def touch(a,b):
-    return max(a[0],b[0]) <= min(a[2],b[2]) and max(a[1],b[1]) <= min(a[3],b[3])
+def touch(a, b):
+    """Same-layer rectangles join across a shared edge or area."""
+    x = min(a[2], b[2]) - max(a[0], b[0])
+    y = min(a[3], b[3]) - max(a[1], b[1])
+    return (x > 0 and y >= 0) or (x >= 0 and y > 0)
+
+
+def overlap(a, b):
+    return max(a[0], b[0]) < min(a[2], b[2]) and max(a[1], b[1]) < min(a[3], b[3])
 
 
 def covered(group, material):
@@ -74,13 +81,17 @@ def extracted(rectangles,labels=()):
     def join(a,b):parent[root(a)]=root(b)
     for a,(la,ra) in enumerate(nodes):
         for b,(lb,rb) in enumerate(nodes[:a]):
-            if not touch(ra,rb):continue
-            same=la==lb
+            if la == lb:
+                if touch(ra, rb):
+                    join(a, b)
+                continue
+            if not overlap(ra, rb):
+                continue
             cut={la,lb} in ({'active','contact'},{'metal1','contact'})
             body=False
             for group,well in taps:
                 if {la,lb}=={'active',well} and ((ra in group if la=='active' else rb in group)):body=True
-            if same or cut or body:join(a,b)
+            if cut or body:join(a,b)
     netnames={}
     for layer,text,x,y in labels:
         touched={root(n) for n,(l,r) in enumerate(nodes) if l==layer and r[0]<=x<=r[2] and r[1]<=y<=r[3]}

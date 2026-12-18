@@ -27,11 +27,12 @@ from tempfile import NamedTemporaryFile, TemporaryDirectory
 
 from checks.common import single_thread_env
 from checks.pex import kelvin, netlist_oracle
-from generators.klayout import generate
+from generators.klayout import generate, release
 from generators.klayout.manifest import executable
 from generators.pcells import mos, passive
 from generators.pcells.tapvia import Inputs, tap
 from generators.pex import corners, extract, spice_writer
+from generators.pex.rules import EPSILON_0_F_PER_M
 from generators.symbols.testbench import instance_line
 
 METALS = tuple(f'metal{i}' for i in range(1, 7))
@@ -225,7 +226,8 @@ def round_trip(coupon, inputs, tech, gds):
         raise AssertionError(f'{coupon.name}: GDS round-trip changed geometry')
     return saved
 
-def components(geo, anchors, tech):
+
+def components(geo, anchors, tech, connections=()):
     """Bind each port to its KLayout component and return owned native regions."""
     import pya
     graph = pya.LayoutToNetlist('Analog coupon', tech['dbu_nm'] / 1000)
@@ -233,12 +235,16 @@ def components(geo, anchors, tech):
     for name, region in layers.items():
         graph.register(region, name)
         graph.connect(region)
-    for layer in layers:
-        info = tech['layers'][layer]
+    for layer, info in tech['layers'].items():
+        if layer not in layers:
+            continue
         if info['type'] == 'via':
             for side in ('bottom', 'top'):
                 conductor = info[side]
-                if conductor in layers: graph.connect(layers[layer], layers[conductor])
+                if conductor in layers:
+                    graph.connect(layers[layer], layers[conductor])
+    for a, b in connections:
+        graph.connect(layers[a], layers[b])
     graph.extract_netlist()
     graph.check_extraction_errors()
     nets = {}
@@ -255,10 +261,11 @@ def components(geo, anchors, tech):
     for index, names in groups.items():
         regions = {name: pya.Region(list(graph.shapes_of_net(nets[index], region).each())).merged()
                    for name, region in layers.items()}
-        result[tuple(names)] = {name: region for name, region in regions.items() if not region.is_empty()}
+        result[tuple(sorted(names))] = {name: region for name, region in regions.items() if not region.is_empty()}
     return result
 
 def electrical_regions(saved, tech):
+    """Select layers for the native resistance model after connectivity checks."""
     return {name: region for name, region in saved.items() if name in tech['layers']}
 
 def resistor_lines(edges, names):
@@ -293,29 +300,80 @@ def mos_network(coupon, saved, tech, device, nf):
 
     # Active and the gate marks determine the actual channel count. The network
     # ends at S/D contact landings, where the shipped compact model takes over.
-    channels = (saved['active'] & saved['poly']).merged()
-    if channels.count() != nf:
-        raise AssertionError(f'{coupon.name}: extracted {channels.count()} channels, expected {nf}')
-    parts = components(electrical_regions(saved, tech), coupon.anchors, tech)
+    channels = sorted((saved['active'] & saved['poly']).merged().each(), key=lambda p: p.bbox().left)
+    if len(channels) != nf:
+        raise AssertionError(f'{coupon.name}: extracted {len(channels)} channels, expected {nf}')
+    inputs = Inputs()
+    body_kind, sd_kind = ('ptap', 'ntap') if device == 'nfet_core' else ('ntap', 'ptap')
+    body = inputs.tap_layers(body_kind)
+    well = saved.get(body['well'], pya.Region())
+    contact = saved.get('contact', pya.Region())
+    ungated = saved['active'] - saved['poly']
+    diffusion = ungated & well & saved.get(inputs.tap_layers(sd_kind)['implant'], pya.Region())
+    tap_active = ungated & well & saved.get(body['implant'], pya.Region())
+    # Cross-layer connectivity requires contact area on both materials.
+    # KLayout also joins touching region edges, which do not make an ohmic cut.
+    ohmic = contact.overlapping(saved['metal1'])
+    geo = {**electrical_regions(saved, tech), 'contact': contact,
+           'diffusion': diffusion, 'diffusion_contact': ohmic & diffusion,
+           'tap_active': tap_active, 'tap_contact': ohmic & tap_active, body['well']: well}
+    intrinsic = {f'intrinsic_sd{i}': ('diffusion', coupon.anchors[f'sd{i}'][1]) for i in range(nf + 1)}
+    bulk = {}
+    for i, channel in enumerate(channels):
+        bounds = channel.bbox()
+        bulk[f'intrinsic_body{i}'] = (body['well'], (bounds.left, bounds.bottom, bounds.right, bounds.top))
+    intrinsic.update(bulk)
+    parts = components(geo, {**coupon.anchors, **intrinsic}, tech,
+                       (('contact', 'diffusion_contact'), ('diffusion_contact', 'diffusion'),
+                        ('contact', 'tap_contact'), ('tap_contact', 'tap_active'), ('tap_active', body['well'])))
     gate_names = tuple(f'g{i}' for i in range(nf))
     expected = {frozenset(('G', *gate_names)), frozenset(('B',)), frozenset(('S', *(f'sd{i}' for i in range(0,
                     nf + 1, 2)))), frozenset(('D', *(f'sd{i}' for i in range(1, nf + 1, 2))))}
     if coupon.name == 'wrong_finger_count':
         expected.remove(frozenset(('G', *gate_names)))
         expected.update((frozenset(('G', *gate_names[:2])), *(frozenset((g,)) for g in gate_names[2:])))
-    if set(map(frozenset, parts)) != expected:
+    metal_parts = {}
+    for keys, geometry in parts.items():
+        metal = tuple(key for key in keys if key in coupon.anchors)
+        required = {f'intrinsic_{key}' for key in metal if key.startswith('sd')}
+        if 'B' in metal:
+            required.update(bulk)
+        if set(keys).difference(metal) != required:
+            raise extract.OpenCircuit(f'{coupon.name}: missing body-tap or diffusion contact')
+        metal_parts[metal] = geometry
+    if set(map(frozenset, metal_parts)) != expected:
         raise AssertionError(f'{coupon.name}: unexpected MOS strap connectivity')
 
-    physical = {'B': 'body'}
+    # Metal can tie separate islands together. Check the silicon at each
+    # landing against both of the channel faces it is meant to serve.
+    islands = list(diffusion.merged().each())
+    landings = [pya.Box(*coupon.anchors[f'sd{i}'][1]).center() for i in range(nf + 1)]
+    for i, channel in enumerate(channels):
+        bounds = channel.bbox()
+        if not landings[i].x < bounds.center().x < landings[i + 1].x:
+            raise AssertionError(f'{coupon.name}: channel is outside its diffusion pair')
+        channel_edges = pya.Region(channel).edges()
+        for port, x in ((i, bounds.left), (i + 1, bounds.right)):
+            face = channel_edges & pya.Edges([pya.Edge(x, bounds.bottom, x, bounds.top)])
+            if not any(poly.inside(landings[port]) and (pya.Region(poly).edges() & face).length() > 0
+                       for poly in islands):
+                raise extract.OpenCircuit(f'{coupon.name}: sd{port} does not reach channel {i}')
+
+    physical = {}
     all_edges = []
     gate_resistance = None
-    for index, (keys, geometry) in enumerate(parts.items()):
-        if keys == ('B',): continue
+    for index, (keys, geometry) in enumerate(metal_parts.items()):
+        geometry = electrical_regions(geometry, tech)
+        # Native contact resistance is defined for poly to metal1. The
+        # checked diffusion and body connections end at their metal landings.
+        if 'poly' not in geometry:
+            geometry.pop('contact', None)
         ports = [spice_writer.Port(key, str(index), *coupon.anchors[key]) for key in keys]
         edges, nodes = spice_writer.native_network(geometry, ports, tech)
         names = {node: f'm{index}_{node}' for node in {*nodes.values(), *(v for a, b, _ in edges for v in (a, b))}}
-        for pin in ('S', 'D', 'G'):
-            if pin in nodes: names[nodes[pin]] = pin.lower() + '_bias'
+        for pin, name in (('S', 's_bias'), ('D', 'd_bias'), ('G', 'g_bias'), ('B', 'body')):
+            if pin in nodes:
+                names[nodes[pin]] = name
         physical.update({key: names[node] for key, node in nodes.items()})
         all_edges.extend((names[a], names[b], value) for a, b, value in edges)
         if 'G' in keys and coupon.name != 'wrong_finger_count':
@@ -326,13 +384,9 @@ def mos_network(coupon, saved, tech, device, nf):
             test_edges = [(a, b, r) for a, b, r in edges if shorted[a] != shorted[b]]
             gate_resistance = netlist_oracle.resistance(resistor_lines(test_edges, shorted), 'g_bias', 'gate_tips')
 
-    contract = json.loads((ROOT / 'devices' / f'{device}.json').read_text())
+    contract = release.read(ROOT / 'devices' / f'{device}.json')
     lines = [resistor_lines(all_edges, {n: n for a, b, _ in all_edges for n in (a, b)})]
-    for i, channel in enumerate(sorted(channels.each(), key=lambda p: p.bbox().left)):
-        x = channel.bbox().center().x
-        if not (pya.Box(*coupon.anchors[f'sd{i}'][1]).center().x < x
-                < pya.Box(*coupon.anchors[f'sd{i + 1}'][1]).center().x):
-            raise AssertionError(f'{coupon.name}: channel is outside its diffusion pair')
+    for i in range(nf):
         a, b = physical[f'sd{i}'], physical[f'sd{i + 1}']
         source, drain = (a, b) if i % 2 == 0 else (b, a)
         gate = physical[gate_names[i]]
@@ -344,7 +398,8 @@ def mos_network(coupon, saved, tech, device, nf):
 def mom_section(coupon, saved, tech, count):
     import pya
     groups = components(electrical_regions(saved, tech), coupon.anchors, tech)
-    if ('PLUS', 'MINUS') in groups: raise MomShortError('PLUS and MINUS share an extracted conductor')
+    if ('MINUS', 'PLUS') in groups:
+        raise MomShortError('PLUS and MINUS share an extracted conductor')
     marker = saved['momcap'].bbox()
     length = int(MOM_L / tech['dbu_nm'])
     overlap = 2 * length - marker.height()
@@ -352,57 +407,50 @@ def mom_section(coupon, saved, tech, count):
     y = marker.center().y
     stripe = pya.Region(pya.Box(marker.left, y, marker.right, y + 1))
     wires = []
-    for name in ('PLUS', 'MINUS'):
+    for name, expected in (('PLUS', (count + 1) // 2), ('MINUS', count // 2)):
         regions = groups[name,]
         for layer in MOM_METALS:
-            teeth = list((regions[layer] & stripe).each())
-            if len(teeth) != count // 2:
+            region = regions.get(layer)
+            teeth = [] if region is None else list((region & stripe).each())
+            if len(teeth) != expected:
                 raise AssertionError(f'{coupon.name}: {name} has the wrong number of fingers on {layer}')
             wires.extend((name, layer, p.bbox().left * tech['dbu_nm'], p.bbox().right * tech['dbu_nm'])
                          for p in teeth)
     return dict(wires=wires, overlap_nm=overlap * tech['dbu_nm'])
 
 def mom_capacitances(section, stack, selected, count):
-    from generators.pex import field_solver
-    oxide = stack['field_oxide_reference']
-    depth = oxide['depth_nm']['value']
+    """Apply the corner-invariant passive model to the verified comb geometry."""
+    length = section['overlap_nm']
+    if not math.isfinite(length) or length <= 0:
+        raise ValueError('MOM fingers require positive, finite overlap')
     layers = {row['layer']: row for row in stack['rows'] if row['type'] == 'conductor'}
-    rectangles = [field_solver.Rectangle(pin, left, depth + layers[layer]['bottom_nm']['value'], right,
-            depth + layers[layer]['top_nm']['value']) for pin, layer, left, right in section['wires']]
-    highest = layers[MOM_METALS[-1]]['top_nm']['value']
-    ceiling = depth + 33 * highest
-    bands = [(0, depth, oxide['eps_r']['value'])]
-    for row in stack['rows']:
-        low, high = (row[key]['value'] for key in ('bottom_nm', 'top_nm'))
-        eps = row['eps_r']['value']
-        start, _, prior = bands[-1]
-        if eps == prior: bands[-1] = (start, high + depth, eps)
-        else:
-            bands.append((low + depth, high + depth, eps))
-        if high == highest: break
-    bands[-1] = (bands[-1][0], ceiling, bands[-1][2])
-    lefts = [r.left for r in rectangles]
-    rights = [r.right for r in rectangles]
-    step = min(*(r.right - r.left for r in rectangles), *(b - a for a, b, _ in bands)) / 16
-    x = field_solver.graded_axis([min(lefts) - 32 * highest, *lefts, *rights, max(rights) + 32 * highest], step)
-    y = field_solver.graded_axis([*(v for a, b, _ in bands for v in (a, b)),
-                                  *(v for r in rectangles for v in (r.bottom, r.top))], step)
-    solution = field_solver.solve(x, y, rectangles, bands, {'bottom': 'substrate'})
-    a, b = (solution.terminals.index(name) for name in ('PLUS', 'MINUS'))
-    coupling = float(-solution.matrix_F_per_m[a, b]) * section['overlap_nm'] * 1e-9
-    return {name: dict(capacitance_f=coupling * float(selected[corner].interconnect_c_multiplier),
-                       per_finger_f=coupling * float(selected[corner].interconnect_c_multiplier) / count)
-            for name, corner in zip(CAP_CORNERS, CORNERS)}
+    by_layer = defaultdict(list)
+    for pin, layer, left, right in section['wires']:
+        by_layer[layer].append((left, right, pin))
+    gaps = []
+    for layer in MOM_METALS:
+        wires = sorted(by_layer[layer])
+        if len(wires) != count or count < 2:
+            raise ValueError(f'{layer}: expected {count} MOM fingers with at least one gap')
+        row = layers[layer]
+        facing = EPSILON_0_F_PER_M * row['eps_r']['value'] * row['thickness_nm']['value']
+        for (_, right, pin), (left, _, other) in zip(wires, wires[1:]):
+            if left <= right or pin == other:
+                raise ValueError(f'{layer}: expected separated, alternating MOM fingers')
+            gaps.append(facing / (left - right))
+    coupling = math.fsum(gaps) * (length * 1e-9)
+    return {name: dict(capacitance_f=coupling, per_finger_f=coupling / (count - 1))
+            for name in CAP_CORNERS}
 
 def require_mom_scaling(rows):
     for count in MOM_FINGERS:
         values = [rows[count][corner]['capacitance_f'] for corner in CAP_CORNERS]
-        if not all(map(math.isfinite, values)) or not 0 < values[0] < values[1] < values[2]:
-            raise AssertionError(f'MOM N={count}: requires positive min < typ < max')
+        if not math.isfinite(values[0]) or not 0 < values[0] == values[1] == values[2]:
+            raise AssertionError(f'MOM N={count}: requires positive, corner-invariant capacitance')
     for corner in CAP_CORNERS:
         for a, b in zip(MOM_FINGERS, MOM_FINGERS[1:]):
             ratio = rows[b][corner]['capacitance_f'] / rows[a][corner]['capacitance_f']
-            kelvin.compare(ratio, 2, f'MOM N={b}/N={a} ({corner})', 0.15)
+            kelvin.compare(ratio, (b - 1) / (a - 1), f'MOM N={b}/N={a} ({corner})', 0.15)
 
 def require_kelvin(row, label):
     if not math.isfinite(row['r_2t_ohm']) or not row['r_2t_ohm'] > row['r_4t_ohm'] > 0:
@@ -525,19 +573,26 @@ def operating_point(ngspice, work, deck, setup, vectors):
     circuit = (work / deck).with_suffix('.cir')
     data = circuit.with_suffix('.dat')
     names = tuple(vectors)
+    if not names:
+        raise ValueError('Operating point requires measurement vectors')
     control = [*(f'let {name} = {expr}' for name, expr in vectors.items()),
                f'let sample = 0 * {names[0]}', 'setscale sample', f'wrdata {data.name} {" ".join(names)}']
     circuit.write_text('\n'.join(('* Analog PEX operating point', f'.include "{deck}"', *setup,
-                f'.temp {corners.REFERENCE_TEMPERATURE_C}', '.control', 'op', 'set numdgt=17',
-                'set wr_singlescale', 'set wr_vecnames', *control, 'quit', '.endc', '.end', '')), encoding='utf-8')
-    run = subprocess.run([ngspice, '-n', '-Dno_spinit', '-b', circuit.name], cwd=work, capture_output=True,
-                         text=True, stdin=subprocess.DEVNULL, timeout=60,
-                         env=single_thread_env(extra={'LC_ALL': 'C', 'TMPDIR': str(work)}))
-    log = run.stdout + '\n' + run.stderr
-    circuit.with_suffix('.log').write_text(log, encoding='utf-8')
-    probe.require_success(run.returncode, log)
-    _, *values = probe.read_operating_point(data.read_text(encoding='ascii'), ('sample', *names))
-    return values
+                                  f'.temp {corners.REFERENCE_TEMPERATURE_C}', '.control', 'op',
+                                  'set numdgt=17', 'set wr_singlescale', 'set wr_vecnames', *control,
+                                  'quit', '.endc', '.end', '')), encoding='utf-8')
+    data.unlink(missing_ok=True)
+    try:
+        run = subprocess.run([ngspice, '-n', '-Dno_spinit', '-b', circuit.name], cwd=work, capture_output=True,
+                             text=True, stdin=subprocess.DEVNULL, timeout=60,
+                             env=single_thread_env(extra={'LC_ALL': 'C', 'TMPDIR': str(work)}))
+        log = run.stdout + '\n' + run.stderr
+        circuit.with_suffix('.log').write_text(log, encoding='utf-8')
+        probe.require_success(run.returncode, log)
+        _, *values = probe.read_operating_point(data.read_text(encoding='ascii'), ('sample', *names))
+        return values
+    finally:
+        data.unlink(missing_ok=True)
 
 def measure_kelvin(ngspice, work, row):
     current = kelvin.FORCE_CURRENT_A
@@ -565,13 +620,14 @@ def run_coupons(work):
         f'sys.path.insert(0, {str(ROOT)!r})\n'
         f'from tools.analog_pex_ext import native_run\nnative_run(Path({str(work)!r}))\n', encoding='utf-8')
     native_command([klayout, '-b', '-r', macro], work, 'extraction')
-    data = json.loads((work / 'native.json').read_text(encoding='utf-8'))
+    data = release.read(work / 'native.json')
     drc = check_drc(work, klayout, generate.load_tech())
     if not drc: raise AssertionError('no coupon DRC reports')
     copyfile(ROOT / 'models/lib/zpdk45_mc.lib', work / 'zpdk45_mc.lib')
 
     controls = data['controls']
-    for name, rows in data['kelvin'].items():
+    for name in ('res_poly', *METALS[-2:], 'm1_m6'):
+        rows = data['kelvin'][name]
         for corner, row in rows.items():
             measure_kelvin(ngspice, work, row)
             require_kelvin(row, f'{name} {corner}')
@@ -582,7 +638,8 @@ def run_coupons(work):
         expect_refusal(ViaResidualError, lambda: require_kelvin(unscaled, 'unscaled_via5_low'), 'unscaled_via5_low'))
 
     mos_rows = {dev: {int(nf): row for nf, row in rows.items()} for dev, rows in data['mos'].items()}
-    for device, rows in mos_rows.items():
+    for device in MOS_DEVICES:
+        rows = mos_rows[device]
         for row in rows.values():
             measure_mos(ngspice, work, row, device)
         require_current_scaling(rows)

@@ -4,7 +4,6 @@
 import json
 import os
 from pathlib import Path
-import resource
 import signal
 import subprocess
 
@@ -34,6 +33,10 @@ def check_peak(section, key, peak, limit):
         raise GuardReached(section, key, peak, limit)
 
 
+def resident_bytes(fields):
+    return next((int(line.split()[1])*1024 for line in fields if line.startswith('VmRSS:')), 0)
+
+
 def obtain(directory, activity, item):
     """Publish the executing section before entering native sparse factorization."""
     from generators.pex import complete_order
@@ -44,9 +47,10 @@ def obtain(directory, activity, item):
         staging.write_text(json.dumps([name,key]))
         staging.replace(active)
     try:
-        check_peak(name, key, resource.getrusage(resource.RUSAGE_SELF).ru_maxrss*1024, PROCESS_LIMIT)
+        status = Path('/proc/self/status')
+        check_peak(name, key, resident_bytes(status.read_text().splitlines()), PROCESS_LIMIT)
         result = complete_order.obtain(directory, (key, mesh))
-        check_peak(name, key, resource.getrusage(resource.RUSAGE_SELF).ru_maxrss*1024, PROCESS_LIMIT)
+        check_peak(name, key, resident_bytes(status.read_text().splitlines()), PROCESS_LIMIT)
         return result
     except (MemoryError, RuntimeError) as exc:
         if isinstance(exc, RuntimeError) and 'memory' not in str(exc).lower():
@@ -75,9 +79,8 @@ def monitored_run(argv, folder, activity, env, cwd):
                 parent = next((int(v.split()[1]) for v in fields if v.startswith('PPid:')), None)
                 if pid != child.pid and parent != child.pid:
                     continue
-                peak = next((int(v.split()[1])*1024 for v in fields if v.startswith('VmHWM:')),0)
                 try:
-                    check_peak(section, key, peak, PROCESS_LIMIT)
+                    check_peak(section, key, resident_bytes(fields), PROCESS_LIMIT)
                 except GuardReached:
                     # Terminate this invocation and its pool before replanning.
                     # The committed store entries remain valid after termination.

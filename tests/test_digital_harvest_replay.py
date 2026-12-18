@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Harvest replay: deduplication, the fail-closed controls, bounded reading and refused paths."""
 import gzip
+from hashlib import sha256
 import os
 from pathlib import Path
 import tempfile
@@ -10,7 +11,7 @@ from unittest.mock import patch
 
 from checks import run_all
 from checks.digital import harvest_replay as replay
-from checks.probes import sta_audit
+from checks.probes import hvt_lvf_gate as gate, sta_audit
 from tests.test_sta_audit_lvf_si import CONSTRAINT_LVF, LVF, ROWS
 
 
@@ -124,23 +125,45 @@ class HarvestReplayTest(unittest.TestCase):
             self.put(index, 'a.json', receipt(f'{index}-lvf', vt_family='svt', mc_formula_id=formula))
         self.assert_fails('zero_quarantined_hvt_lvf', hvt_lvf_count=0, hvt_lvf_quarantined_count=1)
 
+    def test_consumer_gate_identifies_hvt_in_both_releases(self):
+        self.put(0, 'a.json', receipt('run-1', consumer_gate='B1-B3 HVT LVF dual-formula gate', corner='ss',
+                                     mc_formula_id='F1', metrics=dict(sigma_ps=1, waveform_bytes_retained=0)))
+        for allow in (False, True):
+            with self.subTest(allow):
+                summary = replay.replay([str(self.dirs[0])], allow_hvt_lvf=allow)
+                metrics = summary['metrics']
+                self.assertEqual((summary['verdict'], metrics['hvt_lvf_count'], metrics['hvt_lvf_quarantined_count']),
+                                 ('FAIL', 1, 1))
+
     def test_an_allowed_hvt_batch_needs_the_tt_corner_and_one_formula(self):
         def outcome(*batch):
             for index, fields in enumerate(batch):
                 self.put(0, f'{index}.json', receipt(**dict(case_id=f'{index}-lvf') | fields))
             summary = replay.replay([str(self.dirs[0])], allow_hvt_lvf=True)
-            return summary['verdict'], [c['control_id'] for c in summary['negative_controls'] if not c['passed']]
+            return (summary['verdict'], summary['metrics']['hvt_lvf_quarantined_count'],
+                    [c['control_id'] for c in summary['negative_controls'] if not c['passed']])
 
-        good = dict(vt_family='hvt', corner='tt', mc_formula_id='F1')
-        refused = ('FAIL', ['zero_quarantined_hvt_lvf'])
+        declared = dict(vt_family='hvt', corner='tt', mc_formula_id='F1',
+                        b1b3_gate_verdict='PASS', sensitivity_vt_family='hvt')
+        card = sha256(gate.TT_MODEL_CARD.read_bytes()).hexdigest()
+        sensitivity = dict(vt_family='hvt', corner='tt', model_card_sha256=card)
+        good = dict(declared, stages=dict.fromkeys(('b1', 'b2', 'b3', 'provenance'), 'PASS'),
+                    identity=dict(expanded_model_sha256=card,
+                                  sensitivity_json_sha256=sha256(replay.canonical_json(sensitivity)).hexdigest()),
+                    sensitivity_record=sensitivity, metrics=dict(waveform_bytes_retained=0, arrival_delta_ps=1),
+                    negative_controls=[dict(control_id='all_zero_sigma_table', expected='FAIL', observed='FAIL', passed=True)])
+        refused = ('FAIL', 1, ['zero_quarantined_hvt_lvf'])
         svt, one = dict(vt_family='svt', corner='tt'), dict(vt_family='svt', corner='tt', mc_formula_id='F1')
         for other in (good | dict(pvt_corner='tt_1p00V_27C'), one, dict(case_id='inv-delay')):
-            self.assertEqual(outcome(good, other), ('PASS', []), other)
+            self.assertEqual(outcome(good, other), ('PASS', 0, []), other)
         for pair in ((one, one | dict(mc_formula_id='F2')), (good, svt),
+                     (good, declared),
                      (good, one | dict(rows=[dict(mc_formula_id='F2')])),
                      (good, good | dict(rows=[dict(corner='ss')])), (good, dict(vt_family='hvt', rows=[good]))):
             self.assertEqual(outcome(*pair), refused, pair)
-        for other in (good | dict(mc_formula_id='F2'), dict(mc_formula_id='F2'), good | dict(mc_formula_id=' '),
+        # A blank formula fails the receipt and also conflicts with F1 in the batch.
+        self.assertEqual(outcome(good, good | dict(mc_formula_id=' ')), ('FAIL', 2, refused[2]))
+        for other in (good | dict(mc_formula_id='F2'), dict(mc_formula_id='F2'),
                       dict(vt_flavor='hvt', corner='tt'), good | dict(corner='ss'),
                       good | dict(pvt_corner='ss_0p90V_125C'), dict(vt_flavor='hvt', mc_formula_id='F1')):
             self.assertEqual(outcome(good, other), refused, other)

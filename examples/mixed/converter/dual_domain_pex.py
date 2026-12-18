@@ -57,9 +57,10 @@ if sys.version_info >= (3, 12):
     ACTIVE = tuple(name for name in routed_prototype.INVENTORY if name != 'IO_BIDIR_IO')
 
 NUMBER = r'[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?'
-SCALE = {'': 1., 'f': 1e-15, 'p': 1e-12, 'n': 1e-9, 'u': 1e-6, 'm': 1e-3,
-         'k': 1e3, 'meg': 1e6, 'g': 1e9, 't': 1e12}
-SPICE_VALUE = re.compile(rf'({NUMBER})(meg|[fpnumkgt])?(?:ohms?|farads?|f)?$', re.I)
+SCALE = {'': 1., 'k': 1e3, 'meg': 1e6, 'g': 1e9, 't': 1e12}
+SUBUNIT_DIVISOR = {'f': 1e15, 'p': 1e12, 'n': 1e9, 'u': 1e6, 'm': 1e3}
+SPICE_VALUE = {kind: re.compile(rf'({NUMBER})(meg|[fpnumkgt])?(?:{unit})?', re.I)
+               for kind, unit in (('r', 'ohms?'), ('c', 'farads?|f'))}
 
 class PhysicalError(AssertionError):
     """An open, short or parasitic reconciliation failure."""
@@ -84,8 +85,7 @@ def definitions(text):
     return circuits
 
 def block(name, pins, body):
-    return '\n'.join((f'.subckt {name} ' + ' '.join(pins),
-                      *(' '.join(words) for words in body), f'.ends {name}', ''))
+    return '\n'.join((f'.subckt {name} ' + ' '.join(pins), *map(' '.join, body), f'.ends {name}', ''))
 
 @dataclass(frozen=True)
 class Element:
@@ -93,54 +93,61 @@ class Element:
     a: str
     b: str
     value: float
+    model: tuple[str, ...] = ()
 
     @classmethod
     def read(cls, words):
-        name, a, b, token = words
-        match = SPICE_VALUE.fullmatch(token)
-        if not match: raise ValueError(f'{name}: invalid SPICE SI value {token}')
-        value = float(match[1]) * SCALE[(match[2] or '').lower()]
+        name, kind = (words[0], words[0][:1].lower()) if words else ('', '')
+        if kind not in SPICE_VALUE or len(words) not in ((4, 5) if kind == 'r' else (4,)):
+            raise ValueError(f'{name}: invalid resistor or capacitor card')
+        _, a, b, *model, token = words
+        match = SPICE_VALUE[kind].fullmatch(token)
+        if not match:
+            raise ValueError(f'{name}: invalid SPICE SI value {token}')
+        if kind == 'c' and token == match[1] + 'F' and 'e' in match[1].lower():
+            match = SPICE_VALUE[kind].fullmatch(match[1])
+        prefix = (match[2] or '').lower()
+        value = float(match[1]) * SCALE[(match[2] or '').lower()] if prefix in SCALE else (
+            float(match[1]) / SUBUNIT_DIVISOR[prefix])
         if not math.isfinite(value) or value <= 0 or a.casefold() == b.casefold():
             raise PhysicalError(f'{name}: nonpositive, nonfinite or coincident-node element')
-        return cls(name, a.casefold(), b.casefold(), value)
+        return cls(name, a.casefold(), b.casefold(), value, tuple(model))
 
     @property
     def pair(self):
         return tuple(sorted((self.a, self.b)))
 
 def elements(body):
-    resistors, capacitors, names, pairs = [], [], set(), set()
+    resistors, capacitors, names = [], {}, set()
     for words in body:
         name = words[0].casefold()
         if name in names: raise PhysicalError(f'Duplicate element {name}')
         names.add(name)
-        if name.startswith(('r', 'c')):
-            element = Element.read(words)
-            if name.startswith('r'): resistors.append(element)
-            else:
-                if element.pair in pairs: raise PhysicalError(f'Duplicate capacitor pair {element.pair}')
-                pairs.add(element.pair)
-                capacitors.append(element)
-    return resistors, capacitors
+        if name.startswith('r'):
+            resistors.append(Element.read(words))
+        elif name.startswith('c'):
+            cap = Element.read(words)
+            if cap.pair in capacitors:
+                raise PhysicalError(f'Duplicate capacitor pair {cap.pair}')
+            capacitors[cap.pair] = cap
+    return resistors, list(capacitors.values())
 
 def canonical_block(name, pins, body):
     """Order native wire nodes by weighted connectivity and device terminals."""
     resistors, caps = elements(body)
     calls = [words for words in body if words[0][0].lower() not in 'rc']
-    terminals = [(words, next((i-1 for i, word in enumerate(words) if '=' in word), len(words)-1))
-                 for words in calls]
+    terminals = [(words, next((i-1 for i, word in enumerate(words) if '=' in word or word.lower() == 'params:'),
+                              len(words)-1)) for words in calls]
     spellings = {pin.casefold(): pin for pin in pins}
     for words in body:
         if words[0][0].lower() in 'rc':
             for node in words[1:3]:
                 spellings.setdefault(node.casefold(), node)
     neighbors, bindings = defaultdict(list), defaultdict(list)
-    for kind, wires in (('r', resistors), ('c', caps)):
-        for wire in wires:
-            a, b = wire.pair
-            weight = kind + format(wire.value, '.12g')
-            neighbors[a].append((weight, b))
-            neighbors[b].append((weight, a))
+    for wire in resistors + caps:
+        weight = (wire.name[0].lower(), wire.model, format(wire.value, '.12g'))
+        neighbors[wire.a].append((weight, wire.b))
+        neighbors[wire.b].append((weight, wire.a))
     for words, end in terminals:
         for index, node in enumerate(words[1:end]):
             bindings[node.casefold()].append((words[0].casefold(), index))
@@ -153,15 +160,14 @@ def canonical_block(name, pins, body):
         return {node: order[key] for node, key in keys.items()}
 
     def serialize(order):
-        aliases = {node: f'px_0_{i}' for i, node in enumerate(order)}
-
+        aliases = spellings | {node: f'px_0_{i}' for i, node in enumerate(order)}
         def alias(node):
-            key = node.casefold()
-            return aliases.get(key, spellings.get(key, node))
+            return aliases.get(node.casefold(), node)
+
         cards = [[words[0], *(alias(node) for node in words[1:end]), *words[end:]] for words, end in terminals]
         for kind, wires in (('R', resistors), ('C', caps)):
-            rows = sorted((*sorted((alias(wire.a), alias(wire.b))), format(wire.value, '.12g')) for wire in wires)
-            cards.extend([f'{kind}{i}', a, b, value] for i, (a, b, value) in enumerate(rows))
+            rows = [(sorted((alias(w.a), alias(w.b))), w.model, format(w.value, '.12g')) for w in wires]
+            cards.extend([f'{kind}{i}', *nodes, *model, value] for i, (nodes, model, value) in enumerate(sorted(rows)))
         return block(name, pins, cards)
 
     def refine(colors, boundary):
@@ -183,23 +189,23 @@ def canonical_block(name, pins, body):
         remaining = set(colors) - singles.keys()
         components = []
         while remaining:
-            seed = remaining.pop()
-            pending, component = [seed], {seed}
-            while pending:
-                others = {other for _, other in neighbors[pending.pop()]} & remaining
-                component.update(others)
-                pending.extend(others)
+            component = [remaining.pop()]
+            for node in component:
+                others = {other for _, other in neighbors[node]} & remaining
                 remaining.difference_update(others)
+                component.extend(others)
             components.append(component)
         if len(components) > 1:
             ordered = []
             for component in components:
+                local_boundary = {node: (boundary.get(node, ()),
+                                         tuple(sorted((w, singles[v]) for w, v in neighbors[node] if v in singles)))
+                                  for node in component}
                 def component_signature(order):
                     indices = {node: i for i, node in enumerate(order)}
-                    return tuple((colors[node], local_boundary[node], tuple(sorted((w, indices[v]) for w,
-                                    v in neighbors[node] if v in indices))) for node in order)
-                local_boundary = {node: (boundary.get(node, ()), tuple(sorted((w, singles[v]) for w,
-                                v in neighbors[node] if v in singles))) for node in component}
+                    return tuple((colors[node], local_boundary[node],
+                                  tuple(sorted((w, indices[v]) for w, v in neighbors[node] if v in indices)))
+                                 for node in order)
                 keys = rank({node: (colors[node], local_boundary[node]) for node in component})
                 order = canonical_order(keys, local_boundary, component_signature)
                 ordered.append((component_signature(order), order))

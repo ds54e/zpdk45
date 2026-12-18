@@ -9,6 +9,8 @@ installed views are what a user runs), and both the source and the installed tre
 are compared. The directory is removed on every exit path, read-only parts included.
 The result is a receipt for the consumer gate in `CONSUMER_GATE`.
 """
+import contextlib
+import errno
 import fnmatch
 import hashlib
 import importlib.util
@@ -55,17 +57,11 @@ def _file_digest(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest() + mark
 
 
-def _reach(path, seen=()):
-    """Digest of what lies behind a path: the bytes of a file, or the entries of a folder (links followed once each)."""
+def _reach(path):
+    """What lies behind a link: `dir` for a folder (its entries have their own paths), else the file's digest."""
     real = os.path.realpath(path)
-    if real in seen:
-        return 'cycle'
     if os.path.isdir(real):
-        table = hashlib.sha256()
-        for name in sorted(os.listdir(real)):
-            table.update(name.encode('utf-8', 'surrogateescape') + b'\0'
-                         + _reach(os.path.join(real, name), (*seen, real)).encode() + b'\n')
-        return table.hexdigest()
+        return 'dir'
     return _file_digest(real) if os.path.isfile(real) else 'dangling'
 
 
@@ -84,11 +80,13 @@ def digest(root, skip=SCRATCH):
         for name in sorted((*folders, *names)):
             path = Path(base)/name
             relative = path.relative_to(root).as_posix()
-            if path.is_symlink():                       # a link to a directory is listed with the folders
+            if path.is_symlink():                       # a link to a folder is recorded, never entered
                 table[relative] = 'link:' + os.readlink(path) + ':' + _reach(path)
             elif path.is_file():
                 table[relative] = _file_digest(path)
-            elif not path.is_dir():
+            elif path.is_dir():                         # an empty folder is a deliverable too
+                table[relative] = 'dir'
+            else:
                 table[relative] = 'special:%o' % (os.lstat(path).st_mode & 0o170000)
     return table
 
@@ -137,7 +135,7 @@ def reachable_paths(root, skip=SCRATCH, limit=500000):
 def module_path(path):
     """The source path a compiled module stands for (the kit builder's own normalization of a `.pyc` path)."""
     if path.endswith('.pyc'):
-        if PurePosixPath(path).parts[-2:-1] != ('__pycache__',):       # a cache folder at the root has no slash before it
+        if PurePosixPath(path).parts[-2:-1] != ('__pycache__',):     # a cache folder at the root has no slash before it
             return str(Path(path).with_suffix('.py'))
         try:
             return importlib.util.source_from_cache(path)
@@ -146,39 +144,138 @@ def module_path(path):
     return path
 
 
-def write_marker(root, config):
+def write_marker(root, config, mode=None):
     path = Path(root)/'tech/kit.json'
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(config, indent=2, sort_keys=True) + '\n', encoding='utf-8')
+    text = (json.dumps(config, indent=2, sort_keys=True) + '\n').encode('utf-8')
+    old_mode = stat.S_IMODE(os.lstat(path).st_mode) if path.is_file() and not path.is_symlink() else None
+    with _writable(path.parent):
+        path.unlink(missing_ok=True)
+        path.write_bytes(text)
+        final_mode = mode if mode is not None else old_mode
+        if final_mode is not None:
+            os.chmod(path, final_mode)
 
 
 def read_marker(root):
     return kit_select.read_marker(Path(root)/'tech/kit.json')
 
 
-def _files(base):
-    """Relative paths of the regular files under `base`; an unlistable folder raises."""
-    return {Path(folder, name).relative_to(base) for folder, _, names in walk(base) for name in names
-            if Path(folder, name).is_file()}
+def _files(base, dirs=False):
+    """Relative paths of the regular files under `base` (and of all its folders, with `dirs`; links not entered);
+    an unlistable folder raises.
+    """
+    return {rel for rel, path in ((Path(folder, name).relative_to(base), Path(folder, name)) for folder, folders, names
+                                  in walk(base) for name in (*names, *(folders if dirs else ())))
+            if path.is_file() or (dirs and path.is_dir() and not path.is_symlink())}
+
+
+def _dirs(base):
+    """Relative paths of the non-symlink directories under `base`; an unlistable folder raises."""
+    return {Path(folder, name).relative_to(base)
+            for folder, folders, _ in walk(base) for name in folders
+            if not Path(folder, name).is_symlink()}
+
+
+@contextlib.contextmanager
+def _writable(folder):
+    """Allow changes to entries in an existing `folder` while ensuring that
+    a read-only mode is restored on every exit.
+    """
+    mode = stat.S_IMODE(os.lstat(folder).st_mode) if os.path.lexists(folder) else 0o700
+    if not mode & 0o200:
+        os.chmod(folder, mode | 0o200)
+    try:
+        yield
+    finally:
+        if not mode & 0o200:
+            os.chmod(folder, mode)
+
+
+def _mkdir(root, relative):
+    """Create the folders of `relative` below `root`, opening a read-only parent only while one is made in it."""
+    folder = root
+    for part in relative.parts:
+        folder = folder/part
+        if not folder.is_dir():
+            with _writable(folder.parent):
+                folder.mkdir()
 
 
 def staged_switch(root, tag):
-    """Switch a staged tree: files of `.staged/<tag>/` appear, those of the other versions go."""
+    """Switch a staged tree: files of `.staged/<tag>/` appear, those of the other versions go.
+
+    The folders of the other versions that the target lacks go too, deepest first, once they hold nothing
+    that is kept. No path is touched through a link: a link in any folder above an entry refuses the switch
+    before anything changes. A read-only folder is opened for the owner only while it is edited.
+    The release marker (`tech/kit.json`) is excluded from the ordinary copy and removal loops and published
+    last, so any earlier failure leaves the recorded version intact and the old marker is never prematurely
+    replaced by the new one.
+    """
     root = Path(root)
     wanted = root/VARIANTS/tag
     if not wanted.is_dir():
         raise ValueError(f'No staged variant {tag!r}')
-    keep = _files(wanted)
+    marker_rel = Path('tech/kit.json')
+    target_config, target_marker_mode = None, None            # parsed before any mutation
+    _tm = wanted/marker_rel
+    if _tm.is_file() and not _tm.is_symlink():
+        target_config = parse_strict_json(_tm.read_bytes(), 'target overlay tech/kit.json')
+        if not isinstance(target_config, dict):
+            raise ValueError('target overlay tech/kit.json is not an object')
+        choices = kit_select.selectable(target_config, 'target overlay tech/kit.json')
+        if choices is None or tag not in choices:
+            raise ValueError(f'target overlay tech/kit.json does not offer version {tag!r}')
+        if 'version' in target_config and (not isinstance(target_config['version'], str)
+                                           or target_config['version'] not in choices):
+            raise ValueError(f'target overlay tech/kit.json has invalid stored version')
+        target_marker_mode = stat.S_IMODE(_tm.stat().st_mode)
+    keep_files = _files(wanted) - {marker_rel}
+    keep_dirs = _dirs(wanted)
+    gone_files, gone_dirs = set(), set()
     for other in (d for d in (root/VARIANTS).iterdir() if d.name != tag):
-        for relative in _files(other) - keep:
-            (root/relative).unlink(missing_ok=True)
-    for relative in keep:
-        (root/relative).parent.mkdir(parents=True, exist_ok=True)
-        (root/relative).write_bytes((wanted/relative).read_bytes())
-        shutil.copymode(wanted/relative, root/relative)           # a script keeps its executable bit
-    config = read_marker(root)
-    config['version'] = tag
-    write_marker(root, config)
+        gone_files.update(_files(other) - {marker_rel} - keep_files)
+        gone_dirs.update(_dirs(other) - keep_dirs)
+    for relative in keep_files | keep_dirs | gone_files | gone_dirs | {marker_rel}:
+        for parent in relative.parents:
+            if parent.parts and (root/parent).is_symlink():
+                raise ValueError(f'refusing to switch through the link {parent.as_posix()!r}')
+    for relative in gone_files:
+        target = root/relative
+        try:
+            st = target.lstat()
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        if stat.S_ISDIR(st.st_mode):
+            continue
+        with _writable(target.parent):
+            target.unlink(missing_ok=True)
+    for relative in sorted(gone_dirs, key=lambda path: len(path.parts), reverse=True):  # deepest first
+        target = root/relative
+        try:
+            st = target.lstat()
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        if not stat.S_ISDIR(st.st_mode):
+            continue
+        try:
+            with _writable(target.parent):
+                target.rmdir()
+        except OSError as error:
+            if error.errno not in (errno.ENOTEMPTY, errno.EEXIST):      # a folder with kept content stays
+                raise
+    for relative in sorted(keep_dirs):
+        _mkdir(root, relative)
+    for relative in keep_files:
+        _mkdir(root, relative.parent)
+        with _writable((root/relative).parent):
+            (root/relative).unlink(missing_ok=True)               # replaced, never written through
+            (root/relative).write_bytes((wanted/relative).read_bytes())
+            shutil.copymode(wanted/relative, root/relative)       # a script keeps its executable bit and its mode
+    if target_config is None:
+        target_config = read_marker(root)
+    target_config['version'] = tag
+    write_marker(root, target_config, mode=target_marker_mode)
 
 
 def staged_install(root, tag):
@@ -240,7 +337,8 @@ def _capabilities_clean(root):
 
 
 def _profile(config, root, tag):
-    """(Profile, cell names) of the installed views at `root`, judged as the source selector and as the installed flow judge it.
+    """(Profile, cell names) of the installed views at `root`, judged as the source selector and as
+    the installed flow judge it.
 
     The flow (`run()`) knows only the installed marker, so `installed_profile` must agree with the
     source-side answer. A legacy profile also needs its own usable view inventory. `config` is always the marker
@@ -324,28 +422,36 @@ def _timing_names(root, profile, cells):
     return kit_select.timing_files(kit_select.view_paths(root), profile, cells)
 
 
-def _installed(top, tree):
-    """Exact relative paths of the readable files of an installed kit (links entered, scratch skipped when it is the tree)."""
-    return {name for name in reachable_paths(top, SCRATCH if _same(top, tree) else ()) if _readable(top/name)}
+def _installed(top, tree, dirs=False):
+    """Exact relative paths of the readable files of an installed kit, and of its folders with `dirs`
+    (links entered, scratch skipped when it is the tree).
+    """
+    return {name for name in reachable_paths(top, SCRATCH if _same(top, tree) else ())
+            if _readable(top/name) or (dirs and os.path.isdir(top/name))}
 
 
-def _newer_only(work, kit_root, tree, config, newer, older, switch, install, newer_exact, newer_files, keep=()):
-    """Return (exact paths, module paths) of the newer install that the older install must not hold.
+def _newer_only(work, kit_root, tree, config, newer, older, switch, install, newer_exact, newer_dirs,
+                newer_files, keep=()):
+    """Return (file paths, dir paths, module paths, older dirs) of the newer install vs the older install.
 
     A staged kit states them in its two overlays. Any installer may also write outputs no overlay names, so
     unless the tree is its own installed kit the kit is installed again, cleanly, at the older release from a
     second untouched copy, and the two answers are joined: a release-specific output without a declaration is found.
     The clean copy must itself be the older kit (source marker, pair and installed profile) before it is trusted.
-    The two sets stay apart: an exact path is judged only against the exact paths of the downgraded tree (a
-    `.pyc` beside a kept `.py` is a different file); a module path (a `.pyc` folded to its `.py`) only against
-    their modules, so a compiled remnant of a source the older release lacks is found as well.
+    Files and directories stay in separate sets: file paths are checked against installed files; directory paths
+    against installed directories. The fourth element is the older side's directory set, used to skip type-swapped
+    paths where the older release intentionally provides a directory at a path the newer release had as a file.
     """
     overlays = [Path(tree)/VARIANTS/tag for tag in (newer, older)]
-    staged = (set(), set())
+    staged = (set(), set(), set(), set())
     if all(path.is_dir() for path in overlays):
-        newer_paths, older_paths = ({relative.as_posix() for relative in _files(path)} for path in overlays)
-        staged = (newer_paths - older_paths,
-                  {module_path(name) for name in newer_paths} - {module_path(name) for name in older_paths})
+        newer_f = {r.as_posix() for r in _files(overlays[0])}
+        newer_d = {r.as_posix() for r in _dirs(overlays[0])}
+        older_f = {r.as_posix() for r in _files(overlays[1])}
+        older_d = {r.as_posix() for r in _dirs(overlays[1])}
+        staged = (newer_f - older_f, newer_d - older_d,
+                  {module_path(n) for n in newer_f} - {module_path(n) for n in older_f},
+                  older_d)
         if install is staged_install:
             return staged
     clean = Path(work)/'clean'
@@ -356,8 +462,13 @@ def _newer_only(work, kit_root, tree, config, newer, older, switch, install, new
     _confine(clean, top)
     if _profile(config, top, older)[0] != kit_select.LEGACY:
         raise ValueError(f'the clean {older} install is not a legacy profile')
-    exact = _installed(top, clean)
-    return (newer_exact - exact) | staged[0], (newer_files - {module_path(name) for name in exact}) | staged[1]
+    exact_all = _installed(top, clean, True)
+    exact_f = {name for name in exact_all if not os.path.isdir(top/name)}
+    exact_d = exact_all - exact_f
+    return ((newer_exact - exact_f) | staged[0],
+            (newer_dirs - exact_d) | staged[1],
+            (newer_files - {module_path(name) for name in exact_f}) | staged[2],
+            exact_d)
 
 
 def _timing_files(names):
@@ -455,8 +566,9 @@ def _open(tokens, text, states=(0,)):
         return states
     states = skipped(set(states))
     for char in text:
-        states = skipped({index if tokens[index] == '*' else index + 1 for index in states
-                          if index < len(tokens) and (tokens[index] == '*' or fnmatch.fnmatchcase(char, tokens[index]))})
+        states = skipped({index if tokens[index] == '*' else index + 1
+                          for index in states if index < len(tokens)
+                          and (tokens[index] == '*' or fnmatch.fnmatchcase(char, tokens[index]))})
     return states
 
 
@@ -604,7 +716,9 @@ def _run(work, kit_root, newer, older, switch, install, five_only, checks):
     if entry_tag == newer:
         checks['entry_unchanged'] = int(not _compare(entry, digest(tree)))
     before = _snapshot(tree, top)
-    newer_exact = _installed(top, tree)                   # files only, links entered
+    newer_all = _installed(top, tree, True)               # links entered; folders included
+    newer_exact = {name for name in newer_all if not os.path.isdir(top/name)}      # files only
+    newer_dirs = newer_all - newer_exact
     newer_files = {module_path(name) for name in newer_exact}
     orphans = [pattern for pattern in declared if not _matches([pattern], newer_files | newer_exact)]
     if orphans:
@@ -623,19 +737,38 @@ def _run(work, kit_root, newer, older, switch, install, five_only, checks):
         checks['entry_unchanged'] = int(not _compare(entry, digest(tree)))
     profile, older_cells = _profile(config, low, older)
     checks['profile_older'] = int(profile == kit_select.LEGACY)
-    patterns = declared + _cell_files(set(newer_cells) - set(older_cells))     # the cells only 5.0 installs, by inventory
+    patterns = declared + _cell_files(set(newer_cells) - set(older_cells))   # the cells only 5.0 installs, by inventory
     patterns += _timing_files(newer_timing - _timing_names(low, profile, older_cells))   # and its own timing files
-    exact_only, module_only = _newer_only(work, kit_root, tree, config, newer, older, switch, install,
-                                          newer_exact, newer_files, keep)     # any other release-specific output
+    exact_only_f, exact_only_d, module_only, older_dirs_ref = _newer_only(work, kit_root, tree, config, newer, older,
+                                                                         switch, install, newer_exact, newer_dirs,
+                                                                         newer_files, keep)
     literals = lambda names: [_literal(name) for name in sorted(names)]
-    matched = _matches(patterns + literals(exact_only | module_only), newer_files | newer_exact)
-    middle_exact = set(reachable_paths(low, SCRATCH if _same(low, tree) else ()))
-    _installed(low, tree)                                 # a pipe, socket or device is no installable file on this leg either
+    matched = _matches(patterns + literals(exact_only_f | module_only), newer_files | newer_exact)
+    middle_all = set(reachable_paths(low, SCRATCH if _same(low, tree) else ()))
+    middle_exact = {name for name in middle_all if not os.path.isdir(low/name)}      # files only
+    middle_dirs_live = middle_all - middle_exact
+    _installed(low, tree)                           # a pipe, socket or device is no installable file on this leg either
     middle_modules = {module_path(name) for name in middle_exact}
-    left = (_matches(patterns, middle_modules | middle_exact) or _matches(literals(exact_only), middle_exact)
-            or _matches(literals(module_only), middle_modules))
-    reachable = {name for name in matched if os.path.lexists(low/name)}      # also through a directory link
-    checks['older_has_no_newer_only_files'] = int(bool(middle_exact) and not left and not reachable)
+    hit_modules = _matches(patterns + literals(module_only), middle_modules)     # judged by compiled files
+    hit_files = (_matches(patterns + literals(exact_only_f), middle_exact)
+                 | {name for name in middle_exact if module_path(name) in hit_modules})
+    # a dir at a 5.0-only file path is a violation only when the older side did not intentionally provide that dir
+    hit_dirs = {name for name in middle_dirs_live
+                if name in exact_only_d or (name in exact_only_f and name not in older_dirs_ref)}
+    norm_decl_hits = {n for n in middle_all
+                      if _matches(patterns, {module_path(n)}) and n not in older_dirs_ref}
+    hit = hit_files | hit_dirs | norm_decl_hits
+    stray = hit | {name for name in matched if os.path.lexists(low/name) and not
+                   (os.path.isdir(low/name) and name in older_dirs_ref)}
+    kept = [name + '/' for name in middle_exact - stray if not os.path.isdir(low/name)]
+    # file and module-path hits can never be excused; only pure directory-only candidates may be
+    protected = (_matches(patterns, middle_all)
+                 | norm_decl_hits
+                 | {name for name in stray if module_path(name) in newer_files})
+    stray = {name for name in stray if name in protected
+             or not os.path.isdir(low/name) or name not in exact_only_d
+             or not any(k.startswith(name + '/') for k in kept)}
+    checks['older_has_no_newer_only_files'] = int(bool(middle_exact) and not stray)
     switch(tree, newer)
     _followed(tree, newer, checks, config)
     top = Path(install(tree, newer))
@@ -671,7 +804,7 @@ def run_cold_start(kit_root, *, newer='5.0', older='4.5', switch=staged_switch, 
     leftover, entries = _leftover(parent)
     controls = list(negative_controls)
     if any(type(control) is dict and control.get('passed') is False for control in controls):
-        verdict = 'FAIL'                                   # a control that missed its fault is a failed run, not a crash
+        verdict = 'FAIL'                                  # a control that missed its fault is a failed run, not a crash
         note = 'a negative control did not behave as expected: ' + note
     seconds = time.monotonic() - started
     metrics = {'wall_seconds': round(seconds, 3), 'checked_files': files, 'newer_only_files': declared,

@@ -79,6 +79,87 @@ class ScanLibertyTests(unittest.TestCase):
                 validation.scan_structure(parse(fault), netlist)
 
 
+class ResetScanLibertyTests(unittest.TestCase):
+    views = ROOT/'liberty/v50'
+    typical = views/'zpdk45_v50_tt_1p00V_27C.lib'
+    netlist = ('.SUBCKT SDFF_X1 D SI SE CLK Q VDD VSS\n.ENDS\n'
+               '.SUBCKT SDFFR_X1 D SI SE CLK RN Q VDD VSS\n.ENDS\n')
+
+    def test_shipped_56_cell_text_round_trip(self):
+        sources = sorted(self.views.glob('*.lib'))
+        self.assertEqual(len(sources), 3)
+        for source in sources:
+            with self.subTest(view=source.name):
+                original = source.read_bytes()
+                text = scan_liberty.add_test_cell(original.decode())
+                lib = parse(text)
+                self.assertEqual(len(lib.children('cell')), 56)
+                self.assertEqual(validation.scan_structure(lib, self.netlist), 48)
+                stripped = scan_liberty.strip_test_cell(text)
+                self.assertEqual(stripped.encode(), original)
+                self.assertEqual(scan_liberty.add_test_cell(stripped), text)
+
+    def test_rejects_missing_malformed_swapped_and_extra_test_cells(self):
+        text = scan_liberty.add_test_cell(self.typical.read_text())
+        scan = scan_liberty.test_cell()
+        reset = scan_liberty.test_cell('SDFFR_X1')
+        scan_header = '  cell (SDFF_X1) {\n'
+        reset_header = '  cell (SDFFR_X1) {\n'
+        dffr_header = '  cell (DFFR_X1) {\n'
+        swapped = text.replace(scan_header + scan, scan_header + reset, 1)
+        swapped = swapped.replace(reset_header + reset, reset_header + scan, 1)
+        missing_reset = text.replace(reset, '', 1)
+        controls = {
+            'missing reset group': missing_reset,
+            'swapped groups': swapped,
+            'missing clear': text.replace(reset, reset.replace(' clear : "!RN";', ''), 1),
+            'missing RN': text.replace(reset, reset.replace('      pin (RN) { direction : input; }\n', ''), 1),
+            'wrong signal type': text.replace(reset, reset.replace('test_scan_out;', 'test_scan_in;'), 1),
+            'duplicate group': text.replace(reset, reset + reset, 1),
+            'group on DFFR_X1': text.replace(dffr_header, dffr_header + scan, 1),
+            'group moved to DFFR_X1': missing_reset.replace(dffr_header, dffr_header + reset, 1),
+            'inline group on DFFR_X1': text.replace(dffr_header, '  cell (DFFR_X1) { test_cell () {}\n', 1),
+        }
+        for name, invalid in controls.items():
+            with self.subTest(control=name):
+                self.assertNotEqual(invalid, text)
+                with self.assertRaisesRegex(ValueError, '[Tt]est cell'):
+                    scan_liberty.strip_test_cell(invalid)
+                with self.assertRaisesRegex(ValueError, '[Tt]est cell'):
+                    validation.scan_test_cell(parse(invalid))
+
+    def test_strip_rejects_noncanonical_boundaries(self):
+        plain = self.typical.read_text()
+        text = scan_liberty.add_test_cell(plain)
+        reset = scan_liberty.test_cell('SDFFR_X1')
+        header = '  cell (SDFFR_X1) {\n'
+        malformed = '  cell (SDFFR_X1)  {\n'
+        with self.assertRaisesRegex(ValueError, 'SDFFR_X1 header'):
+            scan_liberty.add_test_cell(plain.replace(header, malformed, 1))
+        controls = {
+            'five-space closing brace': text.replace(reset, reset.replace('\n    }\n', '\n     }\n'), 1),
+            'group preceded by another line': text.replace(header + reset, header + '\n' + reset, 1),
+            'noncanonical reset header': text.replace(header, malformed, 1),
+            'noncanonical reset header without group': text.replace(header + reset, malformed, 1),
+        }
+        for name, invalid in controls.items():
+            with self.subTest(control=name):
+                self.assertNotEqual(invalid, text)
+                with self.assertRaisesRegex(ValueError, 'test cell'):
+                    scan_liberty.strip_test_cell(invalid)
+
+    def test_rejects_invalid_scan_inventory_and_repeated_injection(self):
+        scan, reset = ('  cell (SDFF_X1) {\n', '  cell (SDFFR_X1) {\n')
+        for headers in (reset, scan + scan + reset, scan + reset + reset):
+            with self.subTest(headers=headers):
+                for convert in (scan_liberty.add_test_cell, scan_liberty.strip_test_cell):
+                    with self.assertRaisesRegex(ValueError, 'test cell'):
+                        convert(headers)
+        for header in ('    test_cell () {', '    area : 1; test_cell /* group */ () {'):
+            with self.subTest(header=header), self.assertRaisesRegex(ValueError, 'test cell'):
+                scan_liberty.add_test_cell(scan + header)
+
+
 class ScanQualificationTests(unittest.TestCase):
     def test_source_views_require_the_checkout_record(self):
         with TemporaryDirectory() as directory:

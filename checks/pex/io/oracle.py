@@ -25,6 +25,7 @@ class Deck:
     terminals: dict
     resistors: tuple
     capacitors: dict
+    terminal_nets: dict
 
 
 def parse_deck(text, schematic, selector, kit):
@@ -93,7 +94,8 @@ def parse_deck(text, schematic, selector, kit):
             raise ValueError(f'IO_PEX_TOPOLOGY: ordered D/G/S/B, class or dimensions differ for {name}')
     if {net for net, in shorted['expected_nets']} != nets:
         raise ValueError('IO_PEX_TOPOLOGY: unresolved or missing nets')
-    return Deck(text, terminals, tuple(resistors), capacitors)
+    return Deck(text, terminals, tuple(resistors), capacitors,
+                {name: device['terminals'] for name, device in expected.items()})
 
 
 def unique_object(pairs):
@@ -208,14 +210,38 @@ def compare_extensions(short, long, wire_before, wire_after, sheet, via, corner,
                          for deck, port in zip((short, long), ports, strict=True))
     expected_r = sheet * float(corner.metal_sheet_r_multiplier) * (LENGTHS[1] - LENGTHS[0])
     delta_r = r_after - r_before
-    relative(delta_r, expected_r, RESISTANCE_BAND, 'IO_PEX_WIRE_R')
+    relative(delta_r, expected_r, RESISTANCE_BAND, f'IO_PEX_WIRE_R: {MEASURED}.D')
     expected_via = via * float(corner.via_r_per_cut_multiplier)
+    if short.terminal_nets != long.terminal_nets:
+        raise ValueError('IO_PEX_WIRE_R: terminal inventories differ between coupons')
+    # Use the long coupon's drawn via and added strip as an upper bound on
+    # local access, including the measured drain's complete short route.
+    local_limit = expected_via + expected_r * LENGTHS[1] / (LENGTHS[1] - LENGTHS[0])
+    terminal_resistance = {}
+    for name, nets in short.terminal_nets.items():
+        for index, term in enumerate(thkox.TERMINALS):
+            label = f'{name}.{term}'
+            extended = (name, term) == (MEASURED, 'D')
+            if extended:
+                values = r_before, r_after
+            else:
+                try:
+                    values = tuple(netlist_oracle.resistance(deck.text, nets[term], deck.terminals[name][index])
+                                   for deck in (short, long))
+                except ValueError as exc:
+                    raise ValueError(f'IO_PEX_WIRE_R: {label}: {exc}') from exc
+                relative(*values, RESISTANCE_BAND, f'IO_PEX_WIRE_R: {label}')
+            access = values[:1] if extended else values
+            if not all(0 <= value < local_limit for value in access):
+                raise ValueError(f'IO_PEX_WIRE_R: {label} local resistance exceeds extended wire access')
+            terminal_resistance[label] = values
     vias = [single_series_via(deck, DRAIN, port, expected_via)
             for deck, port in zip((short, long), ports, strict=True)]
     return dict(units=dict(length='nm', resistance='ohm', capacitance='F'),
                 length_nm=[n * width_nm for n in LENGTHS], width_nm=width_nm,
                 resistance_branch=[DRAIN, f'{MEASURED}.D'], capacitance_branch=list(CAP_PAIR),
                 observed_delta_ohm=delta_r, expected_delta_ohm=expected_r,
+                terminal_resistance_ohm=terminal_resistance,
                 observed_delta_F=delta_c, expected_delta_F=expected_c, via1=vias)
 
 

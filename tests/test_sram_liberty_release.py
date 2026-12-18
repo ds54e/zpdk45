@@ -3,21 +3,71 @@
 """Regenerate and publish the SRAM release frame with synthetic values."""
 from dataclasses import asdict
 import json
+import math
 from pathlib import Path
 from shutil import copytree
+import subprocess
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
 from checks.sram.timing import check as timing
+from generators.cosim import pwl
 from generators.digital.library import Libraries
 from generators.digital.liberty.config import CORNERS
 from generators.digital.liberty.record import digest
 from generators.sram import install
-from generators.sram.contract import load_contract
+from generators.sram.contract import _load_contract, load_contract
 from generators.sram.liberty_release import SYNTHETIC, evidence_record, read_release_pairs, regenerate_release
-from generators.sram.timing import liberty, sweep
+from generators.sram.timing import liberty, stimulus, sweep, view_guard
 from generators.sram.timing.liberty import library_name
+
+
+class TimingGuardRegressions(unittest.TestCase):
+    def test_pwl_preserves_idle_anchor(self):
+        for start in (1e-4, 1e-9):
+            with self.subTest(start=start):
+                step = math.ulp(start)
+                packets = (pwl.ChargePacket('a', start, 32 * step, 32 * step, 1e-15),
+                           pwl.ChargePacket('b', start + 4 * step, 128 * step, 128 * step, 2e-15))
+                points = pwl.synthesize(packets)
+                self.assertEqual(points[:2], ((0., 0.), (start, 0.)))
+                self.assertAlmostEqual(pwl.integral(points) / math.fsum(p.charge_c for p in packets), 1., places=12)
+
+    def test_when_constraints_match_contract_modes(self):
+        original = load_contract()
+        data = json.loads(original.raw)
+        checks = data['timing']['input_checks']
+        checks[1] = {'pin': 'DIN[*]', 'when': 'CS & WE'}
+        checks[:1] = [{'pin': 'A[*]', 'when': when} for when in ('CS & !WE', 'WE & CS')]
+        contract = _load_contract(json.dumps(data).encode())
+        self.assertCountEqual(sweep.pin_modes(contract), sweep.pin_modes(original))
+        trial = stimulus.Stimulus(stimulus.Point(), 0, 1, 0, 1, 2, stimulus.Constraint('setup', 'DIN[0]', 20))
+        self.assertIn('DIN[0]', stimulus.pin_waves(contract, trial))
+
+    def test_power_guard_handles_liberty_formatting_in_python_and_tcl(self):
+        group = 'ff (IQ, IQN) { next_state : "IQ"; }'
+        header = f'/* {view_guard.POWER_MARKER}: Power analysis only. */'
+        stubs = (group.replace('next_state', 'next_\\\nstate'), group.replace('next_state', 'next_\\\r\nstate'),
+                 *(group.replace('"IQ"', f'"{expr}"') for expr in ('(IQ)', '!IQN', '!(IQN)', '(!( IQN ))')),
+                 group.replace('(IQ, IQN)', '(" IQ ", "IQN")'), group.replace('ff (IQ, IQN)', 'ff_bank (IQ, IQN, 2)'),
+                 'zpdk45_view /* c */ : " power_only ";', header, '\n' + header, '/* License */\r\n' + header)
+        valid = f'/* zpdk45_view : "power_only"; {group} */ comment : "{header}"; ' + group.replace('"IQ"', '"!IQ"')
+        build = timing.ROOT / 'build'
+        build.mkdir(exist_ok=True)
+        path = Path(self.enterContext(TemporaryDirectory(dir=build))) / 'candidate.lib'
+        script = '\n'.join(['proc check {path} {', *view_guard.tcl_check(), '}',
+                            f'catch {{check {{{path}}}}} result; puts $result'])
+        for candidate in (*stubs, valid):
+            with self.subTest(candidate=candidate):
+                if candidate == valid:
+                    view_guard.refuse_power_only(candidate)
+                else:
+                    with self.assertRaisesRegex(ValueError, view_guard.REFUSAL):
+                        view_guard.refuse_power_only(candidate)
+                path.write_text(candidate, encoding='ascii')
+                output = subprocess.check_output(['tclsh'], input=script, text=True, timeout=5)
+                self.assertEqual(output.strip(), '' if candidate == valid else f'{path}: {view_guard.REFUSAL}')
 
 
 class SramLibertyRelease(unittest.TestCase):
@@ -281,6 +331,42 @@ class SramMeasuredEvidence(unittest.TestCase):
         cls.library = cls.kit / cls.contract.data['library'] / 'liberty'
         cls.loader = cls.kit / 'libs.tech/openroad/zpdk45_sram.tcl'
 
+    def assert_evidence_refused(self, record, diagnostic):
+        evidence = {key: record[key] for key in ('cases', 'inputs', 'tool', 'shards', 'bounds',
+                                                 'brackets', 'clock_endpoints')}
+        with self.assertRaisesRegex(ValueError, diagnostic):
+            evidence_record(evidence, freeze_sha256=record['freeze_sha256'],
+                            collection_sha256=record['collection_sha256'], contract=self.contract)
+
+    def test_replay_primary_case_must_match_target(self):
+        record = sweep.read_json(self.source / 'record.json')
+        replay = next(row for row in record['cases']['replays'] if row['case']['pin'] == 'setup-pass')
+        primary = replay['primary_case']
+        for change in (dict(pin='WE'), dict(clock_ps=999.0), dict(load_ff=8.0),
+                       dict(row=self.contract.data['words'] - 1), dict(word=0)):
+            with self.subTest(change=change):
+                replay['primary_case'] = primary | change
+                self.assert_evidence_refused(record, 'primary case differs from replay target')
+
+    def test_access_energy_must_be_positive_and_finite(self):
+        record = sweep.read_json(self.source / 'record.json')
+        sample = record['bounds']['access_energy'][0]['minimum']
+        for energy in (-500.0, 0.0, float('nan'), float('inf'), True):
+            with self.subTest(energy=energy):
+                sample['energy_fj'] = energy
+                self.assert_evidence_refused(record, 'access energy.*positive finite measurement')
+
+    def test_access_energy_case_must_be_swept(self):
+        record = sweep.read_json(self.source / 'record.json')
+        sample = record['bounds']['access_energy'][0]['minimum']
+        case = sample['case']
+        for change, diagnostic in ((dict(data_ps=999.0), 'mismatched release energy range'),
+                                   (dict(clock_ps=999.0, data_ps=999.0), 'was not swept'),
+                                   (dict(word=0), 'was not swept')):
+            with self.subTest(change=change):
+                sample['case'] = case | change
+                self.assert_evidence_refused(record, diagnostic)
+
     def test_version_one_release_refuses_explicit_winner_phase(self):
         record = sweep.read_json(self.source / 'record.json')
         winner = record['bounds']['propagation'][0]['earliest']
@@ -331,3 +417,126 @@ class SramMeasuredEvidence(unittest.TestCase):
             self.assertIn('7: follow-up read at row 2 could not resolve expected word 3', fail['failures'])
             self.assertTrue(any(e['most_restrictive']['value'] > source['value']
                                 for e in record['bounds']['write_only_periods'] if e['point'][0] == corner))
+
+
+class ReplayRegressions(unittest.TestCase):
+    def test_exact_grid_neighbors_are_singletons(self):
+        from generators.sram.timing.replay_evidence import grid_neighbors
+
+        axis = sweep.GRID.slews_ps
+        for value in (2, 10, 160):
+            with self.subTest(value=value):
+                self.assertEqual(grid_neighbors(value, axis), (value,))
+        self.assertEqual(grid_neighbors(7, axis), (5, 10))
+
+    def test_grid_neighbors_bracket_unsorted_constraint_axis(self):
+        from generators.sram.timing.replay_evidence import grid_neighbors
+
+        axis = tuple(clock for clock, data in sweep.PAIRS if clock == data)
+        self.assertEqual(grid_neighbors(11, axis), (2, 20))
+        self.assertEqual(grid_neighbors(160, axis), (160,))
+
+    def test_read_replay_brackets_only_the_off_grid_axes(self):
+        from generators.sram.timing.replay_evidence import read_points
+
+        for clock in (2, 10, 160):
+            with self.subTest(clock=clock):
+                target = sweep.Case('read', 'tt', 0, clock_ps=clock, load_ff=.75)
+                self.assertEqual(read_points(target, False), ((clock, .5), (clock, 1)))
+        target = sweep.Case('read', 'tt', 0, clock_ps=7, load_ff=1)
+        self.assertEqual(read_points(target, False), ((5, 1), (10, 1)))
+        min_load, max_load = sweep.GRID.loads_ff[0], sweep.GRID.loads_ff[-1]
+        target = sweep.Case('read', 'tt', 0, clock_ps=160, load_ff=min_load)
+        self.assertEqual(read_points(target, False), ((160, min_load),))
+        for clock, load in ((1, .75), (161, .75), (2, min_load / 2), (2, max_load + 1)):
+            with self.subTest(clock=clock, load=load):
+                target = sweep.Case('read', 'tt', 0, clock_ps=clock, load_ff=load)
+                with self.assertRaisesRegex(ValueError, 'outside the replay grid'):
+                    read_points(target, False)
+
+    def test_constraint_replay_brackets_clock_and_data_on_the_measured_grid(self):
+        from dataclasses import replace
+        from generators.sram.timing.replay_evidence import constraint_neighbors
+
+        for clock, data, expected in ((11, 11, ((2, 2), (20, 20))),
+                                      (11, 40, ((2, 2), (160, 160))),
+                                      (160, 11, ((160, 2), (160, 160))),
+                                      (11, 160, ((2, 160), (160, 160))),
+                                      (2, 160, ((2, 160),))):
+            with self.subTest(clock=clock, data=data):
+                target = sweep.Case('setup', 'tt', 0, clock_ps=clock, data_ps=data)
+                self.assertEqual(constraint_neighbors(target), tuple(
+                    replace(target, clock_ps=c, data_ps=d) for c, d in expected))
+        for clock, data in ((1, 20), (20, 1), (161, 20), (20, 161)):
+            with self.subTest(clock=clock, data=data):
+                target = sweep.Case('setup', 'tt', 0, clock_ps=clock, data_ps=data)
+                with self.assertRaisesRegex(ValueError, 'outside the measured constraint grid'):
+                    constraint_neighbors(target)
+
+
+class FitScoringRegressions(unittest.TestCase):
+    def test_derived_target_rejects_invalid_reference_measurements(self):
+        from models.fit import scoring
+
+        for polarity in ('n', 'p'):
+            prefix = polarity.upper()
+            identifier, reference = f'{prefix}-L-02', f'{prefix}-L-01'
+            row = next(row for row in scoring.targets(polarity) if row['id'] == identifier)
+            for value in (float('nan'), float('inf'), True, False, '0.35'):
+                with self.subTest(reference=reference, value=value):
+                    result = scoring.assess(row, {identifier: .35, reference: value})
+                    self.assertEqual(result['verdict'], 'FAIL')
+                    self.assertEqual(result['residuals'], [scoring.MEASUREMENT_ERROR_RESIDUAL])
+                    self.assertIn(reference, result['cause'])
+            valid = scoring.assess(row, {identifier: .35, reference: .35})
+            self.assertEqual((valid['verdict'], valid['residuals']), ('PASS', [0.]))
+
+    def test_exact_input_verdict_and_residual_agree(self):
+        from models.fit import scoring
+
+        row = next(row for row in scoring.targets('n') if row['id'] == 'G-01')
+        for value, verdict, residual in ((1.5 + 1e-12, 'PASS', 0.),
+                                         (1.5 + 4e-12, 'FAIL', scoring.MEASUREMENT_ERROR_RESIDUAL)):
+            with self.subTest(value=value):
+                values = {'G-01': value}
+                result = scoring.assess(row, values)
+                self.assertEqual((result['verdict'], result['residuals']), (verdict, [residual]))
+                self.assertEqual(scoring.row_residual(row, value, values), residual)
+
+    def test_physical_residual_rejects_boolean_measurements_and_limits(self):
+        from models.fit import scoring
+
+        cases = {
+            'GATE-1': dict(maximum_ceiling_ratio=True),
+            'source-drain-zero': dict(maximum_difference_A=1e-14, ceiling_A=True),
+            'temperature-sign-S': dict(slope_mV_K=False),
+            'monotonic': dict(minimum_dIs_dVg_step_A=True, minimum_dIs_dVd_step_A=0, current_floor_A=1),
+        }
+        for name, check in cases.items():
+            with self.subTest(name=name):
+                self.assertEqual(scoring.physical_residual(name, dict(check, verdict='FAIL'), 'n'),
+                                 scoring.MEASUREMENT_ERROR_RESIDUAL)
+        self.assertEqual(scoring.physical_residual('GATE-1', dict(verdict='FAIL', maximum_ceiling_ratio=2), 'n'), 1.)
+
+    def test_derivative_residual_accepts_finite_real_scalars(self):
+        from fractions import Fraction
+
+        import numpy as np
+
+        from models.fit import scoring
+
+        for value, expected in (
+            (float(0.02), 1.0),
+            (np.float64(0.02), 1.0),
+            (Fraction(1, 50), 1.0),
+            (True, 100.0),
+            (np.bool_(True), 100.0),
+            (np.float64('nan'), 100.0),
+            (np.float64('inf'), 100.0),
+            ('0.02', 100.0),
+            (complex(0.02), 100.0),
+        ):
+            with self.subTest(value=value, scalar_type=type(value)):
+                check = {'verdict': 'FAIL', 'maximum_relative_refinement_error': value}
+                self.assertEqual(scoring.physical_residual('derivative-continuity-5e-08', check, 'n'),
+                                 expected)

@@ -11,10 +11,182 @@ if __name__ == '__main__':
 import argparse
 from decimal import Decimal
 import json
-from models.fit.junction_geometry import instance_terms, DEFAULTS, geometry_guard
+import re
+from models.fit.junction_geometry import instance_terms, DEFAULTS, PARAMETERS, geometry_guard
 
 from models.corner.loader import (CARD_SHA256, CORNERS, amplitudes, contracts, offsets,
                                   sha256, tt_section, wrapper_grid, embedded_model)
+
+
+ROOT = Path(__file__).resolve().parents[2]
+_INSTANCE_ARGUMENT = re.compile(
+    r'(?<![^\s,(\0])(?:params:\s*)?(?P<key>[^\s,()=\0]+)\s*=(?!=)',
+    re.IGNORECASE)
+
+
+def _instance_cards(netlist):
+    """Join ngspice cards; yield (masked card, raw texts of the masked values).
+
+    Quoted and braced values are masked with NUL for key parsing; the raw
+    text of the n-th NUL is `spans[n]`.
+    """
+    card = []
+    spans = []
+    span = None
+    quote = None
+    depth = 0
+    continued = False
+    for raw in netlist.splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        leading = line.startswith('+')
+        joins = continued or leading
+        # A '*' that continues a `\\` line is a multiplication, not a comment.
+        star_comment = line.startswith('*') and not continued
+        # ngspice excludes '*' and '$' comment lines from its suffix check.
+        continued = not (star_comment or line.startswith('$')) and line.endswith('\\\\')
+        if continued:
+            line = line[:-2]
+        if star_comment or line.startswith((';', '//', '$')):
+            continue
+        if joins:
+            if not card:
+                raise ValueError('ORPHAN_CONTINUATION')
+            card.append(' ')
+            if span is not None:
+                span.append(' ')
+            if leading:
+                line = line[1:]
+        else:
+            if card:
+                yield ''.join(card), [''.join(part) for part in spans]
+            card, spans, span, quote, depth = [], [], None, None, 0
+
+        escaped = False
+        for i, char in enumerate(line):
+            if quote is not None:
+                span.append(char)
+                if escaped:
+                    escaped = False
+                elif char == '\\':
+                    escaped = True
+                elif char == quote:
+                    quote = None
+                    if not depth:
+                        span = None
+            elif (char == ';' or line.startswith('//', i)
+                  or char == '$' and (i == 0 or line[i - 1].isspace())):
+                break
+            elif char in ('"', "'"):
+                quote = char
+                if not depth:
+                    card.append('\0')
+                    span = []
+                    spans.append(span)
+                span.append(char)
+            elif char == '{':
+                if not depth:
+                    card.append('\0')
+                    span = []
+                    spans.append(span)
+                span.append(char)
+                depth += 1
+            elif char == '}' and depth:
+                depth -= 1
+                span.append(char)
+                if not depth:
+                    span = None
+            elif depth:
+                span.append(char)
+            else:
+                card.append(char)
+    if card:
+        yield ''.join(card), [''.join(part) for part in spans]
+
+
+def _referenced_names(expression):
+    """Lower-case parameter names referenced by an expression (not functions).
+
+    One pass: numbers (with scale suffixes such as 100m, 1e-6) are consumed
+    first so that their letters are never read as identifiers. A name is a
+    contiguous run of letters, digits, `_`, `[` and `]`, as in ngspice: the
+    brackets do not group across spaces or operators, so `w[0]m` is one
+    caller parameter, while `a[0 * w / b]` names `a[0`, `w` and `b]`.
+    """
+    names = set()
+    i, n = 0, len(expression)
+    while i < n:
+        char = expression[i]
+        if char.isdigit() or char == '.' and i + 1 < n and expression[i + 1].isdigit():
+            i += 1
+            while i < n and (expression[i].isalnum() or expression[i] in '_.'):
+                i += 1
+        elif char.isascii() and (char.isalpha() or char in '_[]'):
+            start = i
+            while i < n and expression[i].isascii() and (expression[i].isalnum() or expression[i] in '_[]'):
+                i += 1
+            if not expression[i:].lstrip().startswith('('):
+                names.add(expression[start:i].lower())
+        else:
+            i += 1
+    return names
+
+
+def check_wrapper_instance_params(netlist, *, root=ROOT, kit_version=(6, 0)):
+    """Raise ValueError for undeclared keys, and for values that name another
+    formal of the same wrapper, on the kit's guarded X instances.
+
+    ngspice binds the formals one after another, so a caller expression such
+    as `l={w/10}` next to `w={2*w}` reads the wrapper's `w`, not the caller's.
+
+    Check the supplied text, including continuation lines. Pass included
+    netlist text separately if it also needs checking.
+    """
+    if kit_version < (6, 0):
+        return
+    from models.passive.generate import DEVICES
+
+    devices = Path(root) / 'devices'
+    allowed = {}
+    for name in (*DEVICES, 'var_nmos'):
+        contract = json.loads((devices / f'{name}.json').read_text())
+        allowed[name] = {key.lower() for key in contract['parameters']}
+    for polarity in 'np':
+        core = f'{polarity}fet_core'
+        thkox = f'{polarity}fet_thkox'
+        bulk = json.loads((devices / f'{core}.json').read_text())
+        io = json.loads((devices / 'thkox' / f'{thkox}.json').read_text())
+        keys = {key.lower() for key in bulk['parameters']} | set(PARAMETERS)
+        allowed[f'{core}_x'] = allowed[f'{polarity}fet_hvt_x'] = keys
+        allowed[io['spice_wrapper'].lower()] = {key.lower() for key in io['parameters']}
+
+    for line, spans in _instance_cards(netlist):
+        if not line.lower().startswith('x'):
+            continue
+        arguments = list(_INSTANCE_ARGUMENT.finditer(line))
+        if not arguments:
+            continue
+        words = re.split(r'[\s(),]+', line[:arguments[0].start()].strip(' \t(),'))
+        if len(words) < 2:
+            continue
+        instance, wrapper = words[0], words[-1]
+        keys = allowed.get(wrapper.lower())
+        if keys is not None:
+            for match in arguments:
+                key = match['key']
+                if key.lower() not in keys:
+                    raise ValueError(f'{instance} ({wrapper}): unknown parameter {key}')
+            for n, match in enumerate(arguments):
+                end = arguments[n + 1].start() if n + 1 < len(arguments) else len(line)
+                first = line.count('\0', 0, match.end())
+                value = line[match.end():end]
+                for part in spans[first:first + value.count('\0')]:
+                    value = value.replace('\0', part, 1)
+                key = match['key']
+                for ref in sorted(_referenced_names(value) & (keys - {key.lower()})):
+                    raise ValueError(
+                        f'{instance} ({wrapper}): parameter {key} expression shadows wrapper formal {ref}')
 
 
 def number(value):
@@ -22,7 +194,7 @@ def number(value):
     return "0" if value == 0 else str(value)
 
 
-def wrapper(contract, grid, delvto, base=None, root=Path(__file__).resolve().parents[2]):
+def wrapper(contract, grid, delvto, base=None, root=ROOT, *, kit_version=None):
     params = contract["parameters"]
     if contract["width_semantics"] != "per_finger":
         raise ValueError("per-finger contract required")
@@ -31,7 +203,8 @@ def wrapper(contract, grid, delvto, base=None, root=Path(__file__).resolve().par
     for key in ("w", "l"):
         bounds[key] = tuple(v * Decimal("1e-9") for v in bounds[key])
     model = contract["spice_model"]
-    lines = [f".subckt {model}_x d g s b w={bounds['w'][0]} l={bounds['l'][0]} nf={bounds['nf'][0]} m={bounds['m'][0]}"]
+    w, l = (-1, -1) if kit_version is not None and kit_version >= (6, 0) else (bounds['w'][0], bounds['l'][0])
+    lines = [f".subckt {model}_x d g s b w={w} l={l} nf={bounds['nf'][0]} m={bounds['m'][0]}"]
     lines[0] += ' '+DEFAULTS
     lines.append('.param nf_count={nint(nf)} m_count={nint(m)}')
 
@@ -64,7 +237,7 @@ def wrapper(contract, grid, delvto, base=None, root=Path(__file__).resolve().par
     return "\n".join(lines) + "\n"
 
 
-def render(root, amounts=None, sections=None):
+def render(root, amounts=None, sections=None, *, kit_version=None):
     root = Path(root)
     if sha256(root / "models/lib/zpdk45.lib") != CARD_SHA256:
         raise ValueError("tt card SHA-256 mismatch")
@@ -91,7 +264,8 @@ def render(root, amounts=None, sections=None):
             # therefore needs a positive offset to its negative threshold.
             offset = values[p] * sign * (1 if p == "n" else -1)
             lines.append(wrapper(devices[p], grid, offset,
-                                 embedded_model(root / "models/lib/zpdk45.lib", devices[p]["spice_model"]), root=root))
+                                 embedded_model(root / "models/lib/zpdk45.lib", devices[p]["spice_model"]),
+                                 root=root, kit_version=kit_version))
         lines.append(f".endl {name}\n")
     return "".join(lines)
 

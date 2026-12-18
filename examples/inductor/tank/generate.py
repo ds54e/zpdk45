@@ -9,7 +9,7 @@ from generators.symbols.schematic import label_symbol
 from . import bench, design
 
 
-def install(pdk):
+def install(pdk, *, selected=None):
     pdk = Path(pdk)
     out = pdk/'examples/inductor/tank'
     for folder in ('schematic', 'netlist', 'sim', 'layout'):
@@ -22,7 +22,7 @@ def install(pdk):
         'set XSCHEM_LIBRARY_PATH [file dirname [info script]]:$env(PDK_ROOT)/$env(PDK)/libs.tech/xschem/zpdk45\n')
     circuit = design.netlist()
     (out/'netlist/tank.spice').write_text(circuit)
-    write_gds(tank(design.COIL, design.MOM, design.PORTS), out/'layout/TANK.gds')
+    write_gds(tank(design.COIL, design.MOM, design.PORTS, selected=selected), out/'layout/TANK.gds')
     rlc = bench.components()
     libraries = Path('../../../../libs.tech/ngspice')
     (out/'sim/nominal.cir').write_text(bench.deck(circuit, rlc, libraries))

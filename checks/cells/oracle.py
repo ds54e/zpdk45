@@ -3,10 +3,11 @@
 """Independent, strict LEF reader and geometry comparison against Cell data."""
 from collections import Counter
 from dataclasses import replace
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from fractions import Fraction
 import itertools
 import json
+import math
 import random
 import unittest
 
@@ -16,69 +17,117 @@ from generators.pcells.tapvia import Inputs, ROOT
 from .junction_geometry import measure
 
 
+LEF_STATEMENTS = {
+    None: {'VERSION', 'BUSBITCHARS', 'DIVIDERCHAR'},
+    'UNITS': {'DATABASE'},
+    'SITE': {'CLASS', 'SYMMETRY', 'SIZE'},
+    'MACRO': {'CLASS', 'ORIGIN', 'SIZE', 'SITE', 'SYMMETRY'},
+    'PIN': {'DIRECTION', 'USE', 'ANTENNAGATEAREA', 'ANTENNADIFFAREA'},
+    'PORT': {'LAYER', 'RECT'},
+    'OBS': {'LAYER', 'RECT'},
+}
+
+
+def finite_decimal(token):
+    try:
+        value = Decimal(token)
+    except InvalidOperation as error:
+        raise ValueError(f'invalid LEF number {token!r}') from error
+    if not value.is_finite():
+        raise ValueError(f'non-finite LEF number {token!r}')
+    return value
+
+
 def parse_lef(text, planes=('metal1',)):
     """Read the LEF subset; `planes` names the layers shapes may use (release 5.0 adds two)."""
     result = {'site': {}, 'macros': {}}
-    stack = []; target = result; rects = None
+    stack = []
+    seen_units = False
     for raw in text.splitlines():
         line = raw.strip()
         if not line or line.startswith('#'):
             continue
-        w = line.split(); key = w[0]
+        assert not result.get('ended'), line
+        w = line.split()
+        key = w[0]
+        scope, name, target = stack[-1] if stack else (None, None, result)
         if key in ('SITE', 'MACRO', 'PIN') and not line.endswith(';'):
-            assert len(w) == 2
-            parent = target
+            assert len(w) == 2, line
             if key == 'SITE':
-                assert not result['site']; target = result['site']; target['name'] = w[1]
+                assert not stack and not result['site'], line
+                block = result['site']
+                block['name'] = w[1]
             elif key == 'MACRO':
-                assert w[1] not in result['macros']
-                target = {}; result['macros'][w[1]] = target; target['pins'] = {}
+                assert not stack and w[1] not in result['macros'], line
+                block = result['macros'][w[1]] = {'pins': {}}
             else:
-                assert w[1] not in target['pins']
-                target = {}; parent['pins'][w[1]] = target
-            stack.append((w[1], parent)); rects = None
-        elif key in ('PORT', 'OBS', 'UNITS'):
-            assert len(w) == 1
-            parent = target
-            if key == 'UNITS':
-                target = result
-            else:
-                assert key not in target
-                target[key] = {'rects': []}; target = target[key]
-            stack.append(('UNITS' if key == 'UNITS' else None, parent)); rects = None
+                assert scope == 'MACRO' and w[1] not in target['pins'], line
+                block = target['pins'][w[1]] = {}
+            stack.append((key, w[1], block))
+        elif key == 'UNITS':
+            assert len(w) == 1 and not stack and not seen_units, line
+            seen_units = True
+            stack.append((key, key, result))
+        elif key in ('PORT', 'OBS'):
+            parent = 'PIN' if key == 'PORT' else 'MACRO'
+            assert len(w) == 1 and scope == parent and key not in target, line
+            block = target[key] = {'rects': []}
+            stack.append((key, None, block))
         elif key == 'END':
             if w == ['END', 'LIBRARY']:
-                assert not stack
+                assert not stack, line
                 result['ended'] = True
             else:
-                name, parent = stack.pop()
-                assert w[1:] == ([] if name is None else [name])
-                target = parent; rects = None
+                assert stack and w[1:] == ([] if name is None else [name]), line
+                assert scope != 'PORT' or target['rects'], 'empty LEF PORT'
+                stack.pop()
         else:
-            assert not result.get('ended')
-            assert w[-1] == ';', line
+            assert w[-1] == ';' and key in LEF_STATEMENTS[scope], line
             values = w[1:-1]
             if key == 'RECT':
-                assert len(values) == 4 and target.get('LAYER') in [[plane] for plane in planes]
-                target['rects'].append(tuple(Decimal(x) for x in values))
+                assert len(values) == 4 and target.get('LAYER') in [[plane] for plane in planes], line
+                rect = tuple(map(finite_decimal, values))
+                x1, y1, x2, y2 = rect
+                assert x1 < x2 and y1 < y2, line
+                target['rects'].append(rect)
                 target.setdefault('planes', []).append(target['LAYER'][0])
-            else:
-                assert key in {'VERSION','BUSBITCHARS','DIVIDERCHAR','DATABASE','CLASS',
-                               'SYMMETRY','SIZE','ORIGIN','SITE','DIRECTION','USE','LAYER',
-                               'ANTENNAGATEAREA','ANTENNADIFFAREA'}
-                if key.startswith('ANTENNA'):
-                    assert stack, line
-                    name, parent = stack[-1]
-                    assert parent.get('pins', {}).get(name) is target, line
-                assert key not in target or (key == 'LAYER' and len(planes) > 1), line
-                target[key] = values
+                continue
+            if key == 'SIZE':
+                assert len(values) == 3 and values[1] == 'BY', line
+                assert finite_decimal(values[0]) > 0 and finite_decimal(values[2]) > 0, line
+            elif key == 'ORIGIN':
+                assert len(values) == 2, line
+                for value in values:
+                    finite_decimal(value)
+            assert key not in target or (key == 'LAYER' and len(planes) > 1), line
+            target[key] = values
     assert not stack and result.get('ended')
     return result
 
 
+def read_architecture():
+    def unique_keys(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError(f'architecture.json: duplicate key {key!r}')
+            result[key] = value
+        return result
+
+    def finite_float(token):
+        value = float(token)
+        if not math.isfinite(value):
+            raise ValueError(f'architecture.json: non-finite number {token}')
+        return value
+
+    path = ROOT / 'generators/digital/stdcells/architecture.json'
+    return json.loads(path.read_bytes(), object_pairs_hook=unique_keys,
+                      parse_constant=finite_float, parse_float=finite_float)
+
+
 def check_site(got):
     i = Inputs()
-    arch = json.loads((ROOT / 'generators/digital/stdcells/architecture.json').read_text())
+    arch = read_architecture()
     assert got['DATABASE'] == ['MICRONS', str(int(1000 / i.dbu_nm))]
     site = got['site']
     assert site['name'] == 'zpdk45_core' and site['CLASS'] == ['CORE']

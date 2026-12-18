@@ -3,18 +3,20 @@
 """Exercise target isolation, candidate byte preservation, and a live parallel fit."""
 from contextlib import contextmanager
 from concurrent.futures import Future
+from fractions import Fraction
 from hashlib import sha256
 import json
 import os
 from pathlib import Path
+import shutil
 import stat
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
+from models.fit import scoring
 from tools import temp_autofit as autofit
-from tools import temp_publish
 from tools import temp_qualification_diag as diagnostics
 
 FIT = [-40, 27, 85, 125]
@@ -224,6 +226,48 @@ class CandidateLibraryTests(unittest.TestCase):
             banner.stdout = 'ngspice-44.20'
             self.assertRaisesRegex(RuntimeError, 'ngspice 44.2', autofit._pinned_ngspice)
 
+class FitScoringTests(unittest.TestCase):
+    def test_derived_target_requires_a_finite_numeric_reference(self):
+        for polarity in ('n', 'p'):
+            prefix = polarity.upper()
+            identifier, reference_id = f'{prefix}-L-02', f'{prefix}-L-01'
+            row = next(row for row in scoring.targets(polarity) if row['id'] == identifier)
+            cases = ({}, *({reference_id: value} for value in (
+                True, float('nan'), float('inf'), -float('inf'), '0.35', Fraction(7, 20))))
+            for reference in cases:
+                with self.subTest(reference_id=reference_id, reference=reference):
+                    measurements = {identifier: 0.35, **reference}
+                    with self.assertRaisesRegex(ValueError, reference_id):
+                        scoring.interval(row, measurements)
+                    result = scoring.assess(row, measurements)
+                    self.assertEqual(result['verdict'], 'FAIL')
+                    self.assertEqual(result['residuals'], [scoring.MEASUREMENT_ERROR_RESIDUAL])
+            result = scoring.assess(row, {identifier: 0.35, reference_id: 0.35})
+            self.assertEqual((result['verdict'], result['residuals']), ('PASS', [0.0]))
+
+    def test_exact_input_verdict_matches_the_row_residual(self):
+        row = next(row for row in scoring.targets('n') if row['id'] == 'G-01')
+        cases = ((1.5 + 1e-12, 'PASS', 0.0), (1.5 + 4e-12, 'FAIL', scoring.MEASUREMENT_ERROR_RESIDUAL))
+        for value, verdict, residual in cases:
+            with self.subTest(value=value):
+                measurements = {'G-01': value}
+                result = scoring.assess(row, measurements)
+                self.assertEqual((result['verdict'], result['residuals']), (verdict, [residual]))
+                self.assertEqual(scoring.row_residual(row, value, measurements), residual)
+
+    def test_physical_residual_rejects_boolean_metrics_and_limits(self):
+        cases = (
+            ('GATE-1', {'maximum_ceiling_ratio': True}),
+            ('source-drain-zero', {'maximum_difference_A': 1e-14, 'ceiling_A': True}),
+            ('temperature-sign-S', {'slope_mV_K': False}),
+            ('monotonic', {'minimum_dIs_dVg_step_A': True, 'minimum_dIs_dVd_step_A': 0, 'current_floor_A': 1}),
+        )
+        for name, metrics in cases:
+            with self.subTest(name=name):
+                check = {'verdict': 'FAIL', **metrics}
+                self.assertEqual(scoring.physical_residual(name, check, 'n'), scoring.MEASUREMENT_ERROR_RESIDUAL)
+
+
 class FitIsolationTests(unittest.TestCase):
     def test_interior_margin_preserves_inclusive_band_limits_and_strict_ion_order(self):
         for bounds, logarithmic in (((-2.5e-3, -0.15e-3), False), ((0.1, 10.0), True)):
@@ -403,31 +447,36 @@ class FitPublicationTests(unittest.TestCase):
                     self.fit(((0, 0.0, 0.0, 0), self.first))
                 self.assertFalse(self.out.exists())
 
-class PublicationFitterInputTests(unittest.TestCase):
-    def setUp(self):
-        self.root = Path(self.enterContext(scratch()))
-        self.path = self.root / temp_publish.CURRENT_FITTER
-        self.path.parent.mkdir()
-        self.import_line = b'\nfrom tools import temp_qualification_diag as diagnostics\n'
 
-    def test_receipt_hash_includes_every_byte_around_the_import(self):
-        original = b'\nfrom tools import v21_temp_qualification_diag as diagnostics\n'
-        for suffix in (b'# end\n', b'# end\r\n'):
-            with self.subTest(suffix=suffix):
-                current = b'# fitter\n' + self.import_line + suffix
-                self.path.write_bytes(current)
-                self.assertEqual(temp_publish.fitter_input(self.root), {
-                    temp_publish.CURRENT_FITTER: {'file_sha256': sha256(current).hexdigest()}})
-                historical = b'# fitter\n' + original + suffix
-                self.assertEqual(temp_publish.fitter_input(self.root, historical=True), {
-                    temp_publish.ORIGINAL_FITTER: {'file_sha256': sha256(historical).hexdigest()}})
+def check_publication(folder):
+    # The published 2.1 temperature files must be regular files that rebuild their pinned SHA256SUMS exactly.
+    manifest = folder / 'SHA256SUMS'
+    files = {path.relative_to(folder).as_posix(): path for path in folder.rglob('*') if path != manifest}
+    rebuilt = ''.join(f'{sha256(path.read_bytes()).hexdigest()}  {name}\n'
+                      for name, path in sorted(files.items()) if path.is_file()).encode('ascii')
+    if any(path.is_symlink() for path in (folder, manifest, *files.values())) or manifest.read_bytes() != rebuilt:
+        raise ValueError('publication files differ from their manifest')
+    if sha256(rebuilt).hexdigest() != '4dfe8378cb9c9f6b9296b955fd1f4f2547ba1e4492e710aa86e5216d8064f38a':
+        raise ValueError('publication manifest differs from its pinned SHA-256')
 
-    def test_historical_receipt_requires_one_exact_import(self):
-        for data in (b'', self.import_line.rstrip(), self.import_line * 2):
-            with self.subTest(data=data):
-                self.path.write_bytes(data)
-                with self.assertRaisesRegex(ValueError, 'exactly one diagnostics import'):
-                    temp_publish.fitter_input(self.root, historical=True)
+
+class PublishedArtifactTests(unittest.TestCase):
+    def test_published_files_are_pinned_and_changes_are_rejected(self):
+        published = autofit.qualification.ROOT / 'models/fit/v21_temp'
+        check_publication(published)
+        with scratch() as folder:
+            copy = Path(shutil.copytree(published, Path(folder) / 'copy'))
+            library, manifest = copy / 'zpdk45_thkox.lib', copy / 'SHA256SUMS'
+            old = sha256(library.read_bytes()).hexdigest()
+            library.write_bytes(library.read_bytes() + b'* changed\n')
+            with self.assertRaisesRegex(ValueError, 'differ from their manifest'):
+                check_publication(copy)
+            manifest.write_text(manifest.read_text().replace(old, sha256(library.read_bytes()).hexdigest()))
+            with self.assertRaisesRegex(ValueError, 'pinned SHA-256'):
+                check_publication(copy)
+            (copy / 'link').symlink_to(library.name)
+            with self.assertRaisesRegex(ValueError, 'differ from their manifest'):
+                check_publication(copy)
 
 class LiveFitTests(unittest.TestCase):
     def test_pinned_parallel_hvt_fit_and_thick_oxide_convergence(self):

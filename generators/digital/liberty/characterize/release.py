@@ -18,6 +18,9 @@ from ..prestate import bench as history_bench
 from . import history, independent, views
 from .config import CELL_SETS, GRIDS
 from .identity import cell_inputs, common_inputs, grid_entry, json_bytes, lock, write
+from .shipped_inputs import (
+    COMPATIBLE, TIMING_BENCH, matches_shipped_power_sources, matches_timing_bench,
+)
 
 
 def checked_release(work, destination, *, reproduce=False):
@@ -85,6 +88,20 @@ def release_views(requested):
 
 
 def verify_final(directory, release, *, checked=True):
+    if 'pulse_characterization_sha256' in release:
+        from ..min_pulse_width import project_release
+        source = ROOT/'liberty'
+        if directory.resolve() == source.resolve():
+            raise ValueError('The clock pulse projection belongs in the installed kit')
+        base = verify_final(source, published_final(source), checked=checked)
+        if set(base['files']) != {path.name for path in directory.glob('*.lib')}:
+            raise ValueError('Invalid projected Liberty file inventory')
+        if release != json.loads((directory/'record.json').read_bytes()):
+            raise ValueError('Changed projected Liberty receipt')
+        for name, expected in project_release(source, base).items():
+            if (directory/name).read_bytes() != expected:
+                raise ValueError(f'Changed projected Liberty file {name}')
+        return release
     if (release['schema'] != FINAL_SCHEMA or release['simulator'] != 'ngspice-44.2'
             or release['grid'] != grid_entry('final') or release['method'] != method()):
         raise ValueError('Invalid final release metadata')
@@ -94,13 +111,35 @@ def verify_final(directory, release, *, checked=True):
         raise ValueError('Invalid final release cell set')
     specs = contracts(names)
     inputs = dict(common=common_inputs('final'), cells=cell_inputs(specs))
-    source = 'generators/digital/liberty/characterize/release.py'
-    files = inputs['common']['files']
-    if release['inputs'] != inputs and files.get(source) == COMPATIBLE_RELEASE_SOURCE_SHA256:
-        files[source] = '2348cb420f27c340fb065e9659a42c68fc0c3e3693538e78800d6846202f0e91'
+    if release['inputs'] != inputs:
+        # Preserve the raw identities of newly generated releases and pieces.
+        from ..min_pulse_width import replay_base_inputs
+
+        files = inputs['common']['files']
+        recorded_files = release['inputs']['common']['files']
+        replay_base_inputs(files, recorded_files)
+        recorded_bench = recorded_files.get(TIMING_BENCH)
+        if recorded_bench is not None and matches_timing_bench(files.get(TIMING_BENCH), recorded_bench):
+            files[TIMING_BENCH] = recorded_bench
+
+        config_path = 'generators/digital/liberty/config.py'
+        compatible = (
+            ('generators/digital/liberty/characterize/release.py', COMPATIBLE_RELEASE_SOURCE_SHA256,
+             '2348cb420f27c340fb065e9659a42c68fc0c3e3693538e78800d6846202f0e91'),
+            ('generators/digital/liberty/characterize/shipped_inputs.py',
+             '36570c7acf8ddde9b06dbee8e63c36a3a311c05b359ee12fa20bf92face1eeae',
+             '22fe5301990cea2f5ac3f2500035345736f424e34918d36138bc8572c7aae6cf'),
+            (config_path, COMPATIBLE[config_path][0],
+             'f7879ec5a596bef2ea48cee4a7db6a5c9b88e6ffceebd8cd0bb614d04fc80417'),
+        )
+        for path, current, historical in compatible:
+            if files.get(path) == current and recorded_files.get(path) == historical:
+                files[path] = historical
+        if release['inputs'] != inputs or not matches_shipped_power_sources(ROOT):
+            raise ValueError('Final release inputs or selection changed')
     selection = dict(mode='complete', sha256=record.digest(
         json_bytes(history.complete_report(inputs, history.inventory(specs)))))
-    if release['inputs'] != inputs or release['selection'] != selection:
+    if release['selection'] != selection:
         raise ValueError('Final release inputs or selection changed')
     requested = release_views(release['views'])
     if tuple(release['views']) != requested:

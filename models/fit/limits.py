@@ -14,7 +14,8 @@ import re
 from collections import Counter
 from generators.klayout.release import Projection
 from generators.sram.timing.stimulus import Point
-from models.fit.compact_cell_limits import V50_CELL_LINES, v50_lines, v50_receipts as v50_receipts
+from checks.digital.harvest_replay import v50_receipts as v50_receipts
+from models.fit import compact_cell_limits
 
 ROOT=Path(__file__).resolve().parents[2]
 IMPLICATIONS={
@@ -34,8 +35,7 @@ def ldo_lines(root):
     def samples(values, scale=1):
         return ', '.join(f'{value*scale:g}' for value in values)
 
-    points = ', '.join(f"{row['corner'].upper()} at {row['temperature_c']} °C"
-                       for row in spec['cases'])
+    points = ', '.join(f"{row['corner'].upper()} at {row['temperature_c']} °C" for row in spec['cases'])
     selected = ', '.join(f"`{row['routed_rc']}`" for row in spec['cases'])
     return [
         '## Low-dropout regulator', '',
@@ -117,7 +117,6 @@ def converter_lines(root=ROOT, *, release_50=False):
         RECORD, io_pad_drops, io_pad_lines, output_wire_lines, recorded_currents,
         supply_drops, supply_lines,
     )
-
     record, currents = recorded_currents(Path(root)/RECORD.relative_to(ROOT))
     pads = record['pad_paths']
     return ['## Four-bit converter simulation', '',
@@ -270,7 +269,22 @@ is predictive only. Manufacturing sign-off is outside its scope.
 '''.split('\n')
 
 
-def pex_lines(root=ROOT):
+def orientation_lines():
+    return ['In release 6.0 the capacitance extraction of routed digital designs (`tools/field_rc.py`)',
+            'still adds up all capacitance of one pair of nets, or of one net to ground, and puts',
+            'the whole sum on the node nearest the largest single contribution. It slices wire',
+            'shapes along horizontal bands, so a route turned by 90 degrees is sliced differently.',
+            'On a symmetric metal1 route this can move ground capacitance from the middle to one',
+            'end while the total stays the same, so the RC delay depends on the routing direction.',
+            'The `zprobe pex-audit` check `check_orientation_invariance` compares SPEF files of a',
+            'route and its 90-degree turn and reports `orientation_anisotropy` and',
+            '`single_node_aggregation`. It is a Python function in `generators/zprobe/pex_audit.py`,',
+            'not yet a `zprobe` command, and needs one driver and one receiver on each net with',
+            'resistors. It does not see a misplacement that both directions share. A spatial 3D',
+            'or 2.5D replacement of this placement is planned for release 7.0.', '']
+
+
+def pex_lines(root=ROOT, *, orientation=False):
     expected = json.loads((Path(root)/'checks/pex/expected.json').read_text())['coupons']
     coupons = json.loads((Path(root)/'generators/pex/coupons.json').read_text())['coupons']
     from checks.pex.expectations import assess
@@ -316,7 +330,8 @@ def pex_lines(root=ROOT):
             'Nothing below those ports is extracted: no poly, contact,',
             'active or well resistance. Same-net capacitances are omitted.',
             'These results are predictive only, with no silicon validation,',
-            'manufacturing or sign-off use.', ''] + wire_capacitance_lines(root)
+            'manufacturing or sign-off use.', '',
+            *(orientation_lines() if orientation else []), *wire_capacitance_lines(root)]
 
 
 def layout_rc_lines():
@@ -626,7 +641,6 @@ def grid_lines(root=ROOT):
 def liberty_lines(root=None, *, release_15=None, release_50=False):
     from checks.liberty.history import release_sample
     from generators.digital.liberty.config import CORNERS
-
     root = Path(root) if root is not None else ROOT
     if release_15 is None:
         tech = root/'tech'
@@ -638,8 +652,7 @@ def liberty_lines(root=None, *, release_15=None, release_50=False):
     grid = stored['grid']
     slews = ', '.join(f'{v:g}' for v in grid['slews_ps'])
     loads = ', '.join(f'{v:g}' for v in grid['loads_ff'])
-    corners = ', '.join(f'{key} at {v:g} V and {temp} °C'
-                        for key, (v, temp, _) in CORNERS.items())
+    corners = ', '.join(f'{key} at {v:g} V and {temp} °C' for key, (v, temp, _) in CORNERS.items())
     cell_count = len(stored['cell_set']['cells'])
     history = stored['method']['history']
     checks = stored['checks']
@@ -647,8 +660,7 @@ def liberty_lines(root=None, *, release_15=None, release_50=False):
     ordering = checks['ordering']
     max_files = {info['corner']: filename for filename, info in stored['files'].items()
                  if info['view'] == 'max'}
-    points = sum(len(release_sample((record.parent/filename).read_text(), corner)[2])
-                 for corner, filename in max_files.items())
+    points = sum(len(release_sample((record.parent/filename).read_text(), corner)[2]) for corner, filename in max_files.items())
     # Ordering counts the delays shared by all corners once per view.
     # Each delay has a transition entry and each sample checks both views.
     entries = 2 * len(max_files) * sum(view['checked']['delay'] for view in ordering.values())
@@ -661,7 +673,6 @@ def liberty_lines(root=None, *, release_15=None, release_50=False):
     summary = checks['interpolation']
     relative = summary['relative_difference']
     absolute = summary['absolute_difference_ns']
-
     library = (
         'This section describes the 4.5 library. For 5.0, see the '
         '[compact standard-cell timing limits](#release-50-compact-standard-cells).\n\n'
@@ -889,8 +900,7 @@ The largest absolute difference is {1000*absolute['maximum']:.6g} ps. The median
 '''.splitlines()
     for view in stored['views']:
         facts = ordering[view]
-        names = sorted({row['key'][0] for row in facts['leakage_minority_states']
-                        if row['ss'] <= row['tt']})
+        names = sorted({row['key'][0] for row in facts['leakage_minority_states'] if row['ss'] <= row['tt']})
         cells = ', '.join(f'`{name}`' for name in names) or 'none'
         role = {'min': 'minimum', 'max': 'maximum'}[view]
         lines += [
@@ -898,8 +908,7 @@ The largest absolute difference is {1000*absolute['maximum']:.6g} ps. The median
             f"{facts['leakage_slow_above_typical']} of {facts['checked']['leakage']} states.",
             f"The fast corner has higher leakage than typical in {facts['leakage_fast_above_typical']} states.",
             f'The cells with states at or below typical at the slow corner are {cells}.']
-    lines += ['', 'These are descriptive counts, with no leakage ordering criterion.',
-              'All leakage values must be finite and positive.', '']
+    lines += ['', 'These are descriptive counts, with no leakage ordering criterion.', 'All leakage values must be finite and positive.', '']
     if not release_15:
         return lines
     lines += [
@@ -1105,8 +1114,7 @@ def flow_lines():
             'The fractional-N check also requires typical setup slack of at',
             f'least {choices.FRACN_SETUP_SLACK_FRACTION:.0%} of the period and limits peak resident memory to '
             f'{choices.FRACN_PEAK_RSS_LIMIT_BYTES / 10**9:g} GB per process.',
-            f'It caps each process at {choices.FRACN_ADDRESS_SPACE_BYTES / 1024**3:g} GiB of '
-            'address space. These are project values.',
+            f'It caps each process at {choices.FRACN_ADDRESS_SPACE_BYTES / 1024**3:g} GiB of address space. These are project values.',
             'With two jobs and the pinned tools, DRC and LVS each took about four',
             'seconds on the inverter. Use `--timeout SECONDS` with either',
             'command to limit each tool invocation. A KLayout timeout gives',
@@ -1156,13 +1164,11 @@ SRAM_SS_READ = dict(clock_slew_ps=160, load_ff=4, period_ps=Point().period_ps,
 def sram_receiver_setup_ps(root=ROOT):
     from generators.digital.liberty.config import CORNERS
     from generators.digital.liberty.writer import read_values
-
     view_maxima = []
     for _, _, label in CORNERS.values():
         path = Path(root) / 'liberty' / f'zpdk45_std__{label}__max.lib'
         values = read_values(path.read_text())
-        setup = [value for key, value in values.items()
-                 if key[:4] == ('DFF_X1', 'CLK', 'D', 'setup_rising')]
+        setup = [value for key, value in values.items() if key[:4] == ('DFF_X1', 'CLK', 'D', 'setup_rising')]
         if not setup:
             raise ValueError(f'{path.name}: missing DFF_X1 CLK-to-D setup data')
         view_maxima.append(max(setup))
@@ -1179,7 +1185,6 @@ def sram_lines(root=ROOT):
     from generators.sram.timing.sweep import (
         CONSTRAINT_LOAD_FF, EXTENDED_PERIOD_PS, FOLLOWUP_CLOCK_PS, GRID, PAIRS, ROWS, max_load_ff,
     )
-
     contract = load_contract(Path(root) / CONTRACT_PATH.relative_to(ROOT))
     receiver_setup = sram_receiver_setup_ps(root)
     view_count = len(CORNERS)
@@ -1269,7 +1274,6 @@ def sram_lines(root=ROOT):
 
 def selected_thkox_layout(selection):
     from generators.klayout.release import LAYOUT_OPTION, read
-
     path = selection.directory.parent / LAYOUT_OPTION
     if path.is_file():
         declaration = read(path)
@@ -1282,7 +1286,6 @@ def selected_loaded_range(selection, devices):
     if not selection.oxide:
         return None
     from checks.models.thkox.loaded import DECLARATION, read_range
-
     path = selection.directory.parent / DECLARATION
     if not path.exists() or not selection.includes(DECLARATION):
         return None
@@ -1293,7 +1296,6 @@ def selected_loaded_range(selection, devices):
 
 def loaded_dc_conditions(declaration, bench):
     from checks.models.thkox.loaded_bench import ARM_OHM, TERMINATION_OHM
-
     return [
         f"The predictive models cover {declaration['mode']} at {bench['supply_V']} V",
         f"and {bench['temperature_C']} °C in the `tt` section. The checks solve both",
@@ -1307,15 +1309,12 @@ def loaded_dc_conditions(declaration, bench):
 def loaded_bias_ranges(bounds):
     def signed(value):
         return f'{value:+}'.removesuffix('.0').replace('-', '−') if value else '0'
-
     labels = {'VSB_V': 'V_SB', 'VGB_V': 'V_GB', 'VDB_V': 'V_DB'}
-    return tuple(f"`{labels[key]}` [{signed(bounds[key][0])}, {signed(bounds[key][1])}] V"
-                 for key in labels)
+    return tuple(f"`{labels[key]}` [{signed(bounds[key][0])}, {signed(bounds[key][1])}] V" for key in labels)
 
 
 def loaded_range_scope(modes, *, ac_selected=False, fitted_body_note=False):
     from checks.models.thkox.loaded import expected_vsb_reach
-
     reach = expected_vsb_reach(ac_selected)
     nmos = f"{reach['n']:+.3f}"
     pmos = f"{reach['p']:+.3f}".replace('-', '−')
@@ -1339,14 +1338,11 @@ def loaded_range_scope(modes, *, ac_selected=False, fitted_body_note=False):
 
 def selected_loaded_ac_range(selection, loaded, layout):
     from generators.klayout.release import AC_RANGE, LOADED_RANGE
-
     root = selection.directory.parent
     path = Path(AC_RANGE)
     if loaded is None or layout is None or not selection.includes(path) or not (root/path).is_file():
         return None
-
     from checks.models.thkox import ac_criteria
-
     declaration = json.loads(ac_criteria.verify_manifest(root, files={path})[path])
     try:
         # Changing the DC declaration leaves its own text editable, but
@@ -1381,7 +1377,6 @@ def loaded_ac_frequency_list(ac):
 def loaded_ac_lines(root, ac, grid_step_nm, *, include_banked_io_note):
     from checks.models.thkox import ac_criteria, ac_replay
     from checks.models.thkox.loaded_bench import ARM_OHM, TERMINATION_OHM
-
     frozen = ac_criteria.verify_manifest(root)
     counts = Counter()
     holdouts = {}
@@ -1392,7 +1387,6 @@ def loaded_ac_lines(root, ac, grid_step_nm, *, include_banked_io_note):
             counts.update((polarity, row['key'][0]) for row in rows)
             if use == 'holdout':
                 holdouts[polarity] = len(rows)
-
     geometry = ac['geometry']
     width, holdout = geometry['width_fit_nm'], geometry['width_holdout_nm']
     interior = ' and '.join(f'{value:g} nm' for value in geometry['interior']['widths_nm'])
@@ -1449,9 +1443,7 @@ def loaded_ac_lines(root, ac, grid_step_nm, *, include_banked_io_note):
             key = body, f'{vsb:+g}'.replace('-', '−') if vsb else '0'
             bias_groups.setdefault(key, []).append(f"{bias['VDS_V']:+.2f}".replace('-', '−'))
         polarity = 'nMOS' if name == 'nfet_thkox' else 'pMOS'
-        lines.extend(f"| {polarity} | {body} | {vsb} | {', '.join(vds)} |"
-                     for (body, vsb), vds in bias_groups.items())
-
+        lines.extend(f"| {polarity} | {body} | {vsb} | {', '.join(vds)} |" for (body, vsb), vds in bias_groups.items())
     lines += [
         '', 'A terminal admittance is the AC current into the sensed terminal divided by the applied',
         'AC voltage. Hold the other terminals at AC ground for each terminal reading. The tied circuit',
@@ -1468,7 +1460,6 @@ def loaded_ac_lines(root, ac, grid_step_nm, *, include_banked_io_note):
     for name, spec in ac_criteria.OBSERVABLES.items():
         floor = f'{spec.floor*1e9:g} nS' if spec.unit == 'S' else f'{spec.floor*1e15:g} fF'
         lines.append(f'| `{name}` | {descriptions[name]} | ±{spec.relative:.0%} | {floor} |')
-
     per_group, = set(counts.values())
     exception_counts = {polarity: len(rows) for polarity, rows in ac_replay.HOLDOUT_LIMITS.items()}
     limit, = {bound for rows in ac_replay.HOLDOUT_LIMITS.values() for bound in rows.values()}
@@ -1553,7 +1544,6 @@ def thkox_layout_scope(layout):
             'Each thick-oxide PCell has one well, one transistor island and one contacted',
             'body tap. B lands on the tap’s metal1. The default layout straps S to B.',
         ]
-
     unit = layout['unit']
     default = layout['default']
     landing = unit['B'].removeprefix('tap ')
@@ -1574,7 +1564,6 @@ def thkox_layout_scope(layout):
 def sram_period_lines(collection=None):
     from generators.sram.timing.stimulus import READBACK_OPEN_PS
     from generators.sram.timing.sweep import CORNERS_ORDER
-
     lines = ['At each corner, the Liberty minimum period uses the longest measured passing',
              f'bound among access pairs that include a read. It preserves the {READBACK_OPEN_PS} ps',
              'readback window. Write-only minimum periods are reported separately as',
@@ -1586,19 +1575,16 @@ def sram_period_lines(collection=None):
         raise ValueError('SRAM minimum periods require a complete checked collection')
     bounds = collection['bounds']
     published = {row['point'][0]: row['most_restrictive'] for row in bounds['minimum_period']}
-    lines += ['| Corner | Liberty minimum (ps) | Limiting access pair | Write-only minimum (ps) |',
-              '| --- | ---: | --- | ---: |']
+    lines += ['| Corner | Liberty minimum (ps) | Limiting access pair | Write-only minimum (ps) |', '| --- | ---: | --- | ---: |']
     for corner in CORNERS_ORDER:
         read = published[corner]
-        write = max(row['most_restrictive']['value'] for row in bounds['write_only_periods']
-                    if row['point'][0] == corner)
+        write = max(row['most_restrictive']['value'] for row in bounds['write_only_periods'] if row['point'][0] == corner)
         lines.append(f'| {corner.upper()} | {read["value"]:.12g} | {read["case"]["mode"]} | {write:.12g} |')
     return [*lines, '']
 
 
 def sram_clock_failures(evidence, contract):
     from generators.sram.timing.sweep import UnsettledReadbackWord, settled_word
-
     failures = []
     for cycle, expected in sorted(evidence['expected_words'].items(), key=lambda item: int(item[0])):
         levels = evidence['readback'].get(cycle)
@@ -1621,7 +1607,6 @@ def sram_clock_failures(evidence, contract):
 
 def sram_clock_lines(record, contract):
     from generators.sram.timing.sweep import CORNERS_ORDER, GRID, max_load_ff
-
     bounds = record['bounds']
     widths = ('min_pulse_width_high', 'min_pulse_width_low')
     limits = {
@@ -1664,8 +1649,7 @@ def sram_clock_lines(record, contract):
         '| --- | --- | --- | ---: | ---: | ---: | ---: | --- |',
     ]
     for corner in CORNERS_ORDER:
-        longest_write = max((writes[corner, 'minimum_period', slew] for slew in GRID.slews_ps),
-                            key=lambda winner: winner['value'])
+        longest_write = max((writes[corner, 'minimum_period', slew] for slew in GRID.slews_ps), key=lambda winner: winner['value'])
         for label, winner in (
             ('High width', limits[corner, widths[0]]), ('Low width', limits[corner, widths[1]]),
             ('Read-inclusive period', periods[corner]), ('Write/write period', longest_write),
@@ -1682,7 +1666,6 @@ def sram_clock_lines(record, contract):
 def sram_power_lines(bounds, contract):
     from generators.digital.liberty.config import GRID_LOADS_FF
     from generators.sram.timing.sweep import CORNERS_ORDER
-
     pins = [pin for port in contract.data['ports_in_order'] if port['direction'] == 'input'
             for pin in contract.port_bits[port['name']]]
     power = bounds['power']
@@ -1708,8 +1691,7 @@ def sram_power_lines(bounds, contract):
         lines.append(f'| `{pin}` | ' + ' | '.join(cells) + ' |')
     standard_limit = max(GRID_LOADS_FF)
     if all(cap > standard_limit for cap in clock_caps):
-        clock_loads = ', '.join(f'{cap:.2f} fF at {corner.upper()}'
-                                for corner, cap in zip(CORNERS_ORDER, clock_caps, strict=True))
+        clock_loads = ', '.join(f'{cap:.2f} fF at {corner.upper()}' for corner, cap in zip(CORNERS_ORDER, clock_caps, strict=True))
         lines += ['', f'`CLK` loads its driver by about {round(max(clock_caps))} fF ({clock_loads}),',
                   f'above the {standard_limit:g} fF maximum for standard-cell outputs with characterized drive.',
                   'The constant outputs `TIEHI/Y` and `TIELO/Y` lack both a load rating and',
@@ -1731,7 +1713,6 @@ def sram_power_lines(bounds, contract):
 
 def sram_energy_lines(bounds):
     from generators.sram.timing.sweep import CORNERS_ORDER, EXTENDED_PERIOD_PS, PERIOD_PS
-
     ranges = {tuple(row['point']): row for row in bounds['access_energy']}
     lines = [
         '### Supply energy per access', '',
@@ -1746,13 +1727,10 @@ def sram_energy_lines(bounds):
         '| Corner | Operation | Output load | Range (fJ/access) | Minimum measured with | Maximum measured with |',
         '| --- | --- | --- | ---: | --- | --- |',
     ]
-
     def conditions(row):
         case = row['case']
         history = 'matching' if case['history'] else 'complementary'
-        return (f'{case["load_ff"]:g} fF, {case["clock_ps"]:g} ps, row {case["row"]}, '
-                f'{history}, word `{case["word"]:02b}`')
-
+        return f'{case["load_ff"]:g} fF, {case["clock_ps"]:g} ps, row {case["row"]}, {history}, word `{case["word"]:02b}`'
     for corner in CORNERS_ORDER:
         for operation in ('read', 'write'):
             for group in ('legal', 'overload'):
@@ -1766,7 +1744,6 @@ def sram_energy_lines(bounds):
 
 def sram_measured_lines(record, contract):
     from generators.sram.timing.stimulus import READBACK_OPEN_PS
-
     bounds = record['bounds']
     floor = {}
     for row in bounds['minimum_period']:
@@ -1806,7 +1783,6 @@ def sram_measured_lines(record, contract):
 def sram_timing_lines(root, collection=None):
     from generators.sram.contract import CONTRACT_PATH, load_contract
     from generators.sram.liberty_release import MEASURED, _read_bytes, _unique_fields, regenerate_release
-
     lines = sram_lines(root)
     if collection is not None:
         return lines + sram_period_lines(collection)
@@ -1874,16 +1850,12 @@ def v45_lines(root):
     good = [row for row in reports if row['fault'] == 'none']
     nominal = good[0]
     faults = {row['fault']: row for row in reports if row['fault'] != 'none'}
-    lines += ['| Path | Minimum isolation, 10 MHz to 1 GHz (dB) | Peak switching disturbance (mV) |',
-              '| --- | ---: | ---: |']
-    for key, label in (('psub', 'p-substrate'), ('guard', 'Guard ring with Kelvin return'),
-                       ('dnwell', 'Deep n-well')):
+    lines += ['| Path | Minimum isolation, 10 MHz to 1 GHz (dB) | Peak switching disturbance (mV) |', '| --- | ---: | ---: |']
+    for key, label in (('psub', 'p-substrate'), ('guard', 'Guard ring with Kelvin return'), ('dnwell', 'Deep n-well')):
         lines.append(f"| {label} | {nominal[f'isolation_{key}_db']:.2f} | {nominal['path_peak_mv'][key]:.2f} |")
-
     def span(key):
         values = [row[key] for row in good]
         return f'{min(values):.2f} to {max(values):.2f}'
-
     lines += ['',
         f"The table is at {nominal['psub_v']:g} V substrate and {nominal['dnwell_v']:g} V well bias.",
         f'Across {len(good)} bias points, deep n-well isolation is {span("isolation_dnwell_db")} dB and its',
@@ -1895,6 +1867,9 @@ def v45_lines(root):
         'and does not predict the isolation of a particular design.', '']
     return lines
 
+
+def v50_lines(root):
+    return compact_cell_limits.v50_lines(v50_receipts(root))
 
 def v21_temp_lines(root):
     receipt = json.loads((root / 'models/fit/v21_temp/publication-receipt.json').read_text())
@@ -1959,8 +1934,7 @@ V55_CARDS = (
      'Layout readback and DC at the typical corner and 27 °C; no design rule, LVS or extraction result.'),
     ('Cascode layout pair', r'cascode_pair', 'analog',
      'Layout readback and DC at the typical corner and 27 °C; no design rule, LVS or extraction result.'),
-    ('Mixed-signal fault robustness', r'ms-robustness', 'mixed_signal',
-     'The 20 faults of a calibration matrix; other faults are not covered.'),
+    ('Mixed-signal fault robustness', r'ms-robustness', 'mixed_signal', 'The 20 faults of a calibration matrix; other faults are not covered.'),
     ('Variation and crosstalk timing tables', r'sta-audit(-tables|:.+)', 'digital',
      'The audit covers 1 routed-SI case (`metal1 L50 tt`) and 1 sequential LVF case (`DLH_X1 tt`). The current consumer excludes 71 of 106 LVF records, all combinational, including 4 with negative values tracked for 6.0.'),
 )
@@ -1975,8 +1949,7 @@ V55_CLASS_FIELDS = (r'((evidence|evaluation)_)?(mode|kind|class)|classification|
 def v55_synthetic(value, classifies=False):
     """True if a classifying field, at any depth, names synthetic-fixture."""
     if type(value) is dict:
-        return any(v55_synthetic(item, bool(re.fullmatch(V55_CLASS_FIELDS, key.lower())))
-                   for key, item in value.items())
+        return any(v55_synthetic(item, bool(re.fullmatch(V55_CLASS_FIELDS, key.lower()))) for key, item in value.items())
     if type(value) is list:
         return any(v55_synthetic(item, classifies) for item in value)
     return classifies and type(value) is str and 'synthetic-fixture' in value.lower()
@@ -2010,8 +1983,7 @@ def v55_lines(root, *, development=False):
                 (type(retained) is not int or retained != 0, 'waveform_bytes_retained must be the integer 0'),
                 (not controls or not all(control['passed'] for control in controls),
                  'needs at least one negative control, and every one must pass'),
-                (not digests or not all(type(value) is str and re.fullmatch('[0-9a-fA-F]{64}', value)
-                                        for value in digests),
+                (not digests or not all(type(value) is str and re.fullmatch('[0-9a-fA-F]{64}', value) for value in digests),
                  'expected a 64-hex source_card_sha256 or source_sha256'),
                 (record['verdict'] not in V55_VERDICTS.get(label, ()),
                  f"a {record['verdict']} verdict cannot be quoted for this card"),
@@ -2019,8 +1991,17 @@ def v55_lines(root, *, development=False):
                  'sha256 must be present and match the exact record body')):
             if refused:
                 raise ValueError(f'{name}: {reason}')
-        if name == 'robustness.json' and record['case_id'] == 'ms-robustness':
+        if label == 'Mixed-signal fault robustness':
             rob = record
+            if (not isinstance(sar_rtl := rob.get('sar_rtl_verification'), dict)
+                    or sar_rtl.get('passed') is not True or sar_rtl.get('verified_by') != 'icarus-verilog'
+                    or sar_rtl.get('codes_verified') != 1024):
+                raise ValueError(f'{name}: invalid SAR RTL verification')
+            required = {'held_out_above_limit_outside_range', 'above_limit_trials', 'above_limit_cells',
+                        'unsupported_trials', 'missed_above_limit_trials', 'false_alarm_rate',
+                        'detection_rate', 'indistinguishable_fault_pairs'}
+            if absent := required - rob['metrics'].keys():
+                raise ValueError(f'{name}: missing robustness metrics {sorted(absent)}')
         if label == V55_CARDS[-1][0]:
             timing = {control['control_id']: control['observed'] for control in controls
                       if control['control_id'] in ('lvf_table', 'si_table')}
@@ -2041,10 +2022,8 @@ def v55_lines(root, *, development=False):
         'inputs of its record. No record is a foundry qualification or a release timing sign-off.', '']
     results = [] if preview else ['| Evidence card | Record | Verdict | Negative controls passed | Source SHA-256 |',
         '| --- | --- | --- | ---: | --- |', *(row for found in rows.values() for row in found), '']
-    if rob and (not isinstance(sar_rtl := rob.get('sar_rtl_verification'), dict) or sar_rtl.get('passed') is not True
-                or sar_rtl.get('verified_by') != 'icarus-verilog' or sar_rtl.get('codes_verified') != 1024):
-        raise ValueError('robustness.json: invalid SAR RTL verification')
-    if rob and 'detection_rate' in (metrics := rob['metrics']) and 'held_out_above_limit_outside_range' in metrics:
+    if not preview:
+        metrics = rob['metrics']
         held_out, trials, cells = (metrics[key] for key in ('held_out_above_limit_outside_range', 'above_limit_trials', 'above_limit_cells'))
         unsupported, missed = metrics['unsupported_trials'], metrics['missed_above_limit_trials']
         alarms = f"a {metrics['false_alarm_rate']:.2%} false-alarm rate" if metrics['false_alarm_rate'] else 'zero false alarms'
@@ -2185,6 +2164,66 @@ def v55_lines(root, *, development=False):
         '  117.40 mV for bare `psub`). `Vdigital` uses global ground `0` even when `ref` shifts with `psub_v`. Release 6.0 plans fixes for all four benches.', '',
         'The kit uses two-part `X.Y` release numbers. `X` advances for changes requiring re-signoff and `Y` for compatible changes.',
         '[Release numbering policy](decisions.md#release-numbering)', '']
+
+
+def v60_lines(root):
+    """Describe the release 6.0 scope without adding a capability anchor."""
+    return [
+        '---', '', '**Release 6.0 scope**', '', *compact_cell_limits.V60_TIMING_LINES,
+        'With the 6.0 controller, the 480 × 300 µm die has 24 top-level instances, including 14 pads.',
+        'Whole-die DRC found zero violations and 433 density warnings. Both LVS comparisons matched 730 MOSFETs and 24 clamp diodes.',
+        'VIN and VRAMP wire estimates are 2.563 and 2.640 fF. These are 1.453 and 1.376 fF below the',
+        '4.016 fF lower bound for each simulated pair of clamp junctions.',
+        'The [6.0 current record](../examples/mixed/converter/currents-v60.toml) uses the routed converter',
+        'with eight parallel cuts at each VDD via level and includes the output wire loads.', '',
+        '**High-threshold standard-cell placement.** The `*_HVT` cells use the 4.5 v1 layout with 140 nm power rails',
+        'and `metal1` signal pins. Direct abutment in 5.0 or 5.5 Euler v2 rows with mirrored 70 nm rails (`mirrored_70nm`)',
+        'and `metal2` signal pins triggers `METAL1.2` spacing violations. Use separate rows.',
+        'Euler v2 HVT layouts are deferred to a separate architecture update for release 6.0 or later.', '',
+        '**Wide-metal DRC.** Release 6.0 rules `METALn.5-.9` can miss short consecutive jogs that narrow below the',
+        'wide-metal width threshold and notches in the same polygon, both tracked for Release 7.0.', '',
+        '**Z-Probe commands.** The kit installs six commands in `bin/zprobe` — `match-audit`, `sta-audit`, `lut-size`,',
+        '`ms-check`, `view-audit` and `pex-audit`. All six run without importing `checks.*`, including',
+        '`checks.evidence_schema`. Stage 1 tests exercise all six probes on synthetic inputs for a foreign PDK',
+        'dialect. The `view-audit` fixtures use the supply names `VPWR`, `VGND`, `VPB` and `VNB`.',
+        'The `ota` and `sar` replays refuse unsupported foreign models. Porting to a real third-party PDK',
+        'remains unverified.', '',
+        '**Complete parasitic extraction.** Stage 2 qualification passed with zero stage failures across 707 corpus',
+        'layouts, 5,527 complete sections, 20,879 groupings and 12,202 preservation checks. The dense layout used',
+        'fallback extraction.', '',
+        '**3D parasitic extraction audit.** Native SPEF remains the canonical input for digital timing.',
+        'OpenRCX runs only as a comparison. The legacy 2D section-slicer in `tools/field_rc.py` and `generators/pex/` is frozen.',
+        'The `pex-audit` Python checks detect loss of mutual capacitance, a shift in coupling location at constant `C_total`,',
+        'and incorrect floating-shield reduction. They also check OpenRCX for `C_c == 0` at orthogonal crossings and',
+        'excess capacitance with `DIAGMODEL ON`. Rotated coupons check 90°-rotation anisotropy and collapse of distributed',
+        'capacitance onto a single node. The kit ships no 3D field-solver baseline. A 3D field solver and both extractors',
+        'have yet to run on the coupons. `PASS` requires a baseline from a 3D field solver. A clean synthetic run returns',
+        '`UNSUPPORTED`. A detected native fault or failed control returns `FAIL`. Synthetic tests show that the scorer',
+        'detects injected faults. Extractor accuracy on the coupons remains unverified.', '',
+        '**DC filament inductance.** `filament_inductance_h()` in `generators/inductor/filaments.py`',
+        'is an internal DC numerical kernel for estimating inductance. Callers must supply validated',
+        'Manhattan (axis-aligned) segments with positive length, width, and thickness. The `Segment`',
+        'class in `generators/inductor/geometry.py` enforces these requirements.', '',
+        '**Fixed-load OTA repair and thermal noise.** `generators/analog/ota5t_postpex.py` tests closed-loop repair of the',
+        'five-transistor OTA with fixed lumped RC parasitics and Pelgrom mismatch. The same supplied parasitics are used',
+        'through the repair loop. A GDS re-extraction loop is planned for release 7.0. A separate noise check measures',
+        'standard-threshold (SVT) white thermal noise at operating bias. It doubles `ntnoi` as a causal control and checks',
+        'that the thermal noise power spectral density doubles.', '',
+        '**Hierarchical physical SRAM.** The `64×32` macro holds 2,048 bits (256 B) and uses a `2 × 4` arrangement of',
+        'physical `32×8` tiles. The layout is placement only, with no top-level bank-select logic, output multiplexer,',
+        'or signal and supply wiring. The read and write checks simulate the netlist. Layout-versus-schematic is pending.',
+        'Keep this macro out of place-and-route and tape-out flows. The `256×32` macro is planned for release 8.0.',
+        'The single-bank `v45_sram_kib` runs provide RC-sensitivity baseline data only.', '',
+        '**Predictive timing variation and SAR write.** High-threshold (HVT) Liberty Variation Format (LVF) tables are absent',
+        'from the shipped libraries. The checks cover only arc 0 of `BUF_X8_HVT` and `INV_X1_HVT` at three slew/load points.',
+        'They apply only at the typical (TT) corner at 1.00 V and 27 °C. Eligible rows use one HVT-native formula verified',
+        'by the B1–B3 checks for provenance, device variation and timing readback. Other corners remain quarantined.',
+        '`generators/mixed/sar_write_closed_loop.py` enforces a machine-checked list of ideal and behavioral elements.',
+        'The `ideal_element_count` tracks progress toward zero in release 8.0.', '',
+        '**Thick-oxide layouts saved as OASIS.** The release 6.0 DRC deck also accepts OASIS, including gzip files with several members.',
+        'It checks only the drawing forms that survive conversion, such as magnified placements. It cannot see GDS-only flags such',
+        'as absolute scale or angle. Save as GDS when you need that check. A truncated or damaged archive is an unverifiable stream.', '',
+        '`sar_cdac` and all five layout fault variants pass `tools/zpdk45_drc.py` with zero violations.', '']
 
 
 def render(root=ROOT, *, sram_timing=None):
@@ -2489,23 +2528,16 @@ def render(root=ROOT, *, sram_timing=None):
               'KLayout reading are checked. The digital smoke check reads technology and cell',
               'LEF in OpenROAD and compares layer, via, library-cell and instance counts.',
               'It checks no routing or rules in OpenROAD.', '']
-    lines += sram_timing_lines(root, sram_timing)
-    lines += platform_lines()
-    lines += flow_lines()
-    lines += liberty_lines(root, release_15=selection.version >= (1, 5),
-                           release_50=selection.version >= (5, 0))
-    lines += leakage
-    lines += analog_lines(root)
-    if release_14 and selection.includes('docs/guide/ldo.md'):
-        lines += ldo_lines(root)
+    lines += [*sram_timing_lines(root, sram_timing), *platform_lines(), *flow_lines()]
+    lines += [*liberty_lines(root, release_15=selection.version >= (1, 5), release_50=selection.version >= (5, 0)),
+              *leakage, *analog_lines(root)]
+    if release_14 and selection.includes('docs/guide/ldo.md'): lines += ldo_lines(root)
     lines += converter_lines(root, release_50=selection.version >= (5, 0))
     if selection.version >= (1, 7) and (root/'examples/mixed/converter/dual_domain_compact_die.py').is_file():
         lines += dual_domain_converter_lines()
-    lines += pex_lines(root)
-    if release_14 and selection.includes('generators/pex/layout_rc.py'):
-        lines += layout_rc_lines()
-    if release_14 and selection.includes('generators/pex/thkox.py'):
-        lines += thkox_rc_lines()
+    lines += pex_lines(root, orientation=selection.version >= (6, 0))
+    if release_14 and selection.includes('generators/pex/layout_rc.py'): lines += layout_rc_lines()
+    if release_14 and selection.includes('generators/pex/thkox.py'): lines += thkox_rc_lines()
     lines += fill_lines()
     lines += ['## Mixed-signal top assembly', '',
               'The [top assembler](../generators/top/README.md) places blocks in an IO ring',
@@ -2528,14 +2560,12 @@ def render(root=ROOT, *, sram_timing=None):
               'Its core supply wires use minimum width and single-cut vias. The example', 'shows connectivity and gives no current rating.', '',
               'The fill command accepts only flat layouts within its size limit.',
               'There is no routing search, timing across blocks, power analysis or', 'electromigration check.', '']
-    if selection.version >= (2, 0):
-        lines += single_die_supply_lines()
+    if selection.version >= (2, 0): lines += single_die_supply_lines()
     from generators.io.frame import Frame
     from generators.digital.stdcells.junction import decimal
     from generators.io.resistance import CORE_MAX_TILE_NM, MAX_TILE_NM
     frame = Frame(root)
-    opening, enclosure, spacing = (decimal(v * frame.inputs.dbu_nm / 1000) for v in
-                                   (frame.opening, frame.enclosure, frame.opening_space))
+    opening, enclosure, spacing = (decimal(v * frame.inputs.dbu_nm / 1000) for v in (frame.opening, frame.enclosure, frame.opening_space))
     lines += ['## Pad openings', '',
               'The supply pads, analog pad, corner and fillers are for a 1.0 V core.',
               f'The {opening} µm pad opening, {enclosure} µm metal10 enclosure and {spacing} µm minimum',
@@ -2571,11 +2601,9 @@ def render(root=ROOT, *, sram_timing=None):
     if omitted_technologies:
         if not selection.oxide:
             lines.append('<a name="thick-oxide-transistors"></a>')
-        items = ' and '.join(f"the {group['label']} (release {group['release'].removeprefix('v')})"
-                             for group in omitted_technologies)
+        items = ' and '.join(f"the {group['label']} (release {group['release'].removeprefix('v')})" for group in omitted_technologies)
         selected = '.'.join(map(str, selection.version))
-        lines += [f'The source tree includes {items}, which release {selected} omits '
-                  'and which cannot be used with it.', '']
+        lines += [f'The source tree includes {items}, which release {selected} omits and which cannot be used with it.', '']
     if selection.version >= (2, 1) and (root / 'models/fit/v21_temp/publication-receipt.json').is_file():
         lines += v21_temp_lines(root)
     if selection.version >= (2, 2):
@@ -2644,21 +2672,17 @@ def render(root=ROOT, *, sram_timing=None):
             '- `fracn` exceeds the truncation and transition limits in all 18 cases and the',
             '  load limit in 6 of them. Its total negative slack is 0 ps in every case,',
             '  and its smallest setup slack is +159.9 ps.', '']
-    if selection.version >= (4, 5):
-        lines += v45_lines(root)
-    if selection.version >= (5, 0):
-        lines += [*V50_CELL_LINES, *v50_lines(root)]
-    if selection.version >= (5, 5):
-        lines += v55_lines(root, development=selection.version == (5, 5))
+    if selection.version >= (4, 5): lines += v45_lines(root)
+    if selection.version >= (5, 0): lines += [*compact_cell_limits.V50_CELL_LINES, *v50_lines(root)]
+    if selection.version >= (5, 5): lines += v55_lines(root, development=selection.version == (5, 5))
+    if selection.version >= (6, 0): lines += v60_lines(root)
     return '\n'.join(lines)
-
 
 if __name__=='__main__':
     import argparse
 
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--reviewed-sram-timing', type=Path,
-                        help='complete checked SRAM collection accepted for release')
+    parser.add_argument('--reviewed-sram-timing', type=Path, help='complete checked SRAM collection accepted for release')
     args = parser.parse_args()
     collection = json.loads(args.reviewed_sram_timing.read_text()) if args.reviewed_sram_timing else None
     (ROOT/'docs/limits.md').write_text(render(sram_timing=collection))

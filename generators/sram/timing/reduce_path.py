@@ -184,15 +184,73 @@ def _coupled(card):
     return card.kind == 'C' and not GROUND.intersection(card.nodes)
 
 
-def retained_cells(bundle, row, col, *, extra=()):
+def retained_cells(bundle, row, col, *, extra=(), retain_active_row=True):
     adj, lane, far = targets(bundle, row, col)
     # Keep both lanes on the observed rows. With a single lane, retain its three sites.
     selected = {(r, b) for r in (row, adj, far) for b in (col, lane) if b < bundle.bits}
+    active = {(row, b) for b in range(bundle.bits)} if retain_active_row else set()
     # A coupling capacitor can terminate on a storage net. Keep its actual
     # driver and full wire network, including when that cell lies off-path.
     live_storage = {bundle.nets[node] for card in bundle.cards if _coupled(card) for node in card.nodes}
-    return frozenset(selected | set(extra) | {site for site in bundle.cells if any(
+    return frozenset(selected | active | set(extra) | {site for site in bundle.cells if any(
         f'{side}{site[0]}{site[1]}' in live_storage for side in STORAGE)})
+
+
+def _ranks(signatures):
+    rank = {key: i for i, key in enumerate(sorted(set(signatures.values())))}
+    return {node: rank[key] for node, key in signatures.items()}
+
+
+def _storage_template(wires, names, terminals, side):
+    """Canonicalize the weighted RC graph with fixed nodes and MOS pin labels."""
+    edges = [(card.kind, card.fields[-1], card.nodes) for card in wires]
+    adjacent = defaultdict(list)
+    for kind, value, (a, b) in edges:
+        adjacent[a].append((kind, value, b))
+        adjacent[b].append((kind, value, a))
+
+    def interchangeable(a, b):
+        swap = {a: b, b: a}
+        swapped = sorted((kind, value, swap.get(node, node)) for kind, value, node in adjacent[a])
+        return swapped == sorted(adjacent[b])
+
+    def label(colors):
+        while True:
+            refined = _ranks({node: (color, tuple(sorted(
+                (kind, value, names.get(other, ''), colors.get(other, -1))
+                for kind, value, other in adjacent[node]))) for node, color in colors.items()})
+            if refined == colors:
+                break
+            colors = refined
+
+        if len(set(colors.values())) < len(colors):
+            groups = defaultdict(list)
+            for node, color in colors.items():
+                groups[color].append(node)
+            tied = next(groups[color] for color in sorted(groups) if len(groups[color]) > 1)
+            # Try each distinct choice for the next label and keep the least
+            # graph. Swapping interchangeable nodes already preserves all edges.
+            choices = []
+            for node in tied:
+                if not any(interchangeable(node, other) for other in choices):
+                    choices.append(node)
+            return min((label(colors | {node: len(colors)}) for node in choices), key=lambda result: result[0])
+
+        labels = {node: f'{side.lower()}_wire{index}' for node, index in colors.items()}
+        mapping = names | labels
+        cards = []
+        for kind, value, (a, b) in edges:
+            ends = sorted((mapping[a], mapping[b]), key=lambda node: (node == '0', node))
+            cards.append((kind, *ends, value))
+        cards.sort(key=lambda card: (card[0] != 'R', card))
+        pins = sorted((labels[node], terminals[node]) for node in labels if node in terminals)
+        return (cards, pins), labels
+
+    internal = sorted({node for card in wires for node in card.nodes if node not in names and node != '0'})
+    names = names | {'0': '0'}
+    (cards, _), labels = label(_ranks({node: tuple(terminals.get(node, ())) for node in internal}))
+    lines = [f'{kind}{side}{index} {a} {b} {value}' for index, (kind, a, b, value) in enumerate(cards)]
+    return lines, labels
 
 
 def cell_template(bundle, site):
@@ -200,25 +258,33 @@ def cell_template(bundle, site):
     row, col = site
     names = dict(zip(bundle.cell_nodes(row, col), ('q', 'qb'), strict=True))
     names.update(VDD='vdd', VSS='0')
-    lines = []
-    for label, card in sorted(bundle.cells[site].items()):
+    names['0'] = '0'
+    devices = sorted(bundle.cells[site].items())
+    terminals = defaultdict(list)
+    for label, card in devices:
         if label in ACCESS:
-            side = ACCESS.index(label)
-            names[card.nodes[1]] = 'wl'
-            names[card.nodes[2]] = ('bl', 'blb')[side]
+            _, gate, source, _ = card.nodes
+            names[gate], names[source] = 'wl', SIDES[ACCESS.index(label)].lower()
+        for pin, node in enumerate(card.nodes):
+            terminals[node].append((label, pin))
+    storage_lines = []
+    storage_names = {}
+    for side in STORAGE:
+        wires = bundle.storage_wire.get(f'{side}{row}{col}', ())
+        cards, labels = _storage_template(wires, names, terminals, side)
+        storage_names.update(labels)
+        storage_lines.extend(cards)
+
+    # Latch transistors may be attached to wire taps beyond the storage aliases.
+    names.update(storage_names)
+    lines = []
+    for label, card in devices:
         try:
             nodes = [names[node] for node in card.nodes]
         except KeyError as exc:
             raise ValueError(f'Nonlocal bitcell terminal at {site}: {exc}') from exc
         lines.append(' '.join([f'X{label}', *nodes, *card.fields[5:]]))
-    for side in STORAGE:
-        wires = bundle.storage_wire.get(f'{side}{row}{col}', ())
-        internal = sorted({node for card in wires for node in card.nodes if node not in names and node != '0'})
-        names.update({node: f'{side.lower()}_wire{i}' for i, node in enumerate(internal)})
-        for index, card in enumerate(wires):
-            a, b = (names.get(node, node) for node in card.nodes)
-            lines.append(f'{card.kind}{side}{index} {a} {b} {card.fields[-1]}')
-    return '\n'.join(lines)
+    return '\n'.join([*lines, *storage_lines])
 
 
 @dataclass(frozen=True)
@@ -251,7 +317,8 @@ class OffState:
             raise ValueError('Invalid off-state cell measurement')
 
 
-def reduce_path(bundle, row, col, corner, stamps, *, opposing_q, temperature_c=None, extra=(), control=None):
+def reduce_path(bundle, row, col, corner, stamps, *, opposing_q, temperature_c=None, extra=(),
+                control=None, retain_active_row=True):
     """Return a subcircuit with complete retained RC and per-tap equivalent loads.
 
     The caller supplies one opposing storage state per column. Stamps are
@@ -262,9 +329,10 @@ def reduce_path(bundle, row, col, corner, stamps, *, opposing_q, temperature_c=N
             or any(type(q) is not int or q not in (0, 1) for q in opposing_q)):
         raise ValueError('Invalid reduction corner or opposing state')
     temperature = CORNERS_VT[corner][1] if temperature_c is None else temperature_c
-    if type(temperature) is not int or control not in (None, 'half_load', 'zero_leakage'):
+    if type(temperature) is not int or control not in (None, 'half_load', 'zero_leakage', 'unretained_active_row'):
         raise ValueError('Invalid reduction temperature or load control')
-    keep = retained_cells(bundle, row, col, extra=extra)
+    keep = retained_cells(bundle, row, col, extra=extra,
+                          retain_active_row=retain_active_row and control != 'unretained_active_row')
     if not keep <= bundle.cells.keys():
         raise ValueError('Unexpected additional live bitcell')
     inactive = bundle.cells.keys() - keep
@@ -345,16 +413,12 @@ def slice_digests(bundle):
             adjacent[a].append((kind, value, b))
             adjacent[b].append((kind, value, a))
 
-        def ranks(signatures):
-            rank = {key: i for i, key in enumerate(sorted(set(signatures.values())))}
-            return {node: rank[key] for node, key in signatures.items()}
-
-        colors = ranks({node: tuple(sorted(anchors[node])) for node in nodes})
+        colors = _ranks({node: tuple(sorted(anchors[node])) for node in nodes})
         while True:
             keys = {node: (colors[node], tuple(sorted(
                 (kind, value, fixed.get(other, str(colors.get(other)))) for kind, value, other in adjacent[node])))
                     for node in nodes}
-            refined = ranks(keys)
+            refined = _ranks(keys)
             if refined == colors:
                 break
             colors = refined

@@ -12,7 +12,7 @@ require_python()
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager, ExitStack
+from contextlib import contextmanager, ExitStack, suppress
 from dataclasses import asdict, dataclass
 import fcntl
 from hashlib import sha256
@@ -25,6 +25,7 @@ import shlex
 import stat
 import subprocess
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 
 from checks.common import single_thread_env
 from checks.sram.core.bench import CORNERS_VT, DECK_HANG_GUARD_S, TRANSIENT_STEP_PS
@@ -38,7 +39,8 @@ from generators.sram.timing.reduce_path import (
     retained_cells, slice_digests, targets, verify_slice_isomorphism,
 )
 from generators.sram.timing.stimulus import SETTLED_HIGH, SETTLED_LOW, UnsettledOutput, Waveform
-from tools import shard_plan, sram_a2_plan
+from generators.sram import _a2_helpers
+from tools import shard_plan
 from tools.release_closure import open_entry, safe_path
 from tools.sram_tile_invariance import trusted_parent
 
@@ -52,6 +54,7 @@ SFFS_TEMPERATURES = (25, 125)
 UNRETAINED_CONTROL = 'unretained_active_row'
 SKEW_CONTROL = 'skew_zero_leakage'
 RECEIPT = 'receipt.json'
+RECEIPT_SCHEMA = 3
 A2_MEMBERS = ('8x2', '8x4')
 A2_CONSTRAINTS = ('setup', 'hold', 'clock')
 AUDIT_FRACTION = 0.05
@@ -78,11 +81,11 @@ def directory(path, *, ancestor=False):
         fd = None
         for index, name in enumerate(parts):
             parent = fd
-            fd = stack.enter_context(sram_a2_plan.open_directory(name, parent))
-            sram_a2_plan.trusted_directory(fd, ancestor=ancestor or index < len(parts) - 1, system=index <= 1)
+            fd = stack.enter_context(_a2_helpers.open_directory(name, parent))
+            _a2_helpers.trusted_directory(fd, ancestor=ancestor or index < len(parts) - 1, system=index <= 1)
             chain.append((fd, name, parent))
         yield fd
-        if not all(sram_a2_plan.same_entry(*entry) for entry in chain):
+        if not all(_a2_helpers.same_entry(*entry) for entry in chain):
             raise ValueError(f'Artifact parent changed during capture: {path}')
 
 
@@ -91,13 +94,13 @@ def read_file(parent, name, *, private=False):
     with open_entry(parent, name, directory=False) as fd:
         info = os.fstat(fd)
         require(info.st_uid == os.geteuid() and not info.st_mode & 0o002
-                and sram_a2_plan.trusted_access_acl(fd, info.st_mode)
-                and (not info.st_mode & 0o020 or sram_a2_plan.is_private_upg(info.st_uid, info.st_gid))
+                and _a2_helpers.trusted_access_acl(fd, info.st_mode)
+                and (not info.st_mode & 0o020 or _a2_helpers.is_private_upg(info.st_uid, info.st_gid))
                 and (not private or stat.S_IMODE(info.st_mode) == 0o600),
                 f'Untrusted artifact file {name}')
         with os.fdopen(fd, 'rb', closefd=False) as stream:
             raw = stream.read()
-        after = sram_a2_plan.entry_stat(name, parent)
+        after = _a2_helpers.entry_stat(name, parent)
         require(os.path.samestat(info, after) and len(raw) == info.st_size
                 and (info.st_mtime_ns, info.st_ctime_ns) == (after.st_mtime_ns, after.st_ctime_ns),
                 f'Artifact changed during capture: {name}')
@@ -127,45 +130,42 @@ def publish(out, stage, parent):
             raise ValueError('Output parent changed')
         fcntl.flock(parent, fcntl.LOCK_EX)
         try:
-            sram_a2_plan.rename_new(stage, out.name, parent, parent)
+            _a2_helpers.rename_new(stage, out.name, parent, parent)
             os.fsync(parent)
         finally:
             fcntl.flock(parent, fcntl.LOCK_UN)
 
 
 @contextmanager
-def calibration_stage(out, parent):
-    with TemporaryDirectory(prefix='.v30-', dir=sram_a2_plan.fd_path(parent)) as raw_stage:
-        stage = sram_a2_plan.fd_path(parent, os.getpid())/Path(raw_stage).name
-        try:
-            yield stage
-        except Exception:
-            if any(stage.iterdir()):
-                publish(out, stage.name, parent)
-                print(f'Incomplete calibration diagnostics saved in {out}', file=sys.stderr)
-            raise
-        else:
-            publish(out, stage.name, parent)
-
-
-@contextmanager
-def output_stage(out):
+def output_stage(out, *, calibration=False):
     with directory(out.parent) as parent:
         trusted_parent(parent)
-        if os.path.lexists(sram_a2_plan.fd_path(parent)/out.name):
+        if os.path.lexists(_a2_helpers.fd_path(parent)/out.name):
             raise FileExistsError(out)
-        with TemporaryDirectory(prefix='.v30-', dir=sram_a2_plan.fd_path(parent)) as raw_stage:
-            stage = sram_a2_plan.fd_path(parent, os.getpid())/Path(raw_stage).name
-            yield stage
-            with child(parent, stage.name) as fd:
-                os.fsync(fd)
-            trusted_parent(parent)
-            publish(out, stage.name, parent)
+        with TemporaryDirectory(prefix='.v30-', dir=_a2_helpers.fd_path(parent)) as raw_stage:
+            stage = _a2_helpers.fd_path(parent, os.getpid())/Path(raw_stage).name
+            completed = False
+            try:
+                yield stage
+                completed = True
+            finally:
+                discard_waveforms(stage)
+                if not completed:
+                    for name in (RECEIPT, SHARD_RESULT, 'plan.json', 'wq-shards.jsonl'):
+                        (stage/name).unlink(missing_ok=True)
+                if completed or any(path.is_file() for path in stage.rglob('*')):
+                    with child(parent, stage.name) as fd:
+                        os.fsync(fd)
+                    trusted_parent(parent)
+                    publish(out, stage.name, parent)
+                    if not completed:
+                        print(f"Incomplete {'calibration' if calibration else 'probe'} diagnostics saved in {out}", file=sys.stderr)
 
 
 def discard_waveforms(path):
-    for waveform in path.rglob('*.dat'):
-        waveform.unlink()
+    for pattern in ('*.dat', '*.raw'):
+        for waveform in path.rglob(pattern):
+            waveform.unlink()
 
 
 class SimulationError(ValueError):
@@ -313,28 +313,35 @@ class Probe:
         return sum((self.bit ^ ((i-self.col) & 1)) << i for i in range(width))
 
 
-def bench(bundle, probe, offset, live):
-    """Build the same sampled commands and electrical probes for both circuits."""
-    contract = bundle.contract
-    row, col, bit = probe.row, probe.col, probe.bit
-    adj, _, far = targets(bundle, row, col)
-    voltage = probe.voltage
-    mask = (1 << bundle.bits)-1
-    word = probe.data_word(bundle.bits)
-    before = word ^ mask
+def probe_rows(probe):
+    words, bits = map(int, probe.member.split('x'))
+    adj, _, far = targets(SimpleNamespace(words=words, bits=bits), probe.row, probe.col)
+    return probe.row, adj, far
+
+
+def probe_stimulus(probe):
+    row, adj, far = probe_rows(probe)
+    bits = int(probe.member.split('x')[1])
+    word = probe.data_word(bits)
+    before = word ^ ((1 << bits)-1)
     initial_words = {row: before, adj: before, far: word}
     if probe.axis == 'access':
-        ops = (
-            ('write', adj, before), ('write', far, word), ('write', row, before),
-            ('read', row, before), ('write', row, word), ('read', row, word),
-            ('read', adj, before), ('read', far, word),
-        )
+        ops = (('write', adj, before), ('write', far, word), ('write', row, before), ('read', row, before),
+               ('write', row, word), ('read', row, word), ('read', adj, before), ('read', far, word))
     elif probe.axis == 'min_period':
         initial_words[row] = word
         ops = (('read', adj, before), ('read', row, word), ('read', adj, before), ('read', far, word))
     else:
         ops = (('read', row, before), ('write', row, word), ('read', row, word),
                ('read', adj, before), ('read', far, word))
+    return ops, initial_words, word, before
+
+
+def bench(bundle, probe, offset, live):
+    """Build the same sampled commands and electrical probes for both circuits."""
+    contract = bundle.contract
+    row, col, bit, voltage = probe.row, probe.col, probe.bit, probe.voltage
+    ops, initial_words, word, before = probe_stimulus(probe)
     rises = [PERIOD*i for i in range(1, len(ops)+1)]
     widths = [PERIOD/2] * len(ops)
     centers = [rise-PERIOD/4 for rise in rises]
@@ -358,7 +365,7 @@ def bench(bundle, probe, offset, live):
             levels[idx+2:] = [*sweep._ramp(rises[1]+offset, sweep.FOLLOWUP_CLOCK_PS, 1-bit), (end, 1-bit)]
     nodes = {names: f'p{i}' for i, names in enumerate(contract.terminals)}
     nodes.update(VDD='vdd', VSS='0')
-    external = {pin: f'v({nodes[pin]})' for pin in ('CLK', contract.port_bits['DOUT'][-1-col])}
+    external = {pin: f'v({nodes[pin]})' for pin in ('CLK', *contract.port_bits['DOUT'])}
     internal = {f'{storage}{r}{b}': f'v(xdut.{node.lower()})' for r, b in sorted(live)
                 for storage, node in zip(('Q', 'QB'), bundle.cell_nodes(r, b), strict=True)}
     taps = {side: f'v(xdut.{bundle.cells[row, col][access].nodes[2].lower()})'
@@ -402,29 +409,24 @@ def cell_pass(wave, row, col, bit, start, stop):
 
 
 def access_measure(bundle, probe, offset, live, model, sim, path, *, flat):
-    deck, signals, word, ops, rises, widths, end, initial_words = bench(bundle, probe, offset, live)
+    deck, signals, word, ops, rises, widths, end, data = bench(bundle, probe, offset, live)
     if not flat:
         # Equivalent cells omit the explicit storage nodes.
         absent = {node.lower() for site in bundle.cells.keys() - live for node in bundle.cell_nodes(*site)}
         deck = re.sub(r' v\(xdut\.(\w+)\)=[-+.\deE]+', lambda m: '' if m[1] in absent else m[0], deck)
     sim.run(path, deck, probe.corner, model)
-    vectors = list(dict.fromkeys(signals.values()))
-    times, values = load_samples(path/'wave.dat', 'time', vectors, 0, end*1e-12)
+    times, values = load_samples(path/'wave.dat', 'time', list(dict.fromkeys(signals.values())), 0, end*1e-12)
     wave = Waveform((t*1e12 for t in times), {
         pin: values[signal] if pin == 'current' else (v/probe.voltage for v in values[signal])
         for pin, signal in signals.items()
     })
     col = probe.col
-    out = bundle.contract.port_bits['DOUT'][-1-col]
-    state = {r: (value >> col) & 1 for r, value in initial_words.items()}
-    data = dict(initial_words)
-    readbacks = {}
-    access_ok = True
+    outputs = bundle.contract.port_bits['DOUT']
+    readbacks, access_ok = {}, True
     for i, (mode, r, value) in enumerate(ops):
-        bit = state.get(r) if mode == 'read' else (value >> col) & 1
-        state[r] = bit
         if mode == 'write':
             data[r] = value
+        bit = (data[r] >> col) & 1
         # The write verification window follows WL release. The read
         # window ends before the next rising edge and includes latch hold.
         start = rises[i] + widths[i] + 30
@@ -439,20 +441,20 @@ def access_measure(bundle, probe, offset, live, model, sim, path, *, flat):
             adj, _, _ = targets(bundle, r, col)
             cell = cell and all(cell_pass(wave, adj, b, (data[adj] >> b) & 1, start, stop)
                                 for rr, b in live if rr == adj)
+        observed = None
         if mode == 'read' and start < stop:
-            lo, hi = wave.bounds(out, start, stop)
-            observed = 1 if lo >= SETTLED_HIGH else 0 if hi <= SETTLED_LOW else None
-        else:
-            observed = None
-        readbacks[str(i)] = dict(cell=cell, read=observed, bit=bit, mode=mode)
-        access_ok &= cell and (mode != 'read' or observed == bit)
+            bounds = {pin: wave.bounds(pin, start, stop) for pin in outputs}
+            with suppress(sweep.UnsettledReadbackWord):
+                observed = sweep.settled_word(bundle.contract, bounds, f'cycle {i}')
+        readbacks[str(i)] = dict(cell=cell, read=observed, word=data[r], mode=mode)
+        access_ok &= cell and (mode != 'read' or observed == data[r])
     metrics = {}
     if probe.axis == 'access':
-        read = 5
         if access_ok:
             try:
-                crossing, slew = wave.edge(out, bool(probe.bit), rises[read]-30, rises[read]+PERIOD-30)
-                clk = wave.crossing('CLK', .5, True, rises[read]-30, rises[read]+30)
+                rise = rises[5]
+                crossing, slew = wave.edge(outputs[-1-col], bool(probe.bit), rise-30, rise+PERIOD-30)
+                clk = wave.crossing('CLK', .5, True, rise-30, rise+30)
                 metrics = {'delay_ps': crossing-clk, 'slew_ps': slew}
             except ValueError:
                 access_ok = False
@@ -622,20 +624,20 @@ def active_row_extra(bundle, row):
 
 def pair_probe(sim, path, bundle, probe, stamps, control=None):
     """Run same-stimulus pairs, keeping all bracket trials in the receipt."""
-    base_flat = bundle.circuit
-    capacitor = None
-    if control == 'coupling':
-        capacitor = with_capacitor(bundle, probe)
+    capacitor = with_capacitor(bundle, probe) if control == 'coupling' else None
+    if capacitor:
         bundle = control_copy(bundle, append_cards(bundle.circuit, capacitor))
-        base_flat = bundle.circuit
-    active_row = active_row_extra(bundle, probe.row)
-    extra = () if control == UNRETAINED_CONTROL else active_row
-    live = retained_cells(bundle, probe.row, probe.col, extra=extra)
+    base_flat = bundle.circuit
+    rows = probe_rows(probe)
+    retain = control != UNRETAINED_CONTROL
+    extra = tuple(site for row in rows for site in active_row_extra(bundle, row)) if retain else ()
+    retention = dict(extra=extra, retain_active_row=retain)
+    live = retained_cells(bundle, probe.row, probe.col, **retention)
     opposing_q = column_bits(probe.data_word(bundle.bits) ^ ((1 << bundle.bits)-1), bundle.bits)
     load_control = 'zero_leakage' if control == SKEW_CONTROL else control
     reduced = reduce_path(bundle, probe.row, probe.col, probe.corner, stamps,
-                          opposing_q=opposing_q, temperature_c=probe.temperature, extra=extra,
-                          control=load_control if load_control in ('half_load', 'zero_leakage') else None)
+                          opposing_q=opposing_q, temperature_c=probe.temperature,
+                          control=load_control if load_control in ('half_load', 'zero_leakage') else None, **retention)
     if capacitor:
         if capacitor.encode('ascii') not in reduced.splitlines(keepends=True):
             raise ValueError('The reduction changed the explicit inter-bitline capacitor')
@@ -653,35 +655,27 @@ def pair_probe(sim, path, bundle, probe, stamps, control=None):
             prefix = path/str(len(trials))
             prefix.mkdir()
             if probe.axis in ('off_bitline', 'off_leakage'):
-                measure = off_bitline_measure
-                args = (bundle, probe, live)
+                measure, args = off_bitline_measure, (bundle, probe, live)
                 options = {'leakage': probe.axis == 'off_leakage'}
             else:
-                measure = access_measure
-                args = (bundle, probe, offset, live)
+                measure, args = access_measure, (bundle, probe, offset, live)
                 options = {}
-            flat = measure(*args, base_flat, sim, prefix/'flat', flat=True, **options)
-            surrogate = measure(*args, reduced, sim, prefix/'reduced', flat=False, **options)
-            trials[offset] = {'flat': flat, 'reduced': surrogate}
+            trials[offset] = {name: measure(*args, circuit, sim, prefix/name, flat=(name == 'flat'), **options)
+                              for name, circuit in (('flat', base_flat), ('reduced', reduced))}
         return trials[offset]
 
     estimates = {}
     if probe.axis in ('setup', 'hold', 'min_period'):
         lower, upper = bracket_range(probe)
         for direction in ('flat', 'reduced'):
-            try:
-                estimates[direction] = bisect_constraint(lambda offset: pair(offset)[direction]['passed'],
-                                                         lower, upper)
-            except ValueError as exc:
-                if str(exc) != 'Unbracketed constraint search':
-                    raise
-                estimates[direction] = None
+            estimates[direction] = bracket_or_none(lambda offset: pair(offset)[direction]['passed'], lower, upper)
     else:
         pair()
+    retained_rows = sorted(row for row in rows if live.issuperset(active_row_extra(bundle, row)))
     return dict(probe=asdict(probe), trials=[dict(offset_ps=offset, **data) for offset, data in
                                            sorted(trials.items(), key=lambda item: item[0] or 0.)],
                 estimates=estimates, coupling_card=capacitor,
-                active_row_retained=live.issuperset(active_row), retained_cell_count=len(live))
+                active_row_retained=probe.row in retained_rows, retained_cell_count=len(live), retained_rows=retained_rows)
 
 
 def _finite(value):
@@ -744,8 +738,8 @@ def parse_probe(value):
     return Probe(**value)
 
 
-ACCESS_METRICS = {'write_margin_v', 'retention_v', 'active_energy_fj', 'write_energy_fj',
-                  'read_energy_fj', 'standby_energy_fj'}
+ACTIVE_ENERGY_METRICS = {'active_energy_fj', 'write_energy_fj', 'read_energy_fj'}
+ACCESS_METRICS = ACTIVE_ENERGY_METRICS | {'write_margin_v', 'retention_v', 'standby_energy_fj'}
 DIAGNOSTICS = {'off_bitline': 'off_bitline_energy_fj', 'off_leakage': 'off_leakage_energy_fj'}
 SEARCH_AXES = {'setup', 'hold', 'min_period'}
 
@@ -761,17 +755,20 @@ def validate_observation(value, probe):
     require(type(metrics) is dict and metrics.keys() == required and all(map(_finite, metrics.values())),
             f'{probe.label}: invalid observation metrics')
     readbacks = value['readbacks']
-    length = {'access': 8, 'setup': 5, 'hold': 5, 'min_period': 4}.get(probe.axis, 0)
-    expected = {str(i) for i in range(length)}
-    require(type(readbacks) is dict and readbacks.keys() == expected, 'Unexpected readback inventory')
+    ops = () if probe.axis in DIAGNOSTICS else probe_stimulus(probe)[0]
+    require(type(readbacks) is dict and readbacks.keys() == {str(i) for i in range(len(ops))},
+            'Unexpected readback inventory')
     read_passed = True
-    for bit in readbacks.values():
-        fields(bit, 'mode bit read cell', 'readback')
-        require(bit['mode'] in ('read', 'write') and type(bit['bit']) is int and bit['bit'] in (0, 1)
-                and (bit['read'] is None or (type(bit['read']) is int and bit['read'] in (0, 1)))
-                and type(bit['cell']) is bool and (bit['mode'] != 'write' or bit['read'] is None),
+    for i, (mode, _, word) in enumerate(ops):
+        stage = readbacks[str(i)]
+        fields(stage, 'mode word read cell', 'readback')
+        read = stage['read']
+        require(stage['mode'] == mode and type(stage['word']) is int and stage['word'] == word
+                and (read is None or (mode == 'read' and type(read) is int
+                                      and 0 <= read < (1 << int(probe.member.split('x')[1]))))
+                and type(stage['cell']) is bool,
                 'Invalid readback evidence')
-        read_passed &= bit['cell'] and (bit['mode'] == 'write' or bit['read'] == bit['bit'])
+        read_passed &= stage['cell'] and (mode == 'write' or read == word)
     if probe.axis == 'access':
         require(not value['passed'] or read_passed, 'Observation passes despite a failed readback')
     else:
@@ -780,7 +777,7 @@ def validate_observation(value, probe):
 
 def compare_record(record):
     """Derive status, raw residuals and every flat-fail/reduced-pass ID."""
-    fields(record, 'probe trials estimates coupling_card active_row_retained retained_cell_count', 'comparison')
+    fields(record, 'probe trials estimates coupling_card active_row_retained retained_cell_count retained_rows', 'comparison')
     probe = parse_probe(record['probe'])
     words, bits = map(int, probe.member.split('x'))
     retained, cell_count = record['active_row_retained'], record['retained_cell_count']
@@ -789,6 +786,11 @@ def compare_record(record):
             and (retained or bits > 2)
             and (cell_count >= bits + 4 if retained else cell_count < words * bits),
             'Invalid retained bitcell evidence')
+    rows, expected = record['retained_rows'], set(probe_rows(probe))
+    require(type(rows) is list and all(type(row) is int and row in expected for row in rows)
+            and rows == sorted(set(rows)) and retained is (probe.row in rows)
+            and cell_count >= len(rows)*bits and (not retained or set(rows) == expected),
+            'Invalid retained row evidence')
     trials = record['trials']
     search = probe.axis in SEARCH_AXES
     require(type(trials) is list and trials and (search or len(trials) == 1), 'Missing paired trials')
@@ -799,10 +801,7 @@ def compare_record(record):
                 'Invalid explicit coupling card')
         value = float(capacitor.split()[-1][:-1])
         require(_finite(value) and value > 0, 'Invalid explicit coupling capacitance')
-    points = {}
-    false_passes = []
-    failures = []
-    residuals = []
+    points, false_passes, failures, residuals = {}, [], [], []
     for trial in trials:
         fields(trial, 'offset_ps flat reduced', 'paired trial')
         offset = trial['offset_ps']
@@ -830,12 +829,7 @@ def compare_record(record):
                 expected_offsets.add(offset)
                 return points[offset][direction]['passed']
 
-            try:
-                expected = bisect_constraint(verdict, lower, upper)
-            except ValueError as exc:
-                if str(exc) != 'Unbracketed constraint search':
-                    raise
-                expected = None
+            expected = bracket_or_none(verdict, lower, upper)
             require(canonical(estimates[direction]) == canonical(expected), 'Constraint bracket differs from trials')
         require(set(points) == expected_offsets and list(points) == sorted(points), 'Unexpected constraint trial')
         if all(value is not None for value in estimates.values()):
@@ -863,7 +857,7 @@ def aggregate(records):
         residuals.extend(delta)
         failures.extend(failed)
         false_passes.extend(unsafe)
-    return distributions(residuals, failures, false_passes)
+    return distributions(residuals, failures if records else ['no comparisons'], false_passes)
 
 
 def distributions(residuals, failures, false_passes):
@@ -931,17 +925,17 @@ def control_probes(name):
 def control_detected(name, comparisons):
     status = aggregate(comparisons)
     if name == 'coupling':
+        if not comparisons:
+            return False
         return all(aggregate([row])['status'] == 1 for row in comparisons) and status['false_pass_count'] == 0
     if name == 'disturb':
-        return status['status'] == 1 and any(
-            stage['mode'] == 'read' and not stage['cell']
-            for row in comparisons for trial in row['trials'] for stage in trial['flat']['readbacks'].values())
+        return status['status'] == 1 and any(stage['mode'] == 'read' and not stage['cell'] for row in comparisons
+                                             for trial in row['trials'] for stage in trial['flat']['readbacks'].values())
     if name in (UNRETAINED_CONTROL, SKEW_CONTROL):
         metric = 'active_energy_fj' if name == UNRETAINED_CONTROL else 'off_leakage_energy_fj'
         detected = sum(row['metric'] == metric and not row['passed'] for row in status['residuals'])
-        return status['status'] == 1 and status['false_pass_count'] == 0 and detected == len(comparisons)
-    metric = {'half_load': 'off_bitline_energy_fj',
-              'zero_leakage': 'off_leakage_energy_fj', 'decoder': 'delay_ps'}[name]
+        return status['status'] == 1 and status['false_pass_count'] == 0 and 0 < detected == len(comparisons)
+    metric = {'half_load': 'off_bitline_energy_fj', 'zero_leakage': 'off_leakage_energy_fj', 'decoder': 'delay_ps'}[name]
     return any(row['metric'] == metric and not row['passed'] for row in status['residuals'])
 
 
@@ -1042,7 +1036,10 @@ def verify_payload(payload):
         return verify_a2_payload(payload)
     fields(payload, 'schema band_policy sffs_matrix members corners ran_controls tool inputs stamps '
                     'slices comparisons slice_control a2 summary', 'receipt')
-    require(type(payload['schema']) is int and payload['schema'] == 2 and payload['band_policy'] == BAND_POLICY
+    if payload['schema'] != RECEIPT_SCHEMA:  # Keep header diagnostics for legacy calibration receipts.
+        require(type(payload['schema']) is int and payload['schema'] == 2 and payload['band_policy'] == BAND_POLICY,
+                'Unknown receipt schema')
+    require(type(payload['schema']) is int and payload['band_policy'] == BAND_POLICY
             and type(payload['ran_controls']) is bool and type(payload['sffs_matrix']) is bool,
             'Unknown receipt schema or qualification status')
     members = checked_selection(payload['members'], MEMBERS, 'members')
@@ -1054,6 +1051,7 @@ def verify_payload(payload):
                 'Invalid SF/FS spot matrix selection')
     tool = payload['tool']
     validate_tool(tool)
+    require(payload['schema'] == RECEIPT_SCHEMA, 'Unknown receipt schema: full-word and retained-row evidence required')
     used = member_set(members, controls)
     for name in ('inputs', 'slices'):
         fields(payload[name], ' '.join(used), name)
@@ -1061,9 +1059,8 @@ def verify_payload(payload):
         validate_inputs(member, payload['inputs'][member])
         data = payload['slices'][member]
         fields(data, 'digests isomorphic', 'slice analysis')
-        count = int(member[-1])
         digests = data['digests']
-        require(type(digests) is list and len(digests) == count and all(map(hash_value, digests))
+        require(type(digests) is list and len(digests) == int(member.split('x')[1]) and all(map(hash_value, digests))
                 and data['isomorphic'] is (len(set(digests[1:-1])) <= 1), 'Invalid slice analysis')
     comparisons = payload['comparisons']
     plan = inventory_report(members, corners, controls, sffs_matrix=sffs_matrix)
@@ -1137,10 +1134,7 @@ def verify_payload(payload):
 
 def verify(path):
     path = safe_path(path)
-    if path.name == RECEIPT:
-        base = path.parent
-    else:
-        base = path
+    base = path.parent if path.name == RECEIPT else path
     with directory(base) as fd:
         raw = read_file(fd, RECEIPT)
     envelope = parse(raw)
@@ -1156,9 +1150,7 @@ def calibrate(args, *, sffs_matrix=False):
     corners = list(SFFS_CORNERS) if sffs_matrix else checked_selection(args.corners.split(','), CORNERS_VT, 'corners')
     controls = not sffs_matrix and args.run_controls
     store = safe_path(args.a2_store) if not sffs_matrix and args.a2_store else None
-    for root in (pdk, store, ROOT/'build/checks'):
-        if root is not None and (out.is_relative_to(root) or root.is_relative_to(out)):
-            raise ValueError('Output overlaps an input artifact path')
+    nonoverlapping_output(out, pdk, store)
     jobs = worker_count(getattr(args, 'jobs', None))
     fraction = audit_rate(getattr(args, 'audit_fraction', AUDIT_FRACTION))
     used = member_set(members, controls)
@@ -1181,47 +1173,44 @@ def calibrate(args, *, sffs_matrix=False):
         else:
             equivalent = True
         slices[member] = dict(digests=list(digests), isomorphic=equivalent)
-    with directory(out.parent) as parent:
-        if os.path.lexists(sram_a2_plan.fd_path(parent)/out.name):
-            raise FileExistsError(out)
-        with calibration_stage(out, parent) as stage:
-            sim = Simulator(stage, pdk)
-            archived = audit_a2(store, sim, bundles, inputs) if store else None
-            plan = inventory_report(members, corners, controls, sffs_matrix=sffs_matrix)
-            contexts = sorted({(p.member, p.corner, p.temperature) for _, p in plan})
-            stamps = {(member, corner, temperature): measure_stamps(
-                sim, stage/f'stamp-{i}', bundles[member], corner, temperature)
-                for i, (member, corner, temperature) in enumerate(contexts)}
-            comparisons = {category: [] for category, _ in plan}
+    with output_stage(out, calibration=True) as stage:
+        sim = Simulator(stage, pdk)
+        archived = audit_a2(store, sim, bundles, inputs) if store else None
+        plan = inventory_report(members, corners, controls, sffs_matrix=sffs_matrix)
+        contexts = sorted({(p.member, p.corner, p.temperature) for _, p in plan})
+        stamps = {(member, corner, temperature): measure_stamps(
+            sim, stage/f'stamp-{i}', bundles[member], corner, temperature)
+            for i, (member, corner, temperature) in enumerate(contexts)}
+        comparisons = {category: [] for category, _ in plan}
 
-            def run(item):
-                index, (category, probe) = item
-                key = (probe.member, probe.corner, probe.temperature)
-                control = None if category == 'calibration' else category
-                path = stage/f'probe-{index:03d}'
+        def run(item):
+            index, (category, probe) = item
+            key = (probe.member, probe.corner, probe.temperature)
+            control = None if category == 'calibration' else category
+            path = stage/f'probe-{index:03d}'
+            try:
                 result = pair_probe(sim, path, bundles[probe.member], probe, stamps[key], control)
-                status = aggregate([result])['status']
-                if status == 0:
-                    discard_waveforms(path)
-                return result, status
+            finally:
+                discard_waveforms(path)
+            return result, aggregate([result])['status']
 
-            with ThreadPoolExecutor(max_workers=jobs) as pool:
-                for (category, probe), (result, status) in zip(plan, pool.map(run, enumerate(plan)), strict=True):
-                    comparisons[category].append(result)
-                    print(f'{category} {probe.label}: status {status}', flush=True)
-                a2 = evaluate_a2(archived, sim, stage, bundles, stamps, corners, pool, fraction) if archived else None
-            fault = slice_control(bundles['8x4']) if controls else None
-            payload = dict(
-                schema=2, band_policy=BAND_POLICY, sffs_matrix=sffs_matrix, members=members, corners=corners,
-                ran_controls=controls, tool=tool_identity(sim),
-                inputs=inputs, slices=slices, comparisons=comparisons, slice_control=fault, a2=a2,
-                stamps=[dict(member=key[0], values=[asdict(stamp) for stamp in table.values() if stamp.q == q])
-                        for key, table in stamps.items() for q in (0, 1)],
-            )
-            payload['summary'] = summarize(payload)
-            body = seal(payload)
-            status = verify_payload(parse(body)['payload'])
-            write_private(stage/RECEIPT, body)
+        with ThreadPoolExecutor(max_workers=jobs) as pool:
+            for (category, probe), (result, status) in zip(plan, pool.map(run, enumerate(plan)), strict=True):
+                comparisons[category].append(result)
+                print(f'{category} {probe.label}: status {status}', flush=True)
+            a2 = evaluate_a2(archived, sim, stage, bundles, stamps, corners, pool, fraction) if archived else None
+        fault = slice_control(bundles['8x4']) if controls else None
+        payload = dict(
+            schema=RECEIPT_SCHEMA, band_policy=BAND_POLICY, sffs_matrix=sffs_matrix, members=members, corners=corners,
+            ran_controls=controls, tool=tool_identity(sim),
+            inputs=inputs, slices=slices, comparisons=comparisons, slice_control=fault, a2=a2,
+            stamps=[dict(member=key[0], values=[asdict(stamp) for stamp in table.values() if stamp.q == q])
+                    for key, table in stamps.items() for q in (0, 1)],
+        )
+        payload['summary'] = summarize(payload)
+        body = seal(payload)
+        status = verify_payload(parse(body)['payload'])
+        write_private(stage/RECEIPT, body)
     for name, row in payload['summary']['controls'].items():
         print(f'{name}: status {row["status"]}, detected {row["detected"]}')
     print(f'{out.name}/{RECEIPT}: status {status}, false_pass_count {payload["summary"]["false_pass_count"]}')
@@ -1283,10 +1272,10 @@ def main(argv=None):
 
 @contextmanager
 def child(parent, name):
-    with sram_a2_plan.open_directory(name, parent) as fd:
-        sram_a2_plan.trusted_directory(fd)
+    with _a2_helpers.open_directory(name, parent) as fd:
+        _a2_helpers.trusted_directory(fd)
         yield fd
-        require(sram_a2_plan.same_entry(fd, name, parent), f'Replaced A2 directory {name}')
+        require(_a2_helpers.same_entry(fd, name, parent), f'Replaced A2 directory {name}')
 
 
 def frozen_inputs(sim, member, bundle, inputs):
@@ -1327,7 +1316,7 @@ def sealed_shard(collected, name, cases, frozen):
             for filename in sorted(names):
                 blob = read_file(cases_fd, filename)
                 record = parse(blob)
-                require(sram_a2_plan.receipt_case_name(record) == filename, f'{name}/{filename}: incorrect case ID')
+                require(_a2_helpers.receipt_case_name(record) == filename, f'{name}/{filename}: incorrect case ID')
                 hashes[filename] = digest(blob)
                 samples[filename] = record
     return digest(canonical(hashes)), samples
@@ -1341,8 +1330,7 @@ def sealed_cases(member, parent, contract, live):
     with child(parent, 'collected') as collected:
         raw_freeze = sealed_freeze(parent, collected, next(iter(shards)))
         frozen = parse(raw_freeze)
-        expected = sweep.freeze(contract, {}, shards)
-        expected['inputs'] = live
+        expected = sweep.freeze(contract, {}, shards) | {'inputs': live}
         require(canonical(frozen) == canonical(expected), f'{member}: freeze does not bind the live extracted macro')
         require(seal_record.get('freeze_sha256') == digest(raw_freeze), f'{member}: invalid sealed freeze_sha256')
         raw = read_file(collected, 'collection.json')
@@ -1356,7 +1344,7 @@ def sealed_cases(member, parent, contract, live):
                 f'{member}: incomplete collection')
         samples = {}
         for record in collection['samples']:
-            name = sram_a2_plan.receipt_case_name(record)
+            name = _a2_helpers.receipt_case_name(record)
             require(name is not None and name not in samples, f'{member}: invalid or duplicate collection case')
             samples[name] = record
         verified = {}
@@ -1399,34 +1387,47 @@ def validate_a2_report(value, inputs, corners, members=A2_MEMBERS, fraction=None
         return
     fields(value, ' '.join(members), 'A2 comparison')
     require(set(corners) <= set(sweep.CORNERS_ORDER), 'Invalid A2 corners')
-    modern = fraction is not None or any(type(row) is dict and 'audit_fraction' in row for row in value.values())
     for member, row in value.items():
-        fields(row, A2_METADATA_FIELDS + ' comparisons' + (' audit_fraction' if modern else ''), member)
+        fields(row, A2_METADATA_FIELDS + ' comparisons audit_fraction', member)
         contract = resolve_member(MEMBERS[member])
         validate_a2_metadata(member, row, inputs, sweep.inventory(contract))
-        if modern and fraction is None:
-            fraction = audit_rate(row['audit_fraction'])
-        if modern:
-            require(audit_rate(row['audit_fraction']) == fraction, 'A2 audit fraction differs by member')
-        validate_a2_cases(row['comparisons'], a2_cases(contract, corners), fraction, member)
+        rate = audit_rate(row['audit_fraction'])
+        fraction = rate if fraction is None else fraction
+        require(rate == fraction, 'A2 audit fraction differs by member')
+        validate_a2_cases(row['comparisons'], a2_cases(contract, corners), fraction, member, contract)
 
 
-def validate_a2_cases(comparisons, cases, fraction, label):
+def validate_a2_cases(comparisons, cases, fraction, label, contract):
     expected = [sweep.case_path(Path(), case).stem for case in cases]
-    require(type(comparisons) is list and all(type(record) is dict for record in comparisons)
+    require(expected and type(comparisons) is list and all(type(record) is dict for record in comparisons)
             and [record.get('case_id') for record in comparisons] == expected,
             f'{label}: incorrect A2 comparison inventory')
+    timing = {f'{metric}_ps/{pin}' for pin in contract.port_bits['DOUT'] for metric in ('delay', 'slew')}
+    read_timing = timing | {f'{key}/neighbor' for key in timing}
+    fixed = {'standby': {'standby_energy_fj'}, 'capacitance': {'input_edge_energy_fj'}, 'replay': set()}
+    bounds = {kind: (keys, keys) for kind, keys in fixed.items()}
+    bounds['read'] = timing | ACTIVE_ENERGY_METRICS, read_timing | ACTIVE_ENERGY_METRICS
     for row, case in zip(comparisons, cases, strict=True):
-        if fraction is not None and case.kind in A2_CONSTRAINTS:
+        if case.kind in A2_CONSTRAINTS:
             validate_constraint(row, case, fraction)
-        else:
-            fields(row, 'case_id trials flat reduced', 'A2 comparison')
-            if fraction is not None:
-                require(type(row['trials']) is list and len(row['trials']) == 1, 'Invalid A2 trial inventory')
-                trial = row['trials'][0]
-                fields(trial, 'offset_ps flat reduced', 'A2 trial')
-                if case.kind != 'replay':
-                    require(trial['flat'] is True and trial['offset_ps'] is None, 'Invalid A2 fixed-stimulus trial')
+            continue
+        fields(row, 'case_id trials flat reduced', 'A2 comparison')
+        require(type(row['trials']) is list and len(row['trials']) == 1, 'Invalid A2 trial inventory')
+        trial, = row['trials']
+        fields(trial, 'offset_ps flat reduced', 'A2 trial')
+        require(case.kind == 'replay' or (trial['flat'] is True and trial['offset_ps'] is None),
+                'Invalid A2 fixed-stimulus trial')
+        required, allowed = (timing, read_timing) if case.kind == 'replay' and case.pin == 'read' else bounds[case.kind]
+        for side in ('flat', 'reduced'):
+            verdict, values = trial[side], row[side]
+            require(type(verdict) is bool and type(values) is dict and all(map(_finite, values.values())),
+                    'Invalid A2 metrics or verdict')
+            need = side == 'flat' or verdict
+            if not (required <= values.keys() <= allowed if need else not values):
+                missing = required - values.keys() if need else set()
+                detail = ('phase energy' if missing & ACTIVE_ENERGY_METRICS else
+                          'read timing' if missing & timing else 'metric keys')
+                raise ValueError(f'{label}/{row["case_id"]}: missing or invalid A2 {detail} on {side}')
 
 
 def a2_cases(contract, corners):
@@ -1434,9 +1435,7 @@ def a2_cases(contract, corners):
 
 
 def a2_voltage_and_supply(path, contract, plan):
-    wave = Waveform.read(path/'waveform.dat', contract, plan)
-    supply = sweep.wave_columns(path/'supply.dat', ['i(vsupply)'])
-    return wave, supply
+    return Waveform.read(path/'waveform.dat', contract, plan), sweep.wave_columns(path/'supply.dat', ['i(vsupply)'])
 
 
 def a2_terminal_abort(path, contract, plan):
@@ -1518,10 +1517,9 @@ def a2_trial(sim, path, bundle, archived, offset, stamps, *, independent=False):
 
 
 def a2_metrics(contract, case, evidence):
-    if evidence is None:
-        return {}
+    evidence = {} if evidence is None else evidence
+    values = {}
     if 'timing' in evidence:
-        values = {}
         for pin in contract.port_bits['DOUT']:
             timing = evidence['timing'][pin]
             values[f'delay_ps/{pin}'] = timing['delay_ps']
@@ -1529,15 +1527,17 @@ def a2_metrics(contract, case, evidence):
             if timing.get('neighbor_delay_ps') is not None:
                 values[f'delay_ps/{pin}/neighbor'] = timing['neighbor_delay_ps']
                 values[f'slew_ps/{pin}/neighbor'] = timing['neighbor_transition_ps']
-        if 'energy_fj' in evidence:
-            values['active_energy_fj'] = math.fsum(evidence['energy_fj'].values())
+    energy = evidence.get('energy_fj', {})
+    phases = {f'{mode}_energy_fj': energy[mode] for mode in ('write', 'read') if mode in energy}
+    if phases or ('timing' in evidence and 'energy_fj' in evidence):
+        values.update(phases, active_energy_fj=math.fsum(energy.values()))
+    if values:
         return values
     if 'leakage_uw' in evidence:
         start, stop = evidence['integration_ps']
         return {'standby_energy_fj': evidence['leakage_uw']*(stop-start)/1000}
     if 'capacitance_ff' in evidence:
-        voltage = CORNERS_VT[case.corner][0]
-        return {'input_edge_energy_fj': .5*evidence['capacitance_ff']*voltage**2}
+        return {'input_edge_energy_fj': .5*evidence['capacitance_ff']*CORNERS_VT[case.corner][0]**2}
     return {}
 
 
@@ -1620,12 +1620,11 @@ def a2_comparison(sim, path, bundle, case, saved, stamps, audit_fraction=AUDIT_F
 
     independent = case.kind == 'replay'
     primary = sweep.Case(**saved['primary_case']) if independent else case
-    offset = saved['offset_ps'] if independent else None
-    flat = saved['passed'] if independent else True
+    offset, flat = (saved['offset_ps'], saved['passed']) if independent else (None, True)
     passed, observed = a2_trial(sim, path/'0', bundle, primary, offset, stamps, independent=independent)
     return dict(case_id=case_id, trials=[dict(offset_ps=offset, flat=flat, reduced=passed)],
-                flat=a2_metrics(bundle.contract, primary, saved['evidence']),
-                reduced=a2_metrics(bundle.contract, primary, observed))
+                flat=a2_metrics(bundle.contract, primary, saved['evidence'] if flat or primary.kind == 'read' else None),
+                reduced=a2_metrics(bundle.contract, primary, observed if passed else None))
 
 
 def compare_a2_cases(sim, out, member, bundle, saved, table, cases, pool, fraction):
@@ -1700,16 +1699,16 @@ def a2_summary(report):
     residuals, unsafe, failures = [], [], []
     stats = dict(total_constraints=0, reused_1ps=0, audited_full=0, warm_fallback=0,
                  audit_mismatches=0, spices_saved=0, endpoint_fail_flips=0, endpoint_pass_flips=0)
-    modern = any('audit_fraction' in data for data in report.values())
     for member, data in sorted(report.items()):
-        pins = resolve_member(MEMBERS[member]).port_bits['DOUT']
-        suffixed = {metric + '/' + pin + neighbor for metric, pin, neighbor in
-                    product(('delay_ps', 'slew_ps'), pins, ('', '/neighbor'))}
+        contract = resolve_member(MEMBERS[member])
+        metrics = METRICS.keys() | {f'{metric}/{pin}{suffix}' for metric, pin, suffix in
+                                   product(('delay_ps', 'slew_ps'), contract.port_bits['DOUT'], ('', '/neighbor'))}
+        metric_free_replays = None
         for row in data['comparisons']:
             constraint = 'constraint' in row
             fields(row, 'case_id trials flat reduced' + (' constraint' if constraint else ''), 'A2 comparison')
             label = f'{member}/{row["case_id"]}'
-            require(type(row['trials']) is list and 1 <= len(row['trials']) <= 2, 'Invalid A2 trials')
+            require(type(row['trials']) is list and len(row['trials']) == (2 if constraint else 1), 'Invalid A2 trials')
             for trial in row['trials']:
                 fields(trial, 'offset_ps flat reduced', 'A2 trial')
                 require(type(trial['flat']) is bool and type(trial['reduced']) is bool
@@ -1719,17 +1718,21 @@ def a2_summary(report):
                         stats['endpoint_pass_flips' if trial['flat'] else 'endpoint_fail_flips'] += 1
                     else:
                         (failures if trial['flat'] else unsafe).append(label)
-            for values in (row['flat'], row['reduced']):
-                require(type(values) is dict and values.keys() <= (METRICS.keys() | suffixed)
-                        and all(map(_finite, values.values())),
-                        'Invalid A2 metric')
-            if row['flat'].keys() != row['reduced'].keys():
+            flat, reduced = row['flat'], row['reduced']
+            require(all(type(values) is dict and values.keys() <= metrics and all(map(_finite, values.values()))
+                        for values in (flat, reduced)), 'Invalid A2 metric')
+            if flat.keys() != reduced.keys():
                 failures.append(label)
+            elif not flat and (constraint or trial['flat'] == trial['reduced']):
+                if metric_free_replays is None:
+                    metric_free_replays = {sweep.case_path(Path(), case).stem for case in
+                                           a2_cases(contract, sweep.CORNERS_ORDER) if case.kind == 'replay' and case.pin != 'read'}
+                if constraint or row['case_id'] not in metric_free_replays:
+                    failures.append(label)
             optimistic = False
-            for key in sorted(row['flat'].keys() & row['reduced'].keys()):
+            for key in sorted(flat.keys() & reduced.keys()):
                 metric, _, path = key.partition('/')
-                case_id = f'{label}/{path}' if path else label
-                delta = residual(metric, case_id, row['flat'][key], row['reduced'][key])
+                delta = residual(metric, f'{label}/{path}' if path else label, flat[key], reduced[key])
                 residuals.append(delta)
                 optimistic = optimistic or delta['reduced'] < delta['flat'] - delta['limit']
             if constraint:
@@ -1744,21 +1747,20 @@ def a2_summary(report):
                 if optimistic or any(trial['reduced'] is True and trial['offset_ps'] <= flat_fail_ps - 1.
                                      for trial in evidence):
                     unsafe.append(label)
-                mode = details['bracket_mode']
                 stats['total_constraints'] += 1
-                stats[mode] += 1
+                stats[details['bracket_mode']] += 1
                 stats['audit_mismatches'] += int(details['audit_mismatch'])
                 stats['spices_saved'] += details['spices_saved']
     result = distributions(residuals, failures, unsafe)
-    if modern:
+    empty = not report or any(not data['comparisons'] for data in report.values())
+    result['status'] = int(bool(result['status'] or stats['audit_mismatches'] or empty))
+    if any('audit_fraction' in data for data in report.values()):
         result['constraint_stats'] = stats
-    if stats['audit_mismatches']:
-        result['status'] = 1
     return result
 
 
 def nonoverlapping_output(out, *inputs):
-    for path in (*inputs, ROOT/'build/checks'):
+    for path in filter(None, (*inputs, ROOT/'build/checks')):
         require(not out.is_relative_to(path) and not path.is_relative_to(out), 'Output overlaps an input artifact path')
 
 
@@ -1911,7 +1913,7 @@ def capture_a2_job(store, sim, bundle, inputs, metadata, inventory, job):
 
 
 def shard_payload(plan_sha, job_id, job, comparisons):
-    return dict(schema=1, plan_sha256=plan_sha, shard_id=job_id, **job, comparisons=comparisons)
+    return dict(schema=RECEIPT_SCHEMA, plan_sha256=plan_sha, shard_id=job_id, **job, comparisons=comparisons)
 
 
 def run_a2_shard(args):
@@ -1930,12 +1932,11 @@ def run_a2_shard(args):
         saved = capture_a2_job(store, sim, bundle, inputs, plan['sealed'][member], inventories[member], job)
         temperature = CORNERS_VT[corner][1]
         stamps = {(corner, temperature): measure_stamps(sim, stage/'stamps', bundle, corner, temperature)}
-        discard_waveforms(stage/'stamps')
         fraction = plan['audit_fraction']
         cases = job_cases(job, inventories)
         with ThreadPoolExecutor(max_workers=slots) as pool:
             rows = compare_a2_cases(sim, stage, member, bundle, saved, stamps, cases, pool, fraction)
-        validate_a2_cases(rows, cases, fraction, args.shard_id)
+        validate_a2_cases(rows, cases, fraction, args.shard_id, bundle.contract)
         status = a2_summary({member: dict(comparisons=rows, audit_fraction=fraction)})['status']
         payload = shard_payload(document['plan_sha256'], args.shard_id, job, rows)
         write_private(stage/SHARD_RESULT, canonical(sealed_document('shard', payload)))
@@ -1951,7 +1952,7 @@ def read_shard_result(parent, job_id, job, plan_sha, cases, fraction):
     fields(result, 'schema plan_sha256 shard_id member corner shards case_ids freeze_sha256 comparisons', job_id)
     expected = shard_payload(plan_sha, job_id, job, result['comparisons'])
     require(canonical(result) == canonical(expected), f'{job_id}: shard does not match plan')
-    validate_a2_cases(result['comparisons'], cases, fraction, job_id)
+    validate_a2_cases(result['comparisons'], cases, fraction, job_id, resolve_member(MEMBERS[job['member']]))
     return result['comparisons'], document['shard_sha256']
 
 
@@ -1977,7 +1978,7 @@ def reduce_a2(args):
         ordered = [rows[sweep.case_path(Path(), case).stem] for case in cases]
         report[member] = dict(plan['sealed'][member], audit_fraction=fraction, comparisons=ordered)
     summary = a2_summary(report)
-    payload = dict(schema=2, kind='a2-equivalence', band_policy=BAND_POLICY,
+    payload = dict(schema=RECEIPT_SCHEMA, kind='a2-equivalence', band_policy=BAND_POLICY,
                    plan=document, shard_sha256=shards, a2=report, summary=summary)
     status = verify_a2_payload(payload)
     with output_stage(out) as stage:
@@ -1988,7 +1989,7 @@ def reduce_a2(args):
 
 def verify_a2_payload(payload):
     fields(payload, 'schema kind band_policy plan shard_sha256 a2 summary', 'A2 receipt')
-    require(type(payload['schema']) is int and payload['schema'] == 2 and payload['kind'] == 'a2-equivalence'
+    require(type(payload['schema']) is int and payload['schema'] == RECEIPT_SCHEMA and payload['kind'] == 'a2-equivalence'
             and payload['band_policy'] == BAND_POLICY,
             'Unknown A2 receipt schema')
     document = payload['plan']

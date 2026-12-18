@@ -114,6 +114,7 @@ class PowerInventory(unittest.TestCase):
             with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, 'Static leakage'):
                 bench.account(*args, idle0_w=invalid)
 
+
 class PowerTables(unittest.TestCase):
     def test_mux_power_tables_follow_output_direction(self):
         name = 'MUX2_X1'
@@ -194,7 +195,8 @@ class PowerTables(unittest.TestCase):
                 rows = [dict(event=asdict(evt),
                              slew_ps=20, load_ff=4, internal_j=(3. if evt.table_edge == 'rise' else 7.)+evt.q0
                              + 2*(evt.kind == 'gate_output')) for evt in events(name, spec)]
-                groups, _ = tables.payload(dict(header={'mode': 'production'}, events=rows, leakage=[]), spec)
+                groups, _ = tables.payload(dict(header={'mode': 'production'}, events=rows, leakage=[]), spec,
+                                           selected=(5, 5))
                 outputs = {(g.related, g.when): g.values_j for g in groups if g.owner == 'Q'}
                 self.assertEqual(set(outputs), {(pin, when) for pin, conds in conditions.items() for when in conds})
                 for (pin, when), values in outputs.items():
@@ -224,7 +226,8 @@ class PowerTables(unittest.TestCase):
                     if evt.kind == 'clock_input' and evt.edge == 'fall' and before[selected] != evt.q0:
                         energy += 2+evt.q0
                     rows.append(dict(event=asdict(evt), slew_ps=20, load_ff=4, internal_j=energy))
-                groups, _ = tables.payload(dict(header={'mode': 'production'}, events=rows, leakage=[]), spec)
+                groups, _ = tables.payload(dict(header={'mode': 'production'}, events=rows, leakage=[]), spec,
+                                           selected=(5, 5))
                 data = {(g.owner, g.when): g.values_j for g in groups if g.owner in ('D', 'SI')}
                 if name == 'DFF_X1':
                     self.assertEqual(data, {('D', '!CLK'): edges(3.5, 7.5), ('D', 'CLK'): edges(5.5, 10.5)})
@@ -262,6 +265,36 @@ class PowerTables(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Nonfinite'):
             tables.verify(result.replace('0.008', '1e999'), expected)
         self.assertEqual(len(GRID.slews_ps), 7)
+
+    def test_group_order_is_irrelevant_and_duplicate_groups_are_rejected(self):
+        def table(related, when, scale):
+            rows = ((scale*1e-15, 2e-15, 3e-15), (7e-15, 11e-15, 13e-15))
+            return tables.Table('Y', related, when, (2, 20), (.25, 4, 16), {'rise': rows, 'fall': rows})
+        a, b = table('A', '', 1), table('A', '!B', 2)
+        leak = (('!A', 1e-9), ('A', 2e-9))
+        forward = {'BUF_X1': ((a, b), leak)}
+        backward = {'BUF_X1': ((b, a), leak[::-1])}
+        self.assertEqual(tables.canonical(forward), tables.canonical(backward))
+        for cells in (forward, backward):
+            text = tables.overlay(BASE, cells, selected=(5, 5))
+            tables.verify(text, forward, selected=(5, 5))
+            tables.verify(text, backward, selected=(5, 5))
+        # Only the order is ignored; changed values or conditions still fail.
+        text = tables.overlay(BASE, backward, selected=(5, 5))
+        for changed in ({'BUF_X1': ((a, b), (('!A', 1e-9), ('A', 3e-9)))},
+                        {'BUF_X1': ((a, replace(b, when='B')), leak)}):
+            with self.assertRaises(ValueError):
+                tables.verify(text, changed, selected=(5, 5))
+        # Same owner, same related and condition, or the same leakage condition: reject.
+        with self.assertRaisesRegex(ValueError, 'Duplicate internal-power group'):
+            tables.read(tables.overlay(BASE, {'BUF_X1': ((a, a), leak)}, selected=(5, 5)),
+                        ('BUF_X1',), selected=(5, 5))
+        with self.assertRaisesRegex(ValueError, 'Duplicate state leakage group'):
+            tables.read(tables.overlay(BASE, {'BUF_X1': ((a, b), leak+leak[:1])}, selected=(5, 5)),
+                        ('BUF_X1',), selected=(5, 5))
+        with self.assertRaisesRegex(ValueError, 'duplicate expected'):
+            tables.verify(tables.overlay(BASE, forward, selected=(5, 5)),
+                          {'BUF_X1': ((a, a), leak)}, selected=(5, 5))
 
 class FixtureActivity(unittest.TestCase):
     def test_vcd_scope_window_clock_and_pin_inventory(self):

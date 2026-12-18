@@ -480,6 +480,7 @@ class JobBudgetTests(unittest.TestCase):
             with (self.subTest(mode=mode, budget=budget), temporary_path() as root,
                   patch.dict(os.environ, ZPDK45_JOBS=str(budget)),
                   patch.object(run_tests.time, 'monotonic', side_effect=chain([0], repeat(400)))):
+                os.environ.pop('TMPDIR', None)
                 scratch = root/'build/tmp'
                 scratch.mkdir(parents=True)
                 scratch.chmod(0o775)

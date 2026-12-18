@@ -120,23 +120,33 @@ def _read_inventory(directory):
     return receipt
 
 
-def _statements(text):
-    """Attributes of a Liberty file with the groups that enclose each; a group opening has no words."""
+def _statements(text, label):
+    """Yield the enclosing groups and attribute words. A group opening has no words."""
     words, groups = [], []
     for token in _liberty_tokens(text):
         if token not in ('{', '}', ';'):
-            words.append(token.strip('"'))
+            words.append(token)
             continue
         if token == '{':
-            groups.append((words[0], ' '.join(words[2:-1])))
+            if len(words) < 3 or words[1] != '(' or words[-1] != ')':
+                raise LibraryError(f'{label}: malformed Liberty group header {words}')
+            groups.append((words[0], ' '.join(word.strip('"') for word in words[2:-1])))
             yield groups, []
         else:
             # OpenSTA also reads an attribute that a closing brace ends without a semicolon.
             if words:
-                yield groups, words
+                if len(words) < 3 or (words[1] != ':' and (words[1] != '(' or words[-1] != ')')):
+                    raise LibraryError(f'{label}: malformed Liberty attribute {words}')
+                yield groups, [word.strip('"') for word in words]
             if token == '}':
+                if not groups:
+                    raise LibraryError(f'{label}: unmatched Liberty closing brace')
                 groups.pop()
         words = []
+    if groups:
+        raise LibraryError(f'{label}: unclosed Liberty group')
+    if words:
+        raise LibraryError(f'{label}: unterminated Liberty statement')
 
 
 def _sta_float(text):
@@ -229,7 +239,7 @@ def check_euler_timing(text, areas=None, label='liberty/v50', corner=None):
     declared, directions, power, tables, arcs, pins, loads, sealed = set(), {}, [], [], [], [], set(), []
     statements, max_caps = [], {}
     try:
-        for groups, words in _statements(text):
+        for groups, words in _statements(text, label):
             inside, argument = groups[-1]
             sealed.append(_sealed(len(groups), groups[-1], words))
             statements.append((inside, argument, words))

@@ -5,9 +5,8 @@
 For every path the card keeps the raw difference to the STA late arrival and
 the interval [early (1 - w), late (1 + w)] with the project widening w = 10%.
 A measured SPICE arrival above the widened interval is false optimism and fails
-the card, whatever a record declares about its boundary. A path across the SRAM
-macro boundary has no SPICE arrival, so a design with such paths is INCONCLUSIVE
-unless another path fails.
+the card, whatever a record declares about its boundary. A design with SRAM
+macro paths awaiting SPICE measurements is INCONCLUSIVE unless another path fails.
 
 Two negative controls run on every design, and both must fail. They are
 recomputed from the extracted RC network of each path with an exact RC-tree
@@ -24,8 +23,9 @@ only; it neither records coupling capacitance (`coupling_caps` per net) nor macr
 and it has no `ramp_ctrl` or `sram_ctrl` flow, so those records come from another producer. The
 card refuses a file whose own `design` differs from its directory, counts distinct physical
 paths (the capture phases and modes of one timing path are observations of that path), and
-requires the designated share of SRAM boundary paths. The supplied path count must equal the
-declared tier, with the share of every design. Waveforms (`*.raw`, and the `*.dat` traces of
+requires the designated share of SRAM boundary paths. Entries from `macro_boundary_paths`
+in comparison files count toward this share even after measurement. The supplied path count
+must equal the declared tier, with the share of every design. Waveforms (`*.raw`, and the `*.dat` traces of
 the ngspice `wrdata` command) below every scanned directory are deleted and counted before any
 input is read or argument is parsed, so a refused input or option leaves none either.
 
@@ -292,8 +292,7 @@ def path_structure(timing):
 
     Timing observations (slack, arrival, delay, slew, time, however they are nested) change between
     runs of one path and are never part of its identity. A record without point lists is identified
-    by its `startpoint` and `endpoint` texts alone; a record that supplies neither cannot say which
-    physical path it observes and is refused.
+    by both its `startpoint` and `endpoint` texts.
     """
     if not isinstance(timing, dict):
         raise ValueError('a timing_path must be an object')
@@ -304,9 +303,9 @@ def path_structure(timing):
         if not structure['data']:
             raise ValueError('a timing_path with point lists needs a nonempty data list')
         return structure
-    names = {key: timing[key] for key in PATH_NAMES if key in timing}
-    if not names or not all(isinstance(value, str) and value for value in names.values()):
-        raise ValueError(f'a timing_path needs point lists, or a nonempty text {" or ".join(PATH_NAMES)}, to identify its path')
+    names = {key: timing.get(key) for key in PATH_NAMES}
+    if not all(isinstance(value, str) and value.strip() for value in names.values()):
+        raise ValueError('a timing_path needs point lists or nonblank startpoint and endpoint texts')
     return names
 
 
@@ -371,8 +370,9 @@ def comparison_paths(directory, design):
                                       early_ps=interval['early_ps'], late_ps=interval['late_ps'],
                                       spice_ps=interval['spice_ps'], networks=networks))
         for item in data.get('macro_boundary_paths', []):
-            paths.append(dict(design=design, path_id=f'{label}/{item["path_id"]}', boundary=True,
-                              physical_id=f'{design}/boundary/{item["path_id"]}', spice_ps=item.get('spice_ps'),
+            spice = item.get('spice_ps')
+            paths.append(dict(design=design, path_id=f'{label}/{item["path_id"]}', boundary=spice is None,
+                              physical_id=f'{design}/boundary/{item["path_id"]}', spice_ps=spice, macro_boundary=True,
                               networks=[], early_ps=item['early_ps'], late_ps=item['late_ps'],
                               rows=item['rows']))
     return paths
@@ -399,10 +399,11 @@ def check_networks(name, networks):
             raise ValueError(f'{name}: an ideal-driver RC network needs a downstream sink')
 
 
-def check_paths(paths, tier):
+def check_paths(paths, tier, *, comparison=False):
     """Refuse a record set that is malformed or does not hold the tier's paths of every design.
 
     A record may name its `physical_id`; records that share one observe the same path and count once.
+    For comparison files, `comparison_paths` also identifies measured macro paths for coverage.
     """
     if tier not in TIERS:
         raise ValueError(f'path tier must be one of {TIERS}')
@@ -433,7 +434,8 @@ def check_paths(paths, tier):
         want, have = tier // 5 * SHARE[design], len({p.get('physical_id', p['path_id']) for p in mine})
         if want != have:
             raise ValueError(f'{design}: {have} distinct paths supplied, the tier {tier} needs {want}')
-        boundary = len({p.get('physical_id', p['path_id']) for p in mine if p.get('boundary')})
+        boundary = len({p.get('physical_id', p['path_id']) for p in mine
+                        if p.get('spice_ps') is None or (comparison and p.get('macro_boundary'))})
         if design == 'sram_ctrl' and boundary < max(1, want // SRAM_BOUNDARY_SHARE):
             raise ValueError(f'sram_ctrl: {boundary} macro boundary paths supplied, the designated share is '
                              f'{max(1, want // SRAM_BOUNDARY_SHARE)}')
@@ -522,15 +524,16 @@ def wire_rc_witness(path, name):
     return judge([{**path, 'early_ps': low, 'late_ps': low, 'spice_ps': high}])['verdict'] == 'FAIL'
 
 
-def control_observed(paths, name):
+def control_observed(paths, name, *, comparison=False):
     """Verdict word of the checker on a path that carries the control's defect, or UNSUPPORTED.
 
     FAIL only when a measured path that passes on its own, with a `wire_rc_witness` that is not None, is moved over the
-    same interval by the defect, full-path or wire-only. Else PASS (not caught). No measured path at all: UNSUPPORTED.
+    same interval by the defect, full-path or wire-only. A macro comparison arrival without a network is judged
+    for timing alone. With no measurement eligible for the control, the verdict is UNSUPPORTED.
     """
     witness, measured = False, False
     for path in paths:
-        if path['spice_ps'] is None:
+        if path['spice_ps'] is None or (comparison and path.get('macro_boundary') and not path.get('networks')):
             continue
         measured = True
         shift = shift_ps(path, name)
@@ -555,7 +558,8 @@ def candidates_of(paths):
 
 def receipt(design, paths, tier, mode, waveform):
     stats = judge(paths)
-    controls = [dict(control_id=name, expected='FAIL', observed=(observed := control_observed(paths, name)),
+    controls = [dict(control_id=name, expected='FAIL',
+                     observed=(observed := control_observed(paths, name, comparison=mode == 'measured-comparison')),
                      passed=observed == 'FAIL') for name in CONTROLS]
     unsupported = [c['control_id'] for c in controls if c['observed'] == 'UNSUPPORTED']
     blind = [c['control_id'] for c in controls if not c['passed'] and c['observed'] != 'UNSUPPORTED']
@@ -611,7 +615,7 @@ def sta_card(tier=DEFAULT_TIER, paths=None, run_dirs=(), mode=None, waveform=Non
         raise ValueError('the evidence mode does not match the path source')
     if waveform[1]:
         raise ValueError(f'{waveform[1]} bytes of waveforms retained')
-    paths = fixture_paths(tier) if paths is None else check_paths(paths, tier)
+    paths = fixture_paths(tier) if paths is None else check_paths(paths, tier, comparison=mode == 'measured-comparison')
     receipts = {design: receipt(design, [p for p in paths if p['design'] == design], tier, mode, waveform)
                 for design in DESIGNS}
     verdicts = {r['verdict'] for r in receipts.values()}

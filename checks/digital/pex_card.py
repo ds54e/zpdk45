@@ -157,11 +157,11 @@ def pex_card(model=None, tech=None):
     shifted = parallel_run(model, 'metal2', runs['metal2']['spacing_nm'] + tech['grid_nm'])
     monotone = shifted['cc'] < runs['metal2']['cc']
     guard = failed_checks(shifted)
+    shift_ok = 'baseline_table' in guard and monotone
     controls = [
         dict(control_id='cc_zero_coupling', expected='FAIL', observed='FAIL' if zeroed else 'PASS',
              passed=bool(zeroed)),
-        dict(control_id='metal2_grid_shift', expected='FAIL', observed='FAIL' if 'baseline_table' in guard else 'PASS',
-             passed='baseline_table' in guard and monotone)]
+        dict(control_id='metal2_grid_shift', expected='FAIL', observed='FAIL' if shift_ok else 'PASS', passed=shift_ok)]
     metrics = dict(run_length_um=RUN_UM, halo_nm=HALO_NM, truncation_limit_pct=DEFAULT_TRUNC_PCT,
                    metal2_shift_nm=tech['grid_nm'], metal2_cc_shifted_fF=femtofarad(shifted['cc']),
                    metal2_shift_change_pct=100 * (shifted['cc'] / runs['metal2']['cc'] - 1))
@@ -175,9 +175,9 @@ def pex_card(model=None, tech=None):
                         f'{name}_cc_fF': row['cc'] * 1e15, f'{name}_self_fF': row['ground'][0] * 1e15,
                         f'{name}_total_fF': row['matrix'][0][0] * 1e15})
     failed = {name: names for name, names in failures.items() if names}
-    inconclusive = bool(failed) and all(names == ['truncation'] for names in failed.values())
-    verdict = ('INCONCLUSIVE' if inconclusive else 'FAIL' if failed or not all(c['passed'] for c in controls)
-               else 'PASS')
+    controls_ok = all(c['passed'] for c in controls)
+    inconclusive = controls_ok and bool(failed) and all(names == ['truncation'] for names in failed.values())
+    verdict = 'INCONCLUSIVE' if inconclusive else 'FAIL' if failed or not controls_ok else 'PASS'
     levers = [] if verdict == 'PASS' else [
         'Re-solve the failing section with the project stack, or enlarge the field window, and compare again.']
     return validate_receipt(dict(

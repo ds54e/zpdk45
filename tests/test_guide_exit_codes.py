@@ -6,6 +6,7 @@ from collections import Counter
 from contextlib import redirect_stderr, redirect_stdout
 import io
 import json
+import os
 from pathlib import Path
 import re
 from subprocess import CompletedProcess, run as run_shell
@@ -14,6 +15,9 @@ import unittest
 from unittest.mock import patch
 
 from checks.guide.pages import BLOCK
+from generators.fill import FillEngine
+from generators.fill import report as fill_report
+from generators.klayout import netlist_ref
 from generators.klayout.manifest import validate_manifest
 from tests.test_user_guide import FENCE
 from tools import (
@@ -303,6 +307,13 @@ class GuideExitCodes(unittest.TestCase):
         yield 'Invalid command arguments', self.command_status(zpdk45_pdn_synth, [])
 
     def cases_drc(self):
+        import klayout.db as db
+
+        layout = db.Layout()
+        layout.dbu = 0.0005
+        layout.create_cell('TOP')
+        layout.write(str(self.layout))
+
         def invoke(argv, timeout=300, *, stream_rule=None):
             if '-v' in argv:
                 return CompletedProcess(argv, 0, VERSION, '')
@@ -441,7 +452,7 @@ class GuideExitCodes(unittest.TestCase):
         (self.work/'placement.json').write_text('{"placements": []}')
         args = ['chip.json', '--out', str(self.work)]
         with (patch.object(zpdk45_top, 'assemble', return_value='TOP'),
-              patch.object(zpdk45_top.zpdk45_lvs, 'main', return_value=0) as lvs):
+              patch.object(zpdk45_lvs, 'run_mixed', return_value=0) as lvs):
             self.assertEqual(zpdk45_top.main(args), 0)
             args += ['--reference', str(self.reference)]
             yield 'Assembly completed and any requested LVS passed', zpdk45_top.main(args)
@@ -449,6 +460,103 @@ class GuideExitCodes(unittest.TestCase):
             yield 'Requested LVS or supply pad counts did not match', zpdk45_top.main(args)
             lvs.return_value = 2
             yield 'Invalid input or assembly or LVS error', zpdk45_top.main(args)
+
+    def test_top_reference_uses_relocated_kit_for_all_checks(self):
+        kit = self.work/'installations'/'custom_pdk'
+        inventory = kit/netlist_ref.SELECTOR_INVENTORY_PATH
+        inventory.parent.mkdir(parents=True)
+        inventory.write_text('{"models.lib":["tt"]}')
+        for directory in ('tech', 'devices'):
+            (kit/directory).symlink_to(ROOT/directory, target_is_directory=True)
+        default = self.work/'build/pdk'/netlist_ref.SELECTOR_INVENTORY_PATH
+        reference = ('.subckt TOP D G S B\nM1 D G S B nfet_core W=1u L=1u\n'
+                     '.lib models.lib tt\n.ends TOP\n')
+        self.reference = self.work/'ref.cdl'
+        self.reference.write_text(reference)
+        (self.work/'top.gds').touch()
+        (self.work/'placement.json').write_text('{"pads": []}')
+        args = ['chip.json', '--out', str(self.work), '--pdk', os.path.relpath(kit),
+                '--reference', str(self.reference)]
+        ambient = {'PDK_ROOT': str(self.work), 'PDK': 'ambient-kit'}
+
+        def compare(*args, **kwargs):
+            self.assertEqual({key: os.environ[key] for key in ambient}, ambient)
+            self.assertEqual(kwargs['kit'], kit)
+            return 0
+
+        with (patch.dict(os.environ, ambient), patch.object(zpdk45_top, 'ROOT', self.work),
+              patch.object(netlist_ref, 'SELECTOR_INVENTORY', default),
+              patch.object(zpdk45_top, 'assemble', return_value='TOP') as assemble,
+              patch.object(zpdk45_lvs, 'run_mixed', wraps=zpdk45_lvs.run_mixed) as mixed,
+              patch.object(zpdk45_lvs, 'lvs_invoke') as normalize,
+              patch.object(zpdk45_lvs, 'run', side_effect=compare),
+              redirect_stderr(io.StringIO()) as errors):
+            self.assertFalse((self.work/'build/pdk').exists())
+            self.assertEqual(zpdk45_top.main(args), 0, errors.getvalue())
+            self.assertEqual(assemble.call_args.args[2], kit)
+            self.assertEqual(mixed.call_args.kwargs['kit'], kit)
+            self.assertIn('Ignored external card: .lib', errors.getvalue())
+            self.assertEqual(list(zpdk45_top.supply_pad_mismatches([], reference, 'TOP', kit=kit)), [])
+            self.assertEqual({key: os.environ[key] for key in ambient}, ambient)
+
+            del os.environ['PDK']
+            normalize.side_effect = RuntimeError('normalization failed')
+            self.assertEqual(zpdk45_top.main(args), 2)
+            self.assertIn('normalization failed', errors.getvalue())
+            self.assertEqual(os.environ['PDK_ROOT'], ambient['PDK_ROOT'])
+            self.assertNotIn('PDK', os.environ)
+
+            self.reference.write_text(reference.replace('.lib models.lib tt', '.lib models.lib ff'))
+            assemble.reset_mock()
+            mixed.reset_mock()
+            self.assertEqual(zpdk45_top.main(args), 2)
+            self.assertIn('UNSUPPORTED_LIBRARY_SELECTOR', errors.getvalue())
+            assemble.assert_not_called()
+            mixed.assert_not_called()
+
+    def test_fill_layout_rejects_duplicate_fields_at_each_depth(self):
+        for raw in ('{"layer":"metal1","layer":"metal2"}',
+                    '{"rects":[{"nested":[{"layer":1,"layer":2}]},{}]}',
+                    '[{"layer":1,"layer":2}]'):
+            with self.subTest(raw=raw), self.assertRaisesRegex(ValueError, "layout: repeated field 'layer'"):
+                fill_report._decode_layout(raw)
+        self.assertEqual(fill_report._decode_layout('[{"layer":1},{"layer":2}]'),
+                         [{'layer': 1}, {'layer': 2}])
+
+    def test_fill_rules_reject_duplicate_and_nonfinite_fields(self):
+        rules = self.work/'rules.json'
+        grid = '{"id":"GRID.1","kind":"grid","unit":"pm","layers":[],"value":1}'
+        rules.write_text(f'{{"rules":[{grid}]}}')
+        self.assertEqual(FillEngine(rules).grid_pm, 1)
+        self.reference.write_text('{"layer":"metal1","rects":[],"die":[0,0,100,100]}')
+        duplicate_grid = grid.replace('"value":1', '"value":2,"value":1')
+        for raw, diagnostic in (
+                (f'{{"rules":[],"rules":[{grid}]}}', "duplicate key 'rules'"),
+                (f'{{"rules":[{duplicate_grid}]}}', "duplicate key 'value'"),
+                (f'{{"rules":[{grid}],"extra":NaN}}', 'non-standard constant NaN'),
+                (f'{{"rules":[{grid}],"extra":Infinity}}', 'non-standard constant Infinity')):
+            with self.subTest(raw=raw):
+                rules.write_text(raw)
+                with self.assertRaisesRegex(ValueError, f'rules: invalid JSON .*{diagnostic}'):
+                    FillEngine(rules)
+                self.assertEqual(self.command_status(fill_report, [str(self.reference), '--rules', str(rules)]), 2)
+
+    def test_fill_keepouts_reject_duplicate_and_nonfinite_fields_before_runner(self):
+        keepouts = self.work/'keepouts.json'
+        args = ['--layout', str(self.layout), '--output', str(self.output),
+                '--report', str(self.report), '--layers', 'metal1', '--keepouts', str(keepouts)]
+        with patch.object(zpdk45_fill, 'run_tool') as runner:
+            for raw, diagnostic in (('[{"nested":{"x":1,"x":2}}]', "duplicate key 'x'"),
+                                    ('[[0,0,NaN,1]]', 'non-standard constant NaN'),
+                                    ('[[0,0,Infinity,1]]', 'non-standard constant Infinity')):
+                with self.subTest(raw=raw):
+                    keepouts.write_text(raw)
+                    with self.assertRaisesRegex(ValueError, f'keepouts: invalid JSON .*{diagnostic}'):
+                        zpdk45_fill.run(self.layout, self.output, self.report, ['metal1'], keepouts=keepouts)
+                    self.assertEqual(zpdk45_fill.main(args), 2)
+            runner.assert_not_called()
+        self.assertFalse(self.output.exists())
+        self.assertFalse(self.report.exists())
 
     def test_top_reference_checks_ring_supply_bindings(self):
         definitions = '.subckt IO_VDD VSS VDD\n.ends\n.subckt IO_VSS VSS VDD\n.ends\n'
@@ -465,7 +573,7 @@ class GuideExitCodes(unittest.TestCase):
         args = ['chip.json', '--out', str(self.work), '--pdk', str(self.work), '--reference', str(self.reference)]
         short = reference.replace('Xpower VSS VDD', 'Xpower VSS VSS')
         with (patch.object(zpdk45_top, 'assemble', return_value='TOP'),
-              patch.object(zpdk45_top.zpdk45_lvs, 'main', return_value=0),
+              patch.object(zpdk45_lvs, 'run_mixed', return_value=0),
               patch.dict('os.environ', PDK_ROOT=str(self.work.parent), PDK=self.work.name)):
             for label, text, status, diagnostic in (
                 ('legacy short', short, 0, ''),

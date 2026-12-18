@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Synthetic and drawn SRAM views, plus routing readback judgements."""
 from dataclasses import replace
+import json
 from pathlib import Path
 import re
 from tempfile import TemporaryDirectory
@@ -12,7 +13,7 @@ from checks.sram.abstract.check import (Abstract, PROBE_LAYER, RoutingFixture, S
                                         _check_route_readback, _faults, _probe_obstruction, _read_checked_abstract,
                                         _region, _replace_rectangle, _route_fixture, check, read_lef)
 from generators.pcells.tapvia import Inputs, ROOT
-from generators.sram.contract import load_contract
+from generators.sram.contract import _load_contract, _read_json, load_contract, member_names, resolve_member
 from generators.sram.lef import _obstruction_groups, generate
 from generators.sram.verilog import write as write_verilog
 
@@ -22,6 +23,52 @@ CLOCK_LANDING = (35, 440, 195, 580)
 ISLAND = (35, 940, 195, 1080)
 WIDE_RAIL = (0, 0, 59660, 280)
 PROBE_OBSTRUCTION = (39340, 350, 59380, 490)
+
+
+class SramContractTests(unittest.TestCase):
+    def test_scalar_bit_format_rejects_unbalanced_brackets(self):
+        data = _read_json(load_contract().raw)
+        for pattern in ('%s[%d', '%s<%d]', '%s)%d(', '%s[<%d]>'):
+            with self.subTest(pattern=pattern):
+                data['scalar_bit_format'] = pattern
+                with self.assertRaisesRegex(ValueError, 'Unbalanced brackets in scalar bit format'):
+                    _load_contract(json.dumps(data).encode())
+
+    def test_scalar_bit_format_accepts_balanced_brackets_and_plain_names(self):
+        data = _read_json(load_contract().raw)
+        for pattern, terminal in (('', 'A1'), ('%s[%d]', 'A[1]'), ('%s<%d>', 'A<1>'),
+                                  ('%s(%d)', 'A(1)'), ('%s_%d', 'A_1'), ('%s.%d', 'A.1'),
+                                  ('%s[<(%d)>]', 'A[<(1)>]')):
+            with self.subTest(pattern=pattern):
+                data['scalar_bit_format'] = pattern
+                contract = _load_contract(json.dumps(data).encode())
+                self.assertEqual(contract.port_bits['A'][0], terminal)
+
+    def test_input_checks_reject_duplicate_and_conflicting_endpoints(self):
+        for check in ({'pin': 'WE', 'when': 'CS'}, {'pin': 'WE', 'when': 'always'},
+                      {'pin': 'WE', 'modes': ['write']}, {'pin': 'DIN[*]', 'modes': ['write']},
+                      {'pin': 'DIN[*]', 'when': 'WE & CS'},
+                      {'pin': 'DIN[0]', 'when': 'always'}):
+            with self.subTest(check=check):
+                data = _read_json(load_contract().raw)
+                data['timing']['input_checks'].append(check)
+                with self.assertRaisesRegex(ValueError, 'Duplicate or conflicting input check'):
+                    _load_contract(json.dumps(data).encode())
+
+    def test_input_checks_allow_disjoint_conditions(self):
+        data = _read_json(load_contract().raw)
+        checks = data['timing']['input_checks']
+        checks[0:1] = [{'pin': 'A[*]', 'modes': ['read']}, {'pin': 'A[*]', 'when': 'CS & WE'}]
+        contract = _load_contract(json.dumps(data).encode())
+        self.assertEqual(contract.data['timing']['input_checks'][1]['when'], 'CS & WE')
+
+    def test_catalog_contracts_keep_the_published_input_checks(self):
+        for master in member_names():
+            with self.subTest(master=master):
+                checks = resolve_member(master).data['timing']['input_checks']
+                self.assertEqual(checks, ({'pin': 'A[*]', 'modes': ('read', 'write')},
+                                          {'pin': 'DIN[*]', 'modes': ('write',)},
+                                          {'pin': 'WE', 'when': 'CS'}, {'pin': 'CS', 'when': 'always'}))
 
 
 def draw(path, inputs, contract, *, missing_label=None, omit_via=False, short_labels=False):

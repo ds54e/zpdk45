@@ -18,6 +18,8 @@ import json
 import re
 
 from generators.klayout import release
+from models.mc import generate as mc_generate
+from models.passive import generate as passive_generate
 
 from . import generate as symbols
 from . import testbench
@@ -83,15 +85,19 @@ def instance(contract, values, nets, symbol_text, symbol_name, name, x=200, y=0,
         attributes.append(key + '=' + (value if isinstance(value, str) else symbols.number(value)))
     lines = [f'C {{{symbol_name}}} {x} {y} 0 0 {{' + ' '.join(attributes) + '}']
     pins = {}
+    coord = r'(-?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+))'
     for line in symbol_text.splitlines():
-        match = re.fullmatch(r'B 5 ([\d.\-]+) ([\d.\-]+) ([\d.\-]+) ([\d.\-]+) '
-                             r'\{name=(\w+) dir=inout\}', line)
-        if match:
-            a, b, c, d = map(Decimal, match.groups()[:4])
-            pin = match[5]
-            if pin in pins:
-                raise ValueError('duplicate symbol pin')
-            pins[pin] = (symbols.number(x + (a+c)/2), symbols.number(y + (b+d)/2))
+        if line.split(maxsplit=2)[:2] != ['B', '5']:
+            continue
+        match = re.fullmatch(rf'B 5 {coord} {coord} {coord} {coord} '
+                             r'\{name=(\w+) dir=(?:in|out|inout)\}', line)
+        if not match:
+            raise ValueError('malformed symbol pin record')
+        a, b, c, d = map(Decimal, match.groups()[:4])
+        pin = match[5]
+        if pin in pins:
+            raise ValueError('duplicate symbol pin')
+        pins[pin] = (symbols.number(x + (a+c)/2), symbols.number(y + (b+d)/2))
     if pins.keys() != nets.keys():
         raise ValueError('symbol terminal mismatch')
     for index, (pin, (px, py)) in enumerate(pins.items()):
@@ -179,10 +185,10 @@ def schematic(case, symbol_dir, root=ROOT, commands=None, *, extra_selectors=())
     return text
 
 
-def bench_cases(symbol_dir, root=ROOT):
+def bench_cases(symbol_dir, root=ROOT, *, selected=None):
     """Use the device symbol for each bench; keep only stimuli in commands."""
     result = []
-    for deck, meta in testbench.all_benches(root):
+    for deck, meta in testbench.all_benches(root, selected=selected):
         stem = '__'.join(meta[k] for k in ('contract', 'section', 'geometry_label', 'bench'))
         commands = [line for line in deck.splitlines() if line and not line.startswith('*')
                     and not line.startswith('.lib ') and line != meta['instance_line'] and line != '.end']
@@ -208,24 +214,39 @@ def thkox_library_source(root=ROOT):
     return root/'models/lib/zpdk45_thkox.lib'
 
 
-def install(out, root=ROOT):
+def install(out, root=ROOT, *, selected=None):
     """Package relocatable symbols, library files, decks and schematic benches."""
     import shutil
     out = Path(out)
-    symbol_dir = symbols.generate(out, root)
+    if selected is None:
+        selected = release.kit_version(Path(root)/'tech')
+    symbol_dir = symbols.generate(out, root, selected=selected)
     (symbol_dir/'net_label.sym').write_text(label_symbol())
     library_dir = out/'libs.tech/ngspice'
     library_dir.mkdir(parents=True, exist_ok=True)
     for name in symbols.discover(root):
+        if name == 'zpdk45_passive.lib' and selected >= (6, 0):
+            projected = passive_generate.render(root=root, kit_version=selected)
+            (library_dir/name).write_text(projected, encoding='ascii')
+            continue
+        if name == 'zpdk45_mc.lib' and selected >= (6, 0):
+            calibrated = mc_generate.render(data=mc_generate.load(root), root=root, kit_version=selected)
+            (library_dir/name).write_text(calibrated, encoding='ascii')
+            continue
+        if name == 'zpdk45_hvt.lib' and selected >= (6, 0):
+            from models.fit.hvt import library as hvt_library
+            direct = hvt_library.render(Path(root), kit_version=selected)[name]
+            (library_dir/name).write_bytes(direct.encode('ascii'))
+            continue
         source = thkox_library_source(root) if name == 'zpdk45_thkox.lib' else Path(root)/'models/lib'/name
         shutil.copyfile(source, library_dir/name)
     benches = library_dir/'testbench/zpdk45'
     benches.mkdir(parents=True, exist_ok=True)
-    cases = bench_cases(symbol_dir, root)
+    cases = bench_cases(symbol_dir, root, selected=selected)
     for case, meta, command in cases:
         (benches/case['file']).write_text(schematic(case, symbol_dir, root, command))
     manifest = []
-    for (deck, meta), (_, saved, _) in zip(testbench.all_benches(root), cases):
+    for (deck, meta), (_, saved, _) in zip(testbench.all_benches(root, selected=selected), cases):
         deck = deck.replace('.lib ' + meta['library'] + ' ', '.lib libs.tech/ngspice/' + meta['library'] + ' ')
         (benches/saved['file']).write_text(deck)
         manifest.append(saved)

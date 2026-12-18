@@ -107,6 +107,12 @@ args = dict(arg.split('=', 1) for arg in sys.argv[1:] if '=' in arg)
             self.assertIn('default: no time limit', ' '.join(output.getvalue().split()))
 
     def test_drc(self):
+        from klayout import db
+
+        layout = db.Layout()
+        layout.dbu = 0.0005
+        layout.create_cell('TOP')
+        layout.write(str(self.input))
         doc = drc.generate.load_tech()
         categories = ''.join(f'<category><name>{rule["id"]}</name></category>'
                              for rule in drc.generate.output_rules(doc))
@@ -158,6 +164,41 @@ Path(job['report']).write_text(json.dumps({!r}))
                           write.format(correct), write.format(wrong),
                           'Error: Fill exceeded its time limit or the pinned tool could not run',
                           2, 'Error: invalid fill input, technology or output destination')
+
+    def test_fill_off_grid_drawing_boundary(self):
+        from klayout import db
+
+        layout = db.Layout()
+        layout.dbu = 0.0005
+        top = layout.create_cell('TOP')
+        boundary = db.Box(0, 0, 16384, 8000)
+        top.shapes(layout.layer(239, 0)).insert(boundary)
+        layout.write(str(self.input))
+        output = self.work/'filled.gds'
+        args = ['--layout', str(self.input), '--report', str(self.report),
+                '--output', str(output), '--layers', 'metal1']
+        self.assertEqual(fill.main(args), 0)
+        filled = db.Layout()
+        filled.read(str(output))
+        metal = next(layer['gds_layer'] for layer in drc.generate.load_tech()['layers.json']['layers']
+                     if layer['name'] == 'metal1')
+        tiles = [shape.bbox() for shape in filled.top_cell().shapes(filled.layer(metal, 3)).each()]
+        self.assertTrue(tiles)
+        for tile in tiles:
+            self.assertEqual(tile & boundary, tile)
+            self.assertTrue(all(v % 5 == 0 for v in (tile.left, tile.bottom, tile.right, tile.top)))
+        data = json.loads(self.report.read_text())
+        self.assertEqual(data['region_nm'], [0, 0, 8192, 4000])
+        window, = data['layers'][0]['after']
+        density = sum(tile.area() for tile in tiles) / boundary.area()
+        self.assertGreaterEqual(density, 0.2)
+        self.assertEqual(window['fraction'], density)
+        self.assertEqual(drc.main(['--layout', str(output), '--report', str(self.work/'drc.lyrdb')]), 0)
+        top.shapes(layout.layer(metal, 0)).insert(db.Box(16000, 0, boundary.right, 200))
+        layout.write(str(self.input))
+        with redirect_stderr(io.StringIO()) as error:
+            self.assertEqual(fill.main(args), 2)
+        self.assertIn('OFF_GRID', error.getvalue())
 
     def test_pex(self):
         write = """delay()

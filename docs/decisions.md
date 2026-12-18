@@ -5,6 +5,19 @@ SPDX-License-Identifier: Apache-2.0
 
 # Product decisions
 
+- **Release 6.0 Monte Carlo current-factor mismatch.** Divide the Table 1
+  `A_beta` values printed in %·µm by ten to reconcile the coefficient scale
+  with Figs. 8b and 9 of 't Hart et al. (2020). The calibrated
+  `A_beta_pct_um` is 0.56 / 0.74 / 0.95 for `nfet_core` and
+  0.53 / 0.63 / 0.60 for `pfet_core`, at drawn lengths of 50 / 120 / 400 nm.
+  The calibrated project values are 0.75 for `nfet_hvt`, 0.70 for
+  `pfet_hvt`, 0.80 for `nfet_thkox` and 0.75 for `pfet_thkox`.
+  The threshold mismatch coefficients (`A_VT_mv_um`) retain their original
+  values. Selecting release 6.0 or later applies the calibration while
+  preserving the earlier releases' frozen `tech/variation.json`,
+  `models/lib/v40/zpdk45_v40_corner.lib` and `models/lib/zpdk45_mc.lib`.
+  [Source paper](https://doi.org/10.1109/JEDS.2020.2976546)
+
 - **Reduced-path SRAM equivalence bands (2026-12-03).** Reduced-path SRAM
   equivalence verification checks reduced transistor decks against flat
   extracted decks using closed-interval tolerances across all measured timing,
@@ -953,8 +966,8 @@ comparison tolerance.
   checks density separately on each of metal1 through metal10. The 20% and
   80% limits and the 100 µm square windows stepped by 50 µm are project values.
   The checks report warnings. A layout meets the limits after metal fill,
-  which reports any windows it could not bring into range. The rule data
-  still lists an unused schedule for errors from v0.8.
+  which reports any windows it could not bring into range. Release 1.1
+  removed the v0.8 error schedule for both density rules. Both remain warnings.
   [Rule definitions](../tech/rules.json)
 
 - **Antenna and poly contact rules.** The antenna check applies the 300:1

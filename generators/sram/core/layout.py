@@ -10,6 +10,7 @@ from statistics import median_low
 from examples.sram.tile.layout import Drawing, center
 from generators.digital.stdcells.generate import build
 from generators.klayout.netlist_ref import subcircuits
+from generators.klayout.release import kit_version
 from generators.pcells.mos import mos
 from generators.pcells.tapvia import tap
 from generators.sram.contract import load_contract
@@ -38,12 +39,20 @@ def signal_pins(name):
 
 class Core(Drawing):
     """M1 clock links, M2 pin escapes, M3 row channels and M4 trunks."""
-    def __init__(self, contract=None):
+    def __init__(self, contract=None, *, selected=None):
         self.array = Array(load_contract() if contract is None else contract)
         super().__init__(self.array.tech)
         self.t = self.array.site.track
         self.contract = self.array.contract
         self.legacy = self.array.master == 'SRAM_ARRAY'
+        if not self.legacy and (kit_version() if selected is None else selected) >= (6, 0):
+            # Both bitline stripes enclose via1 vertically. Keep the pair uniform
+            # and avoid facing square pads at every mirrored BL seam.
+            site = self.array.site
+            metal = self.tech.layers['metal2']['gds_layer']
+            for row, x in enumerate(site.bitlines, 1):
+                pad, = (r for r in site.rectangles if r.layer == metal and center(r) == (x, row*self.t))
+                site.rectangles.remove(pad)
         self.pitch = 2 * self.t
         if not self.legacy:
             # Reserve a track even where two adjacent trunks have via landings.

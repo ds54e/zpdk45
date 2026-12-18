@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 The ZPDK45 contributors
 # SPDX-License-Identifier: Apache-2.0
-"""Cell LEF from Cell geometry; no layout-tool dependency or copied pin data."""
+"""Cell LEF geometry and pin antenna areas."""
 from decimal import Decimal
 from fractions import Fraction
 
@@ -10,6 +10,39 @@ from .generate import ALL_NAMES, SRAM_CLOCK_PROTOTYPE, build, topology
 from .junction import decimal
 
 SITE = 'zpdk45_core'
+
+
+def cdl_antenna_areas(text, master, pins, *, root=ROOT):
+    """Sum the MOS areas specified by CDL, in square micrometres."""
+    if not pins:
+        return {}
+    from generators.klayout.netlist_ref import flatten, number
+
+    flat, _ = flatten(text, master, root)
+    cards = (line.split()[1:] for line in flat.splitlines() if line.upper().startswith('M'))
+    return mos_antenna_areas(cards, pins, number)
+
+
+def mos_antenna_areas(cards, pins, number):
+    """Sum the areas of MOS cards whose terminals have been bound to top ports."""
+    areas = {pin.upper(): [Fraction(0), Fraction(0)] for pin in pins}
+    for drain, gate, source, _, _, *tokens in (map(str.upper, card) for card in cards):
+        if all(net not in areas for net in (drain, gate, source)):
+            continue
+        parameters = dict(token.split('=', 1) for token in tokens)
+        scale = Fraction(number(parameters.get('M', '1'))) * 10**12
+        if gate in areas:
+            # The CDL writers fold NF into W. AS and AD also cover all fingers.
+            areas[gate][0] += Fraction(number(parameters['W'])) * Fraction(number(parameters['L'])) * scale
+        for net, terminal in ((drain, 'AD'), (source, 'AS')):
+            if net in areas and terminal in parameters:
+                areas[net][1] += Fraction(number(parameters[terminal])) * scale
+    return {pin: areas[pin.upper()] for pin in pins}
+
+
+def antenna_lines(areas, layer):
+    return [f'    ANTENNA{kind}AREA {decimal(area)} LAYER {layer} ;'
+            for kind, area in zip(('GATE', 'DIFF'), areas) if area > 0]
 
 
 def box(rect):
@@ -117,8 +150,18 @@ def abstract(cell, *, root=ROOT, architecture=None):
     """
     i = Inputs(root)
     arch = load(root) if architecture is None else architecture
-    if cell.name not in (*ALL_NAMES, SRAM_CLOCK_PROTOTYPE):
-        raise ValueError('Unknown standard cell')
+    name = cell.name
+    if name not in (*ALL_NAMES, SRAM_CLOCK_PROTOTYPE):
+        # Installed kits use this module but keep the HVT generator in the source tree.
+        try:
+            from .hvt_library import NAMES, base_name
+        except ModuleNotFoundError as exc:
+            if exc.name != f'{__package__}.hvt_library':
+                raise
+            raise ValueError('Unknown standard cell') from None
+        if name not in NAMES:
+            raise ValueError('Unknown standard cell')
+        name = base_name(name)
     site = Fraction(str(arch['site_pitch_nm'])) / i.dbu_nm
     height = Fraction(str(arch['row_height_nm'])) / i.dbu_nm
     if site <= 0 or site % i.grid or height % i.grid:
@@ -146,7 +189,7 @@ def abstract(cell, *, root=ROOT, architecture=None):
             neighbors = {j for j in remaining if touches(current, metal[j])}
             remaining -= neighbors; component |= neighbors; todo.extend(sorted(neighbors))
         components.append(component)
-    ports = topology(cell.name)[0]
+    ports = topology(name)[0]
     pins = {}; used = set()
     for pin in cell.pins:
         if (pin.layer, pin.datatype) != (m1['gds_layer'], m1['purposes']['pin']):

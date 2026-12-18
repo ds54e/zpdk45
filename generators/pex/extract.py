@@ -29,7 +29,7 @@ def load_inputs():
     return table, stack
 
 
-def technology(table=None):
+def technology(table=None, *, kit_version=None):
     """Generate native-independent mapping, including via area resistances."""
     if table is None:
         table, _ = load_inputs()
@@ -150,15 +150,16 @@ def _pya():
     return pya
 
 
-def native_technology(tech):
+def native_technology(tech, *, kit_version=None, tessellate=()):
     pya = _pya()
+    conductor = pya.RExtractorTechConductor
     native = pya.RExtractorTech()
     for name, item in tech['layers'].items():
         if item['type'] == 'conductor':
-            obj = pya.RExtractorTechConductor()
+            obj = conductor()
             obj.layer = item['id']
             obj.resistance = item['resistance']
-            obj.algorithm = pya.RExtractorTechConductor.SquareCounting
+            obj.algorithm = conductor.Tesselation if obj.layer in tessellate else conductor.SquareCounting
             native.add_conductor(obj)
         else:
             obj = pya.RExtractorTechVia()
@@ -241,27 +242,149 @@ class OpenCircuit(ValueError):
     """Native extracted network has no path between the requested ports."""
 
 
+def _zero_roots(edges):
+    """Return a node lookup after contracting zero-resistance connections."""
+    parent = {}
+
+    def root(n):
+        parent.setdefault(n, n)
+        while parent[n] != n:
+            parent[n] = parent[parent[n]]
+            n = parent[n]
+        return n
+
+    for a, b, resistance in edges:
+        if not math.isfinite(resistance) or resistance < 0:
+            raise ValueError('invalid native resistance')
+        if resistance == 0:
+            parent[root(a)] = root(b)
+    return root
+
+
+def _touching_components(polygons):
+    """Group contacts transitively, in order of their first input index."""
+    component = {}
+    groups = []
+    for i, polygon in enumerate(polygons):
+        if i in component:
+            continue
+        component[i] = len(groups)
+        group = []
+        pending = [polygon]
+        # Newly reached contacts can bridge polygons that do not touch directly.
+        while pending:
+            contact = pending.pop()
+            group.append(contact)
+            for j, other in enumerate(polygons):
+                if j not in component and contact.touches(other):
+                    component[j] = len(groups)
+                    pending.append(other)
+        groups.append(group)
+    return groups, component
+
+
+def native_port_network(geo, ports, tech, *, kit_version=None):
+    """Return the raw native network, with one port per retried contact group."""
+    network, _ = native_port_nodes(geo, ports, tech, kit_version=kit_version)
+    return network
+
+
+def native_port_nodes(geo, ports, tech, *, kit_version=None):
+    """Return the network and native node ID for every original polygon port."""
+    pya = _pya()
+    masks = {layer_info(tech, name)['id']: region for name, region in geo.items()}
+
+    def run(contacts, retry=()):
+        native = native_technology(tech, kit_version=kit_version, tessellate=retry)
+        network = pya.RNetExtractor(tech['dbu_nm']/1000).extract(native, masks, {}, dict(contacts))
+        nodes = {(n.layer(), n.port_index()): n.object_id() for n in network.each_node()
+                 if n.type() == pya.RNode.PolygonPort}
+        if any((layer, i) not in nodes for layer, group in contacts.items() for i in range(len(group))):
+            raise OpenCircuit('native network omitted a port')
+        return network, nodes
+
+    network, nodes = run(ports)
+    if kit_version is None:
+        from generators.klayout.release import kit_version as selected_version
+
+        kit_version = selected_version()
+    if kit_version < (6, 0) or all(len(group) < 2 for group in ports.values()):
+        return network, nodes
+
+    # Square counting projects ports onto the longitudinal axis. Retry only
+    # when that projection shorts two physically separate contact groups.
+    root = _zero_roots((e.a().object_id(), e.b().object_id(), e.resistance())
+                       for e in network.each_element())
+    retry = {}
+    contacts = dict(ports)
+    for layer, polygons in ports.items():
+        roots = [root(nodes[layer, i]) for i in range(len(polygons))]
+        if len(set(roots)) == len(roots):
+            continue
+        groups, component = _touching_components(polygons)
+        by_root = defaultdict(set)
+        for i, electrical in enumerate(roots):
+            by_root[electrical].add(component[i])
+        if all(len(group) == 1 for group in by_root.values()):
+            continue
+        retry[layer] = component
+        # Merge corner contacts too. Tessellation drops duplicate port indices
+        # if given the individual polygons of a touching group.
+        contacts[layer] = []
+        for group in groups:
+            merged, = pya.Region(group).merged(False).each()
+            contacts[layer].append(merged)
+    if not retry:
+        return network, nodes
+    first = network, nodes
+    # Tessellating a conductor with three or more contact groups can leave a
+    # negative branch in the reduced network. Fall back to square counting on
+    # each layer whose retried branches are invalid, keeping the healthy layers
+    # tessellated. Square-counting layers may legitimately contain 0 ohm links.
+    while retry:
+        network, nodes = run(contacts, retry)
+        bad = _invalid_retry_layers(network, retry)
+        if bad is None:
+            return first
+        if not bad:
+            return network, {(layer, i): nodes[layer, retry[layer][i] if layer in retry else i]
+                             for layer, group in ports.items() for i in range(len(group))}
+        for layer in bad:
+            del retry[layer]
+            contacts[layer] = ports[layer]
+    return first
+
+
+def _invalid_retry_layers(network, retry):
+    """Return retried layers that own a non-positive or non-finite branch.
+
+    A branch between two layers is invalid only if negative or non-finite. Return
+    None when an invalid branch belongs to no retried layer.
+    """
+    bad = set()
+    for e in network.each_element():
+        r = e.resistance()
+        layers = {e.a().layer(), e.b().layer()}
+        strict = not math.isfinite(r) or r < 0
+        if not (strict or (r == 0 and len(layers) == 1)):
+            continue
+        owners = layers & set(retry)
+        if not owners:
+            if strict:
+                return None
+            continue
+        bad |= owners
+    return bad
+
+
 def _network_resistance(network, terminals):
     """Solve the native network with a 1 A source, using standard-library LU.
 
     Contract zero-ohm edges first; ignore components disconnected from the
     source. No sheet/cut formula or coupon reference enters this solver.
     """
-    nodes = list(network.each_node())
-    parent = {n.object_id(): n.object_id() for n in nodes}
-
-    def root(n):
-        while parent[n] != n:
-            parent[n] = parent[parent[n]]
-            n = parent[n]
-        return n
-
     edges = [(e.a().object_id(), e.b().object_id(), e.resistance()) for e in network.each_element()]
-    for a, b, resistance in edges:
-        if not math.isfinite(resistance) or resistance < 0:
-            raise ValueError('invalid native resistance')
-        if resistance == 0:
-            parent[root(a)] = root(b)
+    root = _zero_roots(edges)
     a, b = (root(n) for n in terminals)
     if a == b:
         return 0.0
@@ -299,7 +422,7 @@ def _network_resistance(network, terminals):
     return volts[order.index(a)]
 
 
-def net_resistance(geo, ports, tech):
+def net_resistance(geo, ports, tech, *, kit_version=None):
     """Two-terminal R (ohm) for layer-name -> Region and [(layer, Polygon)]."""
     pya = _pya()
     validate_regions(geo, tech)
@@ -316,13 +439,7 @@ def net_resistance(geo, ports, tech):
             raise ValueError('port must lie within its conductor')
         keys.append((info['id'], len(native_ports[info['id']])))
         native_ports[info['id']].append(poly)
-    network = pya.RNetExtractor(tech['dbu_nm']/1000).extract(
-        native_technology(tech), {layer_info(tech, n)['id']: r for n, r in geo.items()},
-        {}, dict(native_ports))
-    by_port = {(n.layer(), n.port_index()): n.object_id() for n in network.each_node()
-               if n.type() == pya.RNode.PolygonPort}
-    if any(k not in by_port for k in keys):
-        raise OpenCircuit('native network omitted a port')
+    network, by_port = native_port_nodes(geo, native_ports, tech, kit_version=kit_version)
     return _network_resistance(network, [by_port[k] for k in keys])
 
 

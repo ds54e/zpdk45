@@ -198,43 +198,70 @@ def verify_base(library, working_directory=None):
         raise ValueError("NUL in corner library")
     found_include = False
     previous_lib = False
+    open_section = None
     directory = library.resolve().parent
-    for line in data.decode("utf-8-sig").replace("\r", "").split("\n"):
+    text = data.decode("utf-8-sig").replace("\r\n", "\n")
+    if re.search("[\r\f\v\x1c-\x1e\x85\u2028\u2029]", text):
+        raise ValueError("invalid line separator in corner library")
+    joined = False
+    for line in text.split("\n"):
         card = line.lstrip(" \t").rstrip(whitespace)
-        directive = card.lstrip().lower()
         # ngspice 44.2 scans signed bytes through ASCII space when stitching cards.
         stitch_card = re.sub(r"^[\x01-\x20\x80-\U0010ffff]+", "", card)
+        # A prefixed directive is never credited as one; '@' ends ngspice's input early.
+        if stitch_card.startswith("@") or (card != stitch_card and stitch_card.startswith(".")):
+            raise ValueError("unexpected directive in corner library")
         trailing_backslashes = card.endswith("\\\\")
+        if joined:
+            # ngspice appends this physical line to the previous card, so it cannot be a directive.
+            if not re.match("[0-9A-Za-z]", stitch_card):
+                raise ValueError("continued directive or comment in corner library")
+            joined = trailing_backslashes
+            continue
         if previous_lib and stitch_card.startswith(("+", "\\\\")):
             raise ValueError("continued .lib directive in corner library")
-        # ngspice treats .title and .end as comments before joining continuations.
-        if (not stitch_card or stitch_card.startswith(("*", "#", "$"))
-                or directive.startswith((";", "//", ".title"))
-                or directive.split(maxsplit=1)[0] == ".end"):
-            # Some comments can still give the following card an implicit '+'.
-            if (previous_lib and trailing_backslashes
-                    and not card.lower().startswith(("*", "$", ".title", ".end"))):
-                raise ValueError("continued .lib directive in corner library")
+        # Exact directive name: ngspice treats .title and .end as comments before joining continuations.
+        name = re.split("[ \t]", card.lower(), 1)[0]
+        # ngspice decides '*'/'$' continuation suppression on the physical line after space/tab indentation only.
+        hard = card.startswith(("*", "$")) or name in (".title", ".end")
+        if hard or not stitch_card or stitch_card.startswith(("#", "*", "$")) or card.startswith((";", "//")):
+            # Other comments can still give the following card an implicit '+'.
+            if trailing_backslashes and not hard:
+                if previous_lib:
+                    raise ValueError("continued .lib directive in corner library")
+                joined = True
             continue
-        previous_lib = directive.startswith(".lib")
-        if directive.startswith((".model", ".inc")):
-            raise ValueError("unexpected model or include in corner library")
+        # Only .lib/.endl sections and plain passive cards are allowed; ngspice sees signed bytes.
+        previous_lib = name in (".lib", ".endl")
+        if stitch_card.lower().startswith(("m", "x")) or (stitch_card.startswith(".") and not previous_lib):
+            raise ValueError("unexpected directive in corner library")
         if not previous_lib:
+            joined = trailing_backslashes
             continue
         if trailing_backslashes:
             raise ValueError("continued .lib directive in corner library")
-        lexer = shlex.shlex(line, posix=False)
+        lexer = shlex.shlex(stitch_card, posix=False)
         lexer.whitespace = whitespace
         lexer.whitespace_split = True
         # Inline comments are not allowed on the legacy .lib directives we verify.
         lexer.commenters = ""
-        fields = list(lexer)
-        if fields[0].lower() == ".lib" and len(fields) == 2 and fields[1].lower() in (*CORNERS, "tt"):
-            continue
-        if len(fields) != 3 or fields[0].lower() != ".lib" or fields[2].lower() != "tt":
+        raw = list(lexer)
+        fields = [field.lower() for field in raw]
+        if fields[0] == ".endl":
+            if open_section is None or len(fields) > 2 or (len(fields) == 2 and fields[1] != open_section):
+                raise ValueError("unbalanced .endl in corner library")
+            open_section = None
+        elif fields[0] == ".lib" and len(fields) == 2 and fields[1] in (*CORNERS, "tt"):
+            if open_section is not None:
+                raise ValueError("nested .lib section in corner library")
+            open_section = fields[1]
+        elif len(fields) == 3 and fields[0] == ".lib" and fields[2] == "tt" and open_section is not None:
+            _verify_legacy_card(raw[1], search_directory, directory)
+            found_include = True
+        else:
             raise ValueError("unexpected .lib directive in corner library")
-        _verify_legacy_card(fields[1], search_directory, directory)
-        found_include = True
+    if open_section is not None:
+        raise ValueError("unclosed .lib section in corner library")
     if not found_include:
         raise ValueError("missing tt include or canonical embedded corner library")
     return CARD_SHA256

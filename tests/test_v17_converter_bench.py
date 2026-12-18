@@ -424,6 +424,47 @@ Rwell well vdd 1
             self.assertEqual((folder/'transient.dat').exists(), ambiguous)
             self.assertEqual('waveform' in row, ambiguous)
 
+    def test_corner_refresh_validates_record_tag_and_conversion_fields(self):
+        import copy
+        import tomllib
+        from checks.mixed.corners import CORNERS, record_path
+        from examples.mixed.converter.refresh_corners import refresh
+        root = Path(self.enterContext(TemporaryDirectory()))
+        (root/'tech').mkdir()
+        (root/'tech/kit.json').write_text(json.dumps(dict(version='5.0')))
+        record = record_path(root, release_50=True)
+        record.parent.mkdir(parents=True)
+        record.write_text('original')
+        corners = tomllib.loads(record_path(release_50=True).read_text())
+        receipt = root/'mixed.json'
+
+        def run(mutate=lambda rows: None, **metadata):
+            cases = copy.deepcopy(corners)
+            mutate(cases[CORNERS[0]]['conversions'])
+            result = dict(name='mixed', tool_versions=dict(ngspice='44.2'),
+                          measurements=dict(corners=cases, **metadata))
+            receipt.write_text(json.dumps(result, allow_nan=True))
+            refresh(receipt, root)
+
+        run(record='examples/mixed/converter/corners-v50.toml')  # Tagged only through the record name.
+        self.assertEqual(tomllib.loads(record.read_text()), corners)
+        self.assertLess(min(row['delay_ps'] for row in corners['ss']['conversions'] if 'delay_ps' in row), 0)  # Valid.
+        for metadata in ({'record': 'corners-v45.toml'}, {'record': 7}, {}):
+            record.write_text('original')
+            with self.subTest(metadata=metadata), self.assertRaisesRegex(ValueError, 'does not match|missing a kit'):
+                run(**metadata)
+            self.assertEqual(record.read_text(), 'original')
+        for delay in (True, 'bad', float('nan'), float('inf'), [1.0]):
+            with self.subTest(delay_ps=delay), self.assertRaisesRegex(ValueError, 'invalid delay_ps|invalid JSON'):
+                run(lambda rows: rows[0].update(delay_ps=delay), kit_version='5.0')
+        for field, value in (('code', 'BOGUS'), ('done_edge', -99), ('delay_ps', 'bad'), ('delay_ps', 1.0)):
+            def incomplete(rows):
+                rows[0].update(completed=False, code=None, done_edge=None, delay_ps=None)
+                rows[0][field] = value
+            with self.subTest(field=field, value=value), self.assertRaisesRegex(ValueError, 'did not complete'):
+                run(incomplete, kit_version='5.0')
+            self.assertEqual(record.read_text(), 'original')
+
 
 class NativeSolverOptions(unittest.TestCase):
     def test_standalone_solver_options_preserve_conversion_and_kickback(self):

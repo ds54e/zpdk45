@@ -136,6 +136,7 @@ def verify_gummel(samples):
     slopes = [_number((current - origin) / vx)
               for pair in pairs[:2] for vx, current in pair]
     left, right = slopes[:2]
+    g0 = left / 2 + right / 2
     scale = max(max(map(abs, slopes)), 1e-15)
     c1 = max(slopes) / scale - min(slopes) / scale
     metrics = dict(odd_residual=odd, c1_relative_error=c1, step_v=pairs[0][1][0],
@@ -143,6 +144,8 @@ def verify_gummel(samples):
                    samples=len(points))
     if odd > ODD_LIMIT:
         raise GateFailure('Gummel odd symmetry', metrics)
+    if g0 <= 0:
+        raise GateFailure('Gummel conductance', metrics)
     if c1 > C1_LIMIT:
         raise GateFailure('Gummel C1', metrics)
     return metrics
@@ -186,7 +189,7 @@ def aggregate_s4(directory, *, output=None):
     if not root.is_dir():
         raise ValueError('S4 input must be a directory')
     paths = sorted(path for path in root.rglob('*.json') if path != out)
-    cases = []
+    cases, seen = [], set()
     for path in paths:
         name = path.relative_to(root).as_posix()
         try:
@@ -202,7 +205,13 @@ def aggregate_s4(directory, *, output=None):
                 rows = [document | row for row in rows]
             else:
                 rows = [document]
-            cases.extend(dict(_audit_case(row), source=name) for row in rows)
+            for row in rows:
+                case = _audit_case(row)
+                key = (case['family'], case['corner'], case['temperature_C'])
+                if key in seen:
+                    raise ValueError(f'Duplicate S4 case {key}')
+                seen.add(key)
+                cases.append(dict(case, source=name))
         except (ValueError, OSError) as error:
             raise ValueError(f'{name}: {error}') from error
     if len(paths) != S4_FILE_COUNT:
@@ -235,6 +244,7 @@ def _cap_limits(near, far, columns):
 def _live_case(work, family, temp):
     polarity, option = family.split('_')
     sign = 1 if polarity == 'nfet' else -1
+    gate = sign * (1.8 if option == 'thkox' else 1.0)
     library, length = FIXTURES[option]
     device = 'm.xdut.m1' if option == 'thkox' else 'm1'
     instance = (f'Xdut d g s 0 {family}_x' if option == 'thkox' else f'M1 d g s 0 {family}')
@@ -253,7 +263,7 @@ def _live_case(work, family, temp):
 Vd d 0 0 AC 1
 Vcm cm 0 0
 Es s cm d cm -1
-Vg g 0 {sign}
+Vg g 0 {gate:g}
 Hprobe out 0 Vd -1
 {instance} w=1u l={length}n
 .control
@@ -305,7 +315,7 @@ quit
                 fdt=dict(gds_s=gds_s, sid_a2_hz=sid),
                 noise=noise[::2], gummel=list(gummel.items()))
     result = _audit_case(case)
-    result['fixture'] = dict(width_nm=1000, length_nm=length, gate_v=sign,
+    result['fixture'] = dict(width_nm=1000, length_nm=length, gate_v=gate,
                              fdt_frequency_hz=frequency, flicker_vds_v=sign * 0.5)
     result['model_form_limits'] = {
         'zero_vds_fdt_delta_percent': result['fdt']['delta_percent'],
@@ -321,9 +331,7 @@ quit
 def audit_live(families=FAMILIES):
     """Measure the shipped TT models with the tool version in the lock."""
     version = next(pin['version'] for pin in load_lock() if pin['name'] == 'ngspice')
-    build = ROOT / 'build'
-    build.mkdir(exist_ok=True)
-    with TemporaryDirectory(prefix='noise-gummel-', dir=build) as directory:
+    with TemporaryDirectory(prefix='noise-gummel-') as directory:
         work = Path(directory)
         banner = _run_spice(['--version'], work)
         if not re.search(rf'\bngspice-{re.escape(version)}(?![\w.])', banner):

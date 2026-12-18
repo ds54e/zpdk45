@@ -4,24 +4,30 @@
 
 from dataclasses import dataclass, replace
 from fractions import Fraction
+from math import isqrt
 from types import MappingProxyType
 
 from generators.pcells.hvt_rules import threshold_rules
 from generators.pcells.mos import MOSGeometry, SVT_DEVICES, _copy_pitch, mos
-from generators.pcells.tapvia import Inputs, ROOT
+from generators.pcells.tapvia import Inputs, ROOT, tap
 from generators.sram.lef import extract_wiring
 
 PATTERNS = ("ABBA", "AABB", "ABAB")
 TOP = "diff_pair_cc"
 UNITS = ("A0", "A1", "B0", "B1")
 SIGNALS = ("GA", "GB", "DA", "DB")
+PORTS = ("S", "B", *SIGNALS)
 METALS = ("metal1", "metal2", "metal3")
 NM = Fraction(1, 10**9)
 
 
-def _layer(inputs, name):
+class GdsStructureError(ValueError):
+    """The GDS is not one connected, body-tied pair (a ValueError; matching_card rates every reader ValueError FAIL)."""
+
+
+def _layer(inputs, name, purpose="drawing"):
     layer = inputs.layers[name]
-    return layer["gds_layer"], layer["purposes"]["drawing"]
+    return layer["gds_layer"], layer["purposes"][purpose]
 
 
 def _box(rectangle):
@@ -71,6 +77,52 @@ def _tie_dummy(inputs, shapes, gate, source):
             "metal2", [("via1", cut), ("via1", corner)])))
 
 
+def _body_taps(inputs, device, body, routes, active_top):
+    """Tie the shared well to one metal1 net B with taps inside PRJ.WELL.TAP.1 of all diffusion.
+
+    Taps sit in a row below the pair, plus a row above it when the devices are too tall for one row.
+    One metal1 strip per row and a column left of the pair join them, clear of all other metal1.
+    """
+    kind = "ptap" if device == "nfet_core" else "ntap"
+    size, well_name = inputs.resolve({"tap_minimum": True}), inputs.tap_layers(kind)["well"]
+    stack = tap(kind=kind, W=size, L=size, root=inputs.root)
+    metal = _layer(inputs, "metal1")
+    pad, = (r for r in stack if (r.layer, r.datatype) == metal)
+    well, = (r for r in stack if (r.layer, r.datatype) == _layer(inputs, well_name))
+    active, = (r for r in stack if (r.layer, r.datatype) == _layer(inputs, "active"))
+    grid, width = int(inputs.grid), int(inputs.rule("METAL1.1"))
+    space, radius = int(inputs.rule("METAL1.5")), int(inputs.rule("PRJ.WELL.TAP.1"))
+    m1 = [r for rs in routes.values() for r in rs if (r.layer, r.datatype) == metal]
+    shifts = {"bottom": min(r.y1 for r in routes["S"] if (r.layer, r.datatype) == metal) - space - pad.y2,
+              "top": max(r.y2 for r in m1) + space - pad.y1}
+    drop, rows = active_top - (shifts["bottom"] + active.y2), ("bottom",)
+    if drop > radius // 2:
+        # Each row then covers the half of the device height nearest to it.
+        drop = (shifts["top"] + active.y1 - shifts["bottom"] - active.y2) // 2 + 1
+        rows = ("bottom", "top")
+    # Space taps by 3/4 of the horizontal reach left at that height, leaving margin for tap size and grid.
+    step = isqrt(radius * radius - drop * drop) * 3 // 2 // grid * grid
+    low, high = body.x1, body.x2
+    count = max(1, -(-(high - low) // step))
+    left = min(r.x1 for r in m1) - space - width
+    shared, wells, pads, strips = [], [well], [], []
+    for row in rows:
+        shift, row_pads = shifts[row], []
+        for i in range(count):
+            dx = (low + (2 * i + 1) * (high - low) // (2 * count) - active.x2 // 2) // grid * grid
+            moved = lambda r: replace(r, x1=r.x1 + dx, x2=r.x2 + dx, y1=r.y1 + shift, y2=r.y2 + shift)
+            shared.extend(moved(r) for r in stack if r not in (pad, well))
+            wells.append(moved(well))
+            row_pads.append(moved(pad))
+        pads.extend(row_pads)
+        y = row_pads[0].y2 - width if row == "bottom" else row_pads[0].y1
+        strips.append(inputs.rectangle("metal1", (left, y, row_pads[-1].x2, y + width)))
+    column = inputs.rectangle("metal1", (left, min(r.y1 for r in pads), left + width, max(r.y2 for r in pads)))
+    tied = inputs.rectangle(well_name, (min(body.x1, *(r.x1 for r in wells)), min(body.y1, *(r.y1 for r in wells)),
+                                        max(body.x2, *(r.x2 for r in wells)), max(body.y2, *(r.y2 for r in wells))))
+    return shared, tied, [*pads, *strips, column], column
+
+
 def _design(inputs, device, W, L, NF, pattern, dummies):
     if device not in SVT_DEVICES or pattern not in PATTERNS or type(dummies) is not bool:
         raise ValueError("Expected a core MOS device, ABBA/AABB/ABAB pattern and boolean dummies")
@@ -87,7 +139,7 @@ def _design(inputs, device, W, L, NF, pattern, dummies):
     placements = {name: i * int(pitch) for i, name in enumerate(order)}
     shared = [replace(r, x2=r.x2 + max(placements.values())) for r in shared]
 
-    routes = {key: [] for key in ("S", *SIGNALS)}
+    routes = {key: [] for key in ("S", "B", *SIGNALS)}
     dummy_ties = []
     for index, dx in placements.items():
         pads = {pin: [replace(r, x1=r.x1 + dx, x2=r.x2 + dx) for r in unit.terminals[pin]]
@@ -104,7 +156,7 @@ def _design(inputs, device, W, L, NF, pattern, dummies):
                 routes[pin + index[0]].extend(pads[pin])
     tail = _source(inputs, routes["S"], tuple(routes["S"]))
     routes["S"].extend(dummy_ties)
-    terminals = {"S": (tail,), "B": (shared[0],)}
+    terminals = {"S": (tail,)}
     # Offset track centers by a complete via landing and its spacing.
     enc = inputs.rule("METAL3.3")
     step = inputs.rule("VIA2.1") + 2 * enc + inputs.rule("METAL3.5")
@@ -113,7 +165,15 @@ def _design(inputs, device, W, L, NF, pattern, dummies):
         for pin, y in (("G", high + i * step), ("D", tail.y1 - i * step)):
             net = pin + side
             terminals[net] = (_signal(inputs, routes[net], tuple(routes[net]), y),)
+    taps, shared[0], routes["B"], column = _body_taps(
+        inputs, device, shared[0], routes, max(r.y2 for r in by_layer["active"]))
+    shared.extend(taps)
+    terminals["B"] = (column,)
     return local, placements, shared, routes, terminals
+
+
+def _pin_metal(pin):
+    return "metal1" if pin in ("S", "B") else "metal3"
 
 
 def _refuse_shorts(nets):
@@ -152,11 +212,11 @@ def diff_pair_cc(*, W, L, NF=1, device="nfet_core", pattern="ABBA", dummies=True
 
 
 def write_gds(path, *, W, L, NF=1, device="nfet_core", pattern="ABBA", dummies=True, root=ROOT):
-    """Write stable GDS with named routing cells that identify the port buses."""
+    """Write stable GDS with named routing cells and port labels S, B, GA, GB, DA and DB."""
     import klayout.db as db
 
     inputs = Inputs(root)
-    local, placements, shared, routes, _ = _pair(inputs, device, W, L, NF, pattern, dummies)
+    local, placements, shared, routes, terminals = _pair(inputs, device, W, L, NF, pattern, dummies)
     layout = db.Layout()
     layout.dbu = float(inputs.dbu_nm / 1000)
     top = layout.create_cell(TOP)
@@ -174,6 +234,10 @@ def write_gds(path, *, W, L, NF=1, device="nfet_core", pattern="ABBA", dummies=T
         cell = layout.create_cell(f"{TOP}_net_{net}")
         put(cell, rectangles)
         top.insert(db.CellInstArray(cell.cell_index(), db.Trans()))
+    grid = int(inputs.grid)
+    for pin, (r,) in terminals.items():
+        labels = top.shapes(layout.layer(*_layer(inputs, _pin_metal(pin), "label")))
+        labels.insert(db.Text(pin, db.Trans((r.x1 + r.x2) // (2 * grid) * grid, (r.y1 + r.y2) // (2 * grid) * grid)))
     options = db.SaveLayoutOptions()
     options.set_format_from_filename("pair.gds")
     options.gds2_write_timestamps = False
@@ -216,12 +280,16 @@ def read_gds(path, *, W=None, L=None, NF=1, device=None, root=ROOT):
     inputs = Inputs(root)
     layout = db.Layout()
     layout.read(str(path))
-    top = layout.top_cell()
-    if top is None or top.name != TOP or layout.dbu != float(inputs.dbu_nm / 1000):
+    tops = layout.top_cells()
+    if len(tops) != 1:
+        raise GdsStructureError(f"Expected 1 top cell, found {len(tops)}")
+    top, = tops
+    if top.name != TOP or layout.dbu != float(inputs.dbu_nm / 1000):
         raise ValueError("Unexpected differential-pair GDS cell or database unit")
 
     def region(cell, layer):
-        return db.Region(cell.begin_shapes_rec(layout.layer(*_layer(inputs, layer)))).merged()
+        # Minimum coherence keeps shapes that meet only at a vertex apart; the extractor below still joins them.
+        return db.Region(cell.begin_shapes_rec(layout.layer(*_layer(inputs, layer)))).merged(True, 0)
 
     layers = {name: region(top, name) for name in ("poly", "via1", "via2", *METALS)}
     active = region(top, "active")
@@ -236,17 +304,46 @@ def read_gds(path, *, W=None, L=None, NF=1, device=None, root=ROOT):
     masks = {kind: inputs.tap_layers(kind) for kind in ("ptap", "ntap")}
     polarities = []
     for polarity, body, implant in zip(SVT_DEVICES, ("ptap", "ntap"), ("ntap", "ptap")):
-        expected = (masks[body]["well"], masks[implant]["implant"])
-        opposite = (masks[implant]["well"], masks[body]["implant"])
-        if (all((gated_active - region(top, mask)).is_empty() for mask in expected)
-                and all((gated_active & region(top, mask)).is_empty() for mask in opposite)):
+        # Polarity comes from the implant alone so that a split or missing well is judged as a well defect below.
+        if ((gated_active - region(top, masks[implant]["implant"])).is_empty()
+                and (gated_active & region(top, masks[body]["implant"])).is_empty()):
             polarities.append(polarity)
     if len(polarities) != 1 or device not in (None, polarities[0]):
-        raise ValueError("GDS implant or well disagrees with device polarity")
+        raise ValueError("GDS implant disagrees with device polarity")
     dims = None if W is None and L is None else inputs.parameters(
         polarities[0], dict(W=W, L=L, NF=NF, M=1))[1]
 
-    layers["diffusion"] = (active - layers["poly"]).merged()
+    # One connected shared well must hold every diffusion, and body taps must sit in that same well.
+    own, other = ("ptap", "ntap") if polarities[0] == "nfet_core" else ("ntap", "ptap")
+    body, opposite = masks[own], masks[other]
+    wells = db.Region(top.begin_shapes_rec(layout.layer(*_layer(inputs, body["well"])))).merged(True, 0)
+    if not (gated_active & region(top, opposite["well"])).is_empty():
+        raise GdsStructureError("GDS well disagrees with device polarity")
+    reached = [w for w in wells.each() if not (db.Region(w) & active).is_empty()]
+    if len(reached) != 1 or wells.count() != 1 or not (active - wells).is_empty():
+        raise GdsStructureError("The shared body well is split into disconnected islands or does not hold all active")
+    tap_active = active - gated_active
+    unit_active = gated_active
+    if tap_active.is_empty():
+        raise GdsStructureError("The shared body well has no tap")
+    # Every tap diffusion lies wholly in the body implant and the shared well, with no opposite implant or well.
+    tap_region = tap_active & region(top, body["implant"]) & wells
+    if (not (tap_active - tap_region).is_empty()
+            or not (tap_active & region(top, opposite["implant"])).is_empty()
+            or not (tap_active & region(top, opposite["well"])).is_empty()):
+        raise GdsStructureError("A body tap diffusion is not wholly inside the body implant and the shared well")
+
+    layers["diffusion"] = (active - layers["poly"]).merged(True, 0)
+    # The extractor joins conductors that touch at a single point, but a zero-width joint carries no current.
+    if any(db.Region(list(layers[name].each())).merged().count() != layers[name].count()
+           for name in ("poly", "diffusion", *METALS)):
+        raise GdsStructureError("Conductor shapes are joined only at a corner")
+    cuts_all = region(top, "contact")
+    for island in tap_active.each():
+        if not (layers["poly"] & db.Region(island)).is_empty():
+            raise ValueError("A body tap carries a gate")
+        if (cuts_all & db.Region(island)).is_empty():
+            raise GdsStructureError("A body tap diffusion has no contact")
     cuts = region(top, "contact")
     connections = [("metal1", "via1", "metal2"), ("metal2", "via2", "metal3")]
     for lower in ("poly", "diffusion"):
@@ -266,28 +363,32 @@ def read_gds(path, *, W=None, L=None, NF=1, device=None, root=ROOT):
 
     ports, bus_ohms = {}, {}
     sheet = next(r["sheet_res_ohm_sq"]["value"] for r in inputs.stack if r.get("layer") == "metal3")
-    for pin in ("S", *SIGNALS):
-        layer = "metal1" if pin == "S" else "metal3"
+    for pin in PORTS:
+        layer = _pin_metal(pin)
         matches = [i for i in top.each_inst() if i.cell.name == f"{TOP}_net_{pin}"]
         if len(matches) != 1 or matches[0].is_regular_array():
             raise ValueError(f"Missing or ambiguous GDS terminal {pin}")
         inst = matches[0]
         bus = region(inst.cell, layer).transformed(inst.cplx_trans)
         box = bus.bbox()
-        if bus.is_empty() or (pin != "S" and not bus.is_box()):
+        if bus.is_empty() or (pin not in ("S", "B") and not bus.is_box()):
             raise ValueError(f"Invalid bus for {pin}")
-        point = db.Point(box.center().x, box.bottom) if pin == "S" else box.center()
+        # S is probed on its bus and B on the lowest-left corner of its column; the signals at their centers.
+        point = (db.Point(box.center().x, box.bottom) if pin == "S" else
+                 db.Point(box.left + 1, box.bottom + 1) if pin == "B" else box.center())
         ports[pin] = net_at(layer, point)
-        if pin != "S":
+        if pin in SIGNALS:
             bus_ohms[pin] = sheet * box.width() / box.height()
     nets = {net.cluster_id for net in graph.netlist().top_circuit().each_net()}
     if None in ports.values() or len(set(ports.values())) != len(ports) or nets != set(ports.values()):
         raise ValueError("GDS terminals are shorted or have open conductors")
-
+    if any(net_at("diffusion", cut.bbox().center()) != ports["B"]
+           for island in tap_active.each() for cut in (layers["diffusion_contact"] & db.Region(island)).each()):
+        raise GdsStructureError("A body tap does not reach the B terminal")
     meters = inputs.dbu_nm * NM
     groups = {"A": [], "B": [], "S": []}
     active_dims = set()
-    for island in sorted(active.each(), key=lambda p: p.bbox().left):
+    for island in sorted(unit_active.each(), key=lambda p: p.bbox().left):
         channels = (db.Region(island) & layers["poly"]).merged()
         if channels.is_empty() or (dims and channels.count() != dims["NF"]):
             raise ValueError("GDS finger count differs from the declared device")
@@ -320,6 +421,20 @@ def read_gds(path, *, W=None, L=None, NF=1, device=None, root=ROOT):
         raise ValueError("Expected two active units per side and zero or two source-tied dummies")
     if len(active_dims) != 1:
         raise ValueError("GDS active units differ in finger count or channel width or length")
+    texts = {}
+    for name in ("metal1", "metal3"):
+        iterator = top.begin_shapes_rec(layout.layer(*_layer(inputs, name, "label")))
+        while not iterator.at_end():
+            shape = iterator.shape()
+            if shape.is_text():
+                point = iterator.trans() * db.Point(shape.text.x, shape.text.y)
+                texts.setdefault(shape.text_string, []).append((name, point))
+            iterator.next()
+    if sorted(texts) != sorted(PORTS) or any(
+            len(texts[pin]) != 1 or texts[pin][0][0] != _pin_metal(pin)
+            or net_at(*texts[pin][0]) != ports[pin] for pin in PORTS if pin in texts):
+        raise GdsStructureError("GDS port labels do not sit on the S, B, GA, GB, DA and DB terminals")
+
     gates = {f"{side}{i}": group for side in "AB" for i, group in enumerate(groups[side])}
     routing = {f"{pin.lower()}_bus_a_minus_b_ohm": bus_ohms[f"{pin}A"] - bus_ohms[f"{pin}B"]
                for pin in ("G", "D")}

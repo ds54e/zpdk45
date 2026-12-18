@@ -69,7 +69,8 @@ def qualification_row(matrix, device):
         raise QualificationError(f'{device}: invalid temperature bounds')
     nominal, maximum = row.get('nominal_v'), row.get('max_v')
     if (not (finite_number(nominal) and finite_number(maximum) and 0 < nominal <= maximum)
-            or (family in ('core', 'hvt') and (nominal, maximum) != (1.0, 1.1))):
+            or (family == 'core' and (nominal, maximum) != (1.0, 1.1))
+            or (family == 'hvt' and (nominal, maximum) != (1.0, 1.0))):
         raise QualificationError(f'{device}: invalid qualified supply limits')
     return row
 
@@ -159,8 +160,8 @@ def load_matrix(path=None, *, root=ROOT):
             if contract.get('interface_from') != parent:
                 raise QualificationError(f'{device}: interface must come from {parent}')
             core_row = rows[parent]
-            if (row['nominal_v'], row['max_v']) != (core_row['nominal_v'], core_row['max_v']):
-                raise QualificationError(f'{device}: qualification supply limits differ from {parent}')
+            if row['nominal_v'] != core_row['nominal_v'] or row['max_v'] != row['nominal_v']:
+                raise QualificationError(f'{device}: nominal supply must match {parent} and max_v must equal it')
         elif family == 'thkox':
             temperatures = ac_range.get('temperatures_C', {})
             bench = contract.get('bench', {})

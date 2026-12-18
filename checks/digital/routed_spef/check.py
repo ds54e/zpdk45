@@ -228,7 +228,7 @@ def _int32_boundary(work, sta):
 
 def _portless(work, sta):
     text = serialize(portless_network(), PORTLESS_INVENTORY)
-    _require(not read_spef(text).ports, 'Unexpected ports in the portless SPEF')
+    _require(not read_spef(text, inventory=PORTLESS_INVENTORY).ports, 'Unexpected ports in the portless SPEF')
     log, digest = _probe(work, sta, 'portless', text, PORTLESS_SCRIPT)
     sections = _sections(log, ['PORTS', 'ANNOTATION', 'LINK_LOAD', 'END'])
     _require(not sections['PORTS'], 'Unexpected ports in the linked portless top')

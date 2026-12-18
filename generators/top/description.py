@@ -10,6 +10,8 @@ from generators.io.frame import CORE_SUPPLIES, SUPPLIES
 
 SIDES = ('north', 'west', 'south', 'east')
 ROTATIONS = ('R0', 'R90', 'R180', 'R270')
+_SIDE_NAMES = '|'.join(SIDES)
+_GENERATED_INSTANCE = re.compile(rf'corner_(?:{_SIDE_NAMES})|fill_(?:{_SIDE_NAMES})_(?:0|[1-9][0-9]*)')
 
 
 def fields(value, keys, optional=''):
@@ -39,6 +41,17 @@ class Placement:
     origin: tuple
 
 
+def _pad_instance(pad, seen):
+    instance = name(pad['instance'])
+    key = instance.lower()
+    if _GENERATED_INSTANCE.fullmatch(key):
+        raise ValueError(f'{instance}: reserved corner or filler instance name')
+    if key in seen:
+        raise ValueError(f'Duplicate pad instance {instance}')
+    seen.add(key)
+    return instance
+
+
 def ring(die, pads, pitch):
     if any(n % pitch or n < 3 * pitch for n in die):
         raise ValueError('Die needs a whole number of IO pitches and space inside the ring')
@@ -46,11 +59,12 @@ def ring(die, pads, pitch):
     sides = ((0, h-pitch, 1, 0), (pitch, 0, 0, 1),
              (w, pitch, -1, 0), (w-pitch, h, 0, -1))
     selected = {}
+    seen = set()
     lengths = dict(zip(SIDES, (w, h, w, h), strict=True))
     for pad in pads:
         fields(pad, 'instance cell side slot', 'port')
         side, slot = pad['side'], pad['slot']
-        instance, cell = name(pad['instance']), name(pad['cell'])
+        instance, cell = _pad_instance(pad, seen), name(pad['cell'])
         if cell not in SPECS or SPECS[cell][2] is None:
             raise ValueError(f'{instance}: unknown pad cell {cell}')
         if (side not in lengths or type(slot) is not int
@@ -81,9 +95,11 @@ def ring(die, pads, pitch):
 def pad_ports(pads):
     """Resolve the plate terminals of pads validated by ring()."""
     ports, owners = {}, {}
+    seen = set()
     for pad in pads:
+        instance = _pad_instance(pad, seen)
         terminal = SPECS[pad['cell']][2]
-        pin = f"{pad['instance']}.{terminal}"
+        pin = f'{instance}.{terminal}'
         if terminal not in SUPPLIES and 'port' not in pad:
             raise ValueError(f'{pin}: missing external port name (port)')
         try:
@@ -110,6 +126,8 @@ def pad_ports(pads):
 
 def block_bounds(boxes, instance, bounds, die, pitch):
     left, bottom, right, top = bounds
+    if not (left < right and bottom < top):
+        raise ValueError(f'Block {instance} bounds must have positive width and height')
     if left < pitch or bottom < pitch or right > die[0]-pitch or top > die[1]-pitch:
         raise ValueError(f'Block {instance} overlaps or lies outside the ring')
     for other, (x1, y1, x2, y2) in boxes.items():

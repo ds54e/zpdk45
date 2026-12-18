@@ -11,7 +11,10 @@ from tempfile import mkdtemp
 
 from checks.common import ROOT, single_thread_env
 from checks.mixed.execution import timed_run
-from models.passive.varactor import FREQUENCY
+from generators.pcells.passive import var_nmos
+from generators.pcells.tapvia import Inputs
+from generators.pex.rules import number
+from models.passive.varactor import FREQUENCY, validate_geometry
 
 DECK_HANG_GUARD_S = 90
 
@@ -88,6 +91,65 @@ def ac(out, library, corner, temperature, params, biases, **instances):
         assert abs(gate+well) < 1e-9*abs(gate), 'terminal charge is not conserved'
         rows.append(dict(voltage_v=voltage, capacitance_f=cap))
     return rows
+
+
+def distributed_bridge_ac(out, library, corner, temperature, params, *,
+                          frequency_hz=FREQUENCY, voltage_v=0., well_v=.2):
+    """Compare a first-finger drive through the drawn poly bridges with lumped C(V).
+
+    W and L are per-finger dimensions in nm, as in the shipped subcircuit.
+    """
+    validate_geometry(params)
+    if not math.isfinite(frequency_hz) or frequency_hz <= 0:
+        raise ValueError('frequency must be finite and positive')
+    gate_v = well_v + voltage_v
+    if not math.isfinite(gate_v):
+        raise ValueError('gate and well biases must be finite')
+
+    width, length, fingers = float(params['W']), float(params['L']), int(params['NF'])
+    inputs = Inputs()
+    poly = inputs.layers['poly']
+    # The repeated bridge is the gap between the two fingers under the strap.
+    layout = var_nmos(W=width, L=length, NF=2)
+    left, right, strap = sorted(
+        (r for r in layout.rectangles
+         if (r.layer, r.datatype) == (poly['gds_layer'], poly['purposes']['drawing'])),
+        key=lambda r: (r.y1, r.x1),
+    )
+    assert left.y1 == right.y1 < strap.y1 and left.x2 < right.x1, 'unexpected poly strap geometry'
+    bridge_length = float((right.x1 - left.x2) * inputs.dbu_nm)
+    bridge_width = float((strap.y2 - strap.y1) * inputs.dbu_nm)
+    stack_poly = next(row for row in inputs.stack if row['name'] == 'poly')
+    sheet_resistance = number(stack_poly['sheet_res_ohm_sq'], 'poly.sheet_res_ohm_sq')
+    bridge_ohms = sheet_resistance * bridge_length / bridge_width
+
+    lines = header(library, corner, temperature, dict(W=width, L=length, NF=1), well=well_v)
+    lines[-1] = f'Vg g 0 {gate_v:.17g} ac 1'
+    size = f'W={width:.17g} L={length:.17g}'
+    lines += [f'Xintrinsic gi nw var_nmos {size} NF={fingers}',
+              f'Vintrinsic gi 0 {gate_v:.17g} ac 1']
+    previous_gate = 'g'
+    for finger in range(1, fingers):
+        gate = f'g{finger}'
+        lines += [f'Rbridge{finger} {previous_gate} {gate} {bridge_ohms:.17g}',
+                  f'Xfinger{finger} {gate} nw var_nmos {size} NF=1']
+        previous_gate = gate
+    vectors = ('frequency', 'imag(i(Vg))', 'imag(i(Vintrinsic))')
+    lines += ['.control', 'set numdgt=17', 'set wr_singlescale', 'set wr_vecnames',
+              f'ac lin 1 {frequency_hz:.17g} {frequency_hz:.17g}',
+              'wrdata bridge.dat ' + ' '.join(vectors[1:]), 'quit', '.endc', '.end', '']
+    work, _ = _invoke(out, '\n'.join(lines))
+    frequency, gate_current, intrinsic_current = table(work/'bridge.dat', vectors, count=1)[0]
+    assert math.isclose(frequency, frequency_hz, rel_tol=1e-12), 'wrong probe frequency'
+    effective = -gate_current/(2*math.pi*frequency)
+    intrinsic = -intrinsic_current/(2*math.pi*frequency)
+    assert effective > 0 and intrinsic > 0, 'wrong capacitance sign'
+    return dict(geometry=dict(w_nm=width, l_nm=length, nf=fingers),
+                corner=corner, temperature_c=temperature, frequency_hz=frequency,
+                gate_v=gate_v, well_v=well_v, voltage_v=voltage_v,
+                bridge_length_nm=bridge_length, bridge_width_nm=bridge_width,
+                bridge_resistance_ohm=bridge_ohms, intrinsic_capacitance_f=intrinsic,
+                effective_capacitance_f=effective, effective_ratio=effective/intrinsic)
 
 
 def transient(out, library, corner, temperature, params, **instances):

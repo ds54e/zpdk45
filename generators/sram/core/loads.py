@@ -250,7 +250,7 @@ def native_loads(request, report):
             edges, ids = [], {net:0}
         else:
             try:
-                edges, ids = native_network(geo, list(ports.values()), tech)
+                edges, ids = native_network(geo, list(ports.values()), tech, kit_version=(5, 5))
             except ValueError as exc:
                 raise ValueError(f'{net}: {exc}') from exc
         caps = defaultdict(float)
@@ -261,6 +261,6 @@ def native_loads(request, report):
         # Retain the physical ends selected for an independent two-port solve.
         for path, start, end in request.get('compare', {}).get(net, []):
             probe = [(p.layer, pya.Polygon(pya.Box(*p.rect))) for p in (ports[start], ports[end])]
-            result[net].setdefault('two_port', {})[path] = extract.net_resistance(geo, probe, tech)
+            result[net].setdefault('two_port', {})[path] = extract.net_resistance(geo, probe, tech, kit_version=(5, 5))
     return result
 

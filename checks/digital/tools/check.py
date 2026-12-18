@@ -22,7 +22,8 @@ from checks.digital.platform import fixture as platform_fixture
 from checks.techlef.oracle import check_lef
 from generators.digital.flow.kit_select import LATER_RELEASE_MASTERS
 from generators.digital.flow.scripts import quote, read_liberty
-from generators.digital.library import EULER_FIRST, EULER_NAMES, LIBERTY_PATH, read
+from generators.digital.flow.kit_select import uses_euler
+from generators.digital.library import EULER_NAMES, LIBERTY_PATH, read
 from generators.klayout import release
 from generators.digital.stdcells.install import VERILOG_VIEW
 from generators.digital.techlef.generate import generate as technology_lef
@@ -102,7 +103,7 @@ def installed_smoke(out, command, pdk, libraries):
     """Link an explicit instance of every signal cell to the published views."""
     library = pdk/LIBERTY_PATH.parent
     # The selected release names the inventory; the installed record cannot lower it.
-    euler = release.kit_version() >= EULER_FIRST
+    euler = uses_euler(release.kit_version())
     masters = (*platform_fixture.LOGIC, *LATER_RELEASE_MASTERS) if euler else platform_fixture.LOGIC
     (out/'installed.v').write_text(platform_fixture.generate(masters))
     typical = libraries.path('tt')

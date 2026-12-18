@@ -9,7 +9,19 @@ from .mos import MOSGeometry, nfet_core
 from .tapvia import Inputs, ROOT
 
 
-def res_poly(*, W, L, root=ROOT):
+def _res_poly_kit_version(tech):
+    try:
+        from generators.klayout.release import kit_version
+    except ModuleNotFoundError as error:
+        if error.name not in ('generators.klayout', 'generators.klayout.release'):
+            raise
+        # Standalone installed PCells read the projected version marker.
+        marker = json.loads((tech / 'kit.json').read_text())
+        return tuple(map(int, marker['version'].split('.')))
+    return kit_version(tech)
+
+
+def res_poly(*, W, L, root=ROOT, kit_version=None):
     """Exact marked body W by L in nm, with contacted poly exits."""
     inputs = Inputs(root)
     _, p = inputs.parameters('res_poly', dict(W=W, L=L))
@@ -23,10 +35,17 @@ def res_poly(*, W, L, root=ROOT):
     right = (length+spacing, 0, length+spacing+size, size)
     body = (left[0]-enc, -enc, right[2]+enc, w-enc)
     marker = (0, -enc-margin, length, w-enc+margin)
-    cuts = (left, right)
-    pads = tuple(inputs.rectangle('metal1', inputs.landing('metal1', [('contact', c)])) for c in cuts)
+    if kit_version is None:
+        kit_version = _res_poly_kit_version(inputs.root / 'tech')
+    offsets = (0,)
+    if kit_version >= (6, 0):
+        pitch = size + inputs.rule('CONTACT.2')
+        offsets = tuple(row * pitch for row in range(1 + int((w - 2*enc - size) // pitch)))
+    heads = [[('contact', (x1, y1+dy, x2, y2+dy)) for dy in offsets]
+             for x1, y1, x2, y2 in (left, right)]
+    pads = tuple(inputs.rectangle('metal1', inputs.landing('metal1', head)) for head in heads)
     shapes = [inputs.rectangle('poly', body), inputs.rectangle('polyres', marker)]
-    shapes += [inputs.rectangle('contact', c) for c in cuts] + list(pads)
+    shapes += [inputs.rectangle(layer, box) for head in heads for layer, box in head] + list(pads)
     return MOSGeometry(tuple(shapes), MappingProxyType({'A': (pads[0],), 'B': (pads[1],)}))
 
 

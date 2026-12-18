@@ -172,12 +172,22 @@ def read_lef(path, units):
         direction = reader.after('DIRECTION')
         use = reader.after(';', 'USE')
         reader.expect(';')
+        antenna_layers = {}
+        while reader.peek() in ('ANTENNAGATEAREA', 'ANTENNADIFFAREA'):
+            kind, area = reader.take(), reader.take()
+            _require(use == 'SIGNAL' and kind not in antenna_layers
+                     and re.fullmatch(r'[0-9]+(?:\.[0-9]+)?', area) and Fraction(area) > 0,
+                     lambda: f'LEF {pin}: invalid {kind} {area}')
+            antenna_layers[kind] = reader.after('LAYER')
+            reader.expect(';')
         _require(reader.peek() == 'PORT', lambda: f'LEF {pin}: missing PORT')
         geometry = defaultdict(list)
         while reader.peek() == 'PORT':
             reader.expect('PORT')
             for layer, boxes in reader.geometry(pin).items():
                 geometry[layer].extend(boxes)
+        _require(set(antenna_layers.values()) <= geometry.keys(),
+                 lambda: f'LEF {pin}: antenna layer is missing from PORT')
         pins[pin] = Pin(direction, use, geometry)
         reader.expect('END', pin)
     obstructions, rule_widths = {}, {}

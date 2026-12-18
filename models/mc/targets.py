@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 The ZPDK45 contributors
 # SPDX-License-Identifier: Apache-2.0
-"""Fail-closed loader for the twelve owner-approved mismatch rows only."""
+"""Fail-closed loader for the twelve calibrated mismatch rows only."""
 import json
 import re
 from pathlib import Path

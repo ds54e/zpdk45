@@ -1145,7 +1145,9 @@ class CardTests(unittest.TestCase):
 
     def test_card_fails_a_parallel_copy_that_has_no_drawn_gate(self):
         receipt = self.card_with_buffer(' M=1', ' M=2')
-        self.assert_failed_with(receipt, 'BUF_X1: MB1N M=2 is not 1')
+        diagnostic = ('BUF_X1: MB1N NF=1 M=2 differs from the drawn Euler chains' if hc.kit_version() >= (6, 0)
+                      else 'BUF_X1: MB1N M=2 is not 1')
+        self.assert_failed_with(receipt, diagnostic)
 
     def test_card_fails_a_netlist_that_differs_from_the_drawn_cell(self):
         # ngspice loads each of these and the gate count stays right: only the comparison with the layout sees it.

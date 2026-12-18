@@ -5,12 +5,14 @@ from contextlib import nullcontext
 import json
 from pathlib import Path
 import stat
+import sys
 import tempfile
 import unittest
 
 from klayout import db
 
 from checks.mixed.ownership_ledger import LedgerError, ParasiticOwnershipLedger
+from generators.analog.boot_mos import switches
 from generators.klayout.manifest import executable
 from generators.pcells.mos import mos
 from generators.pcells.passive import cap_mom, res_poly
@@ -173,18 +175,62 @@ Xq out mid vp vp pfet_core_x w=400n l=100n nf=1 m=1\n.ends leg\n.subckt TOP a y 
                 multi.parse_schematic(CDL.replace(old, new, 1))
 
     def test_overlap_inside_a_capacitor_belongs_to_the_device(self):
-        schematic = multi.parse_schematic('.subckt T a b\nXc a b cap_mom bottom=1 top=2 fingers=4 L=2000\n.ends\n')
-        box = db.Region(db.Box(0, 0, 200, 200))
-        def edges(upper, momcap, substrate='a'):
-            nets = {net: {metal: db.Region() for metal in multi.METALS} for net in 'ab'}
-            nets['a']['metal1'] = nets['b'][upper] = box
-            return {e[2]: e[3] for e in multi._edges(db, Inputs(), schematic, nets, substrate, momcap)}
-        self.assertNotIn('overlap_capacitance', edges('metal2', box))
-        self.assertIn('overlap_capacitance', edges('metal2', db.Region()))
-        self.assertIn('overlap_capacitance', edges('metal3', box))  # above the capacitor's layers
-        # 100 nm square on metal1: 170 nm of eps_r 2.5 over 300 nm of field oxide, eps_r 3.9.
+        schematic = multi.parse_schematic('.subckt T a b\nXc a b cap_mom bottom=2 top=3 fingers=4 L=2000\n.ends\n')
+        nets = {net: {metal: db.Region() for metal in multi.METALS} for net in 'ab'}
+        left, right, crossing = (db.Region(db.Box(*b)) for b in ((0, 0, 400, 400), (400, 0, 800, 400), (0, 0, 200, 200)))
+        nets['a'].update(metal2=left, metal3=right, metal4=crossing)
+        nets['b'].update(metal1=crossing, metal2=right, metal3=left)
+        raw, masked = (multi._edges(db, Inputs(), schematic, nets, 'a', m) for m in (db.Region(), left + right))
+        overlaps = [e for e in raw if e[2] == 'overlap_capacitance']
+        self.assertEqual(len(overlaps), 4)
+        self.assertCountEqual([e for e in masked if e[2] == 'overlap_capacitance'], sorted(overlaps, key=lambda e: e[3])[:2])
         hand = 8.8541878128e-12 * 1e-14 / (170e-9 / 2.5 + 300e-9 / 3.9)
-        self.assertAlmostEqual(edges('metal2', box, 'b')['substrate_area_capacitance'] / hand, 1, 6)
+        self.assertAlmostEqual(min(e[3] for e in masked if e[2] == 'substrate_area_capacitance') / hand, 1, 6)
+
+    def test_overlap_under_another_capacitor_stays_parasitic(self):
+        x1, x2 = (db.Region(db.Box(x, 0, x + 2000, 2000)) for x in (0, 5000))
+        left, bus = db.Region(db.Box(0, 0, 1000, 2000)), db.Region(db.Box(5000, -200, 7000, 0))
+        fingers = db.Region([db.Box(5000, 0, 5200, 1700), db.Box(6650, 0, 6750, 1700)])
+        plates = (bus + fingers, bus + fingers.transformed(db.Trans(2, True, 12000, 0)))
+        for bottom in (3, 1):
+            schematic = multi.parse_schematic('.subckt T a b c d\nX1 a b cap_mom bottom=1 top=2 fingers=4 L=2000\n'
+                                              f'X2 c d cap_mom bottom={bottom} top={bottom + 1} fingers=4 L=2000\n.ends\n')
+            nets = {net: dict.fromkeys(multi.METALS, db.Region()) for net in 'abcd'}
+            nets['a'].update(metal1=left + db.Region(db.Box(5500, 100, 6500, 1500)), metal2=x1 - left)
+            nets['b'].update(metal1=x1 - left, metal2=left + db.Region(db.Box(5500, 500, 6500, 1900)))
+            for layer, plate, opposite in zip(multi.METALS[bottom - 1:bottom + 1], plates, reversed(plates)):
+                nets['c'][layer], nets['d'][layer] = plate, opposite.transformed(db.Trans(0, True, 0, 2000))
+            for net, layer, landing in (('a', 'metal2', db.Box()), ('a', 'metal2', db.Box(5500, 100, 5800, 350)),
+                                        ('b', 'metal1', db.Box(6200, 1650, 6500, 1900))):
+                nets[net][layer] = nets[net][layer] + db.Region(landing)
+                only_x1, only_x2, both = ([e for e in multi._edges(db, Inputs(), schematic, nets, 'a', marker)
+                                          if e[2] == 'overlap_capacitance' and e[1] in (('a', 'b'), ('c', 'd'))]
+                                         for marker in (x1, x2, x1 + x2))
+                self.assertCountEqual([e[1] for e in only_x1], [('a', 'b')] + [('c', 'd')] * 4)
+                self.assertEqual([e[1] for e in only_x2], [('a', 'b')] * 3)
+                self.assertEqual(both, [e for e in only_x1 if e[1] == ('a', 'b')])
+        nets['c']['metal1'] = nets['c']['metal1'] - bus  # same stack, both unrelated landings present
+        with self.refused('ambiguous MOM marker ownership'):
+            multi._edges(db, Inputs(), schematic, nets, 'a', x1 + x2)
+
+    def test_direct_mos_cards(self):
+        boot = switches()[0].cdl()
+        card = boot.replace('Msample', 'M1')
+        cdl = (f'.subckt leg IN G OUT\n{card}\n.ends\n'
+               f'.subckt T IN G OUT\n{boot}\n{card}\nXu IN G OUT leg\n{{}}\n.ends\n')
+        self.assertEqual([d['name'] for d in multi.parse_schematic(cdl.format('')).reference['devices']],
+                         ['Msample', 'M1', 'Xu__M1'])
+        wrapper = 'X' + card.replace('nfet_core', 'nfet_core_x') + ' nf=1 m=1'
+        for spelling in ('XM1', 'Xm1'):  # #65: M1 and a wrapper XM1 are distinct SPICE instances
+            self.assertEqual([d['name'] for d in multi.parse_schematic(
+                cdl.format(wrapper.replace('XM1', spelling))).reference['devices']],
+                ['Msample', 'M1', 'Xu__M1', spelling])
+        for extra, diagnostic in ((card.lower(), 'case-colliding instance'),
+                                  (wrapper + '\n' + wrapper, 'case-colliding instance'),
+                                  (wrapper + '\n' + wrapper.replace('XM1', 'Xm1'), 'case-colliding instance'),
+                                  *((f'M2 IN G OUT OUT {target}', 'MOS model') for target in ('leg', 'cap_mom', 'nfet_core_x'))):
+            with self.refused(diagnostic):
+                multi.parse_schematic(cdl.format(extra))
 
     def test_wrong_netlists_and_malformed_stamps_are_refused(self):
         digest, terminals, kind, value = edge = ('a' * 64, ('out', 'vss'), 'overlap_capacitance', 1e-17)
@@ -211,3 +257,74 @@ Xq out mid vp vp pfet_core_x w=400n l=100n nf=1 m=1\n.ends leg\n.subckt TOP a y 
                  'inductance', value)), ('C2', (digest, terminals, kind, float('nan'))), ('C2', (digest, terminals, kind, -value))):
             with self.subTest(name=name, edge=bad), self.assertRaises(LedgerError):
                 ledger.add(name, bad)
+
+    def test_invalid_stamps_leave_the_ledger_available_for_retry(self):
+        digest, terminals, kind, value = edge = ('a' * 64, ['n2', 'N1'], 'overlap_capacitance', 1)
+        iterator = iter(terminals)
+        for bad in ('ab', b'ab', {'a', 'b'}, {'a': 1, 'b': 2}, iterator, [], ['a'], ['a', 'b', 'c']):
+            with self.subTest(terminals=bad):
+                ledger = ParasiticOwnershipLedger()
+                with self.assertRaisesRegex(LedgerError, 'terminals must be a tuple or list'):
+                    ledger.add('C1', (digest, bad, kind, value))
+                self.assertEqual((ledger.names, ledger.edges, ledger.refused), (set(), {}, []))
+                self.assertEqual(ledger.add('C1', edge), 'C1 n2 N1 1')
+        self.assertEqual(list(iterator), terminals)
+        for bad in (10**400, -(10**400), float('inf'), float('nan')):
+            with self.subTest(value=bad):
+                ledger = ParasiticOwnershipLedger()
+                with self.assertRaisesRegex(LedgerError, 'invalid parasitic value'):
+                    ledger.add('C1', (digest, terminals, kind, bad))
+                self.assertEqual((ledger.names, ledger.edges, ledger.refused), (set(), {}, []))
+                self.assertEqual(ledger.add('C1', edge), 'C1 n2 N1 1')
+
+    def test_duplicate_name_is_atomic_but_duplicate_edge_records_a_refusal(self):
+        edge = ('a' * 64, ('n1', 'n2'), 'overlap_capacitance', 1)
+        other = ('b' * 64, *edge[1:])
+        ledger = ParasiticOwnershipLedger()
+        head = ledger.add('C1', edge)
+        edges = ledger.edges.copy()
+        with self.assertRaisesRegex(LedgerError, 'duplicate element name'):
+            ledger.add('c1', other)
+        self.assertEqual((ledger.names, ledger.edges, ledger.refused), ({'c1'}, edges, []))
+        ledger.verify_completeness([edge], head)
+
+        with self.assertRaisesRegex(LedgerError, 'double-counted parasitic edge'):
+            ledger.add('C2', edge)
+        self.assertEqual((ledger.names, ledger.edges), ({'c1'}, edges))
+        self.assertEqual(len(ledger.refused), 1)
+        tail = ledger.add('C2', other)
+        self.assertEqual(self.ledger_refuses(ledger, [edge, other], f'{head}\n{tail}', 'double-counted'), (1, 0))
+
+    def test_physical_duplicate_with_colliding_name_records_a_refusal(self):
+        edge = ('a' * 64, ('out', 'gnd'), 'overlap_capacitance', 1)
+        alias = (edge[0], ('0', 'OUT'), *edge[2:])
+        for name in ('C1', 'c1'):
+            with self.subTest(name=name):
+                ledger = ParasiticOwnershipLedger()
+                block = ledger.add('C1', edge)
+                edges = ledger.edges.copy()
+                with self.assertRaisesRegex(LedgerError, f'double-counted parasitic edge: {name} repeats C1') as caught:
+                    ledger.add(name, alias)
+                self.assertEqual((ledger.names, ledger.edges, ledger.refused), ({'c1'}, edges, [(True, str(caught.exception))]))
+                self.assertEqual(self.ledger_refuses(ledger, [edge], block, 'double-counted'), (1, 0))
+
+    def test_exact_integer_float_limit_in_stamping_and_audit(self):
+        maximum = int(sys.float_info.max)
+        edge = ('a' * 64, ('n1', 'n2'), 'overlap_capacitance', maximum)
+        too_large = (*edge[:3], maximum + 1)
+        with self.subTest(operation='add'):
+            ledger = ParasiticOwnershipLedger()
+            with self.assertRaisesRegex(LedgerError, 'invalid parasitic value outside the finite float range'):
+                ledger.add('C1', too_large)
+            self.assertEqual((ledger.names, ledger.edges, ledger.refused), (set(), {}, []))
+            block = ledger.add('C1', edge)
+            self.assertEqual(json.loads(ledger.verify_completeness([edge], block))['verdict'], 'pass')
+
+        with self.subTest(operation='verify_completeness'):
+            ledger = ParasiticOwnershipLedger()
+            block = ledger.add('C1', edge)
+            edges = ledger.edges.copy()
+            with self.assertRaisesRegex(LedgerError, 'invalid parasitic value outside the finite float range'):
+                ledger.verify_completeness([too_large], block)
+            self.assertEqual((ledger.names, ledger.edges, ledger.refused), ({'c1'}, edges, []))
+            self.assertEqual(json.loads(ledger.verify_completeness([edge], block))['verdict'], 'pass')

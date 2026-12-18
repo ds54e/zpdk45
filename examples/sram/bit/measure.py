@@ -63,8 +63,10 @@ def static_noise_margin(vin, left, right):
             if at_boundary and peak:
                 lobes.append(peak / 2)
             at_boundary, peak = True, 0.0
-        peak = max(peak, abs(gap))
-    return tuple(lobes) if len(lobes) == 2 else (0.0, 0.0)
+        peak = max(peak, gap, key=abs)
+    if len(lobes) == 2 and lobes[0] * lobes[1] < 0:
+        return tuple(map(abs, lobes))
+    return 0.0, 0.0
 
 
 def write_trip(drive, to_pull_low, complement):
@@ -112,18 +114,18 @@ def readback(time_ps, nodes, supply, write, read_pulse, sense_delay):
     read = list(zip(window(time_ps, q, before, after), window(time_ps, qb, before, after)))
     held_bit = stored_bit(*held[-1], supply)
     end_bit = stored_bit(*read[-1], supply)
-    separations = [a - b if held_bit == 1 else b - a for a, b in read]
+    separation = None if held_bit is None else min(a - b if held_bit else b - a for a, b in read)
     return {
         "prior_bit": prior,
         "written_bit": written,
         "held_bit": held_bit,
         "hold_retained": written is not None and all(
             stored_bit(a, b, supply) == written for a, b in held),
-        "sensed_bit": int(sensed > 0) if sensed else None,
+        "sensed_bit": int(sensed > 0) if abs(sensed) >= 1e-3 else None,
         "bl_minus_blb_v": sensed,
         "post_read_bit": end_bit,
-        "read_retained": held_bit is not None and end_bit == held_bit and min(separations) > 0,
-        "min_read_node_separation_v": min(separations),
+        "read_retained": separation is not None and end_bit == held_bit and separation > 0,
+        "min_read_node_separation_v": separation,
     }
 
 

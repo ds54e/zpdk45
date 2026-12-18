@@ -8,20 +8,36 @@ from generators.sram.timing import sweep
 
 
 def grid_neighbors(value, axis):
-    return max(x for x in axis if x < value), min(x for x in axis if x > value)
+    """Bracket a value on a grid whose measured points may be unordered."""
+    if value in axis:
+        return (value,)
+    lower = max((point for point in axis if point < value), default=None)
+    upper = min((point for point in axis if point > value), default=None)
+    if lower is None or upper is None:
+        raise ValueError(f'{value} is outside the replay grid')
+    return lower, upper
 
 
 def read_points(target, on_grid):
     if on_grid:
         return ((target.clock_ps, target.load_ff),)
-    return tuple(product(grid_neighbors(target.clock_ps, sweep.GRID.slews_ps),
-                         grid_neighbors(target.load_ff, sweep.GRID.loads_ff)))
+    slews = grid_neighbors(target.clock_ps, sweep.GRID.slews_ps)
+    loads = grid_neighbors(target.load_ff, sweep.GRID.loads_ff)
+    return tuple(product(slews, loads))
 
 
 def constraint_neighbors(target):
-    diagonal = tuple(clock for clock, data in sweep.PAIRS if clock == data)
-    return tuple(replace(target, clock_ps=slew, data_ps=slew)
-                 for slew in grid_neighbors(target.clock_ps, diagonal))
+    # The measured constraint pairs form a sparse grid. Each endpoint must
+    # bound the replay point in both coordinates.
+    lower = max(((clock, data) for clock, data in sweep.PAIRS
+                 if clock <= target.clock_ps and data <= target.data_ps), default=None)
+    upper = min(((clock, data) for clock, data in sweep.PAIRS
+                 if clock >= target.clock_ps and data >= target.data_ps), default=None)
+    if lower is None or upper is None:
+        raise ValueError(f'Clock and data slews ({target.clock_ps}, {target.data_ps}) '
+                         'are outside the measured constraint grid')
+    return tuple(replace(target, clock_ps=clock, data_ps=data)
+                 for clock, data in dict.fromkeys((lower, upper)))
 
 
 def grid_cases(contract, shards):

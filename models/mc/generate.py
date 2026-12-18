@@ -20,7 +20,8 @@ import math
 import re
 import statistics as st
 
-from models.mc import targets
+from generators.klayout.release import version
+from models.mc import local_variation, targets
 from models.fit.junction_geometry import instance_terms, DEFAULTS, FORWARD, geometry_guard
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -263,10 +264,10 @@ def target_value(target_map, p, length, q):
     return values[nodes[-1]][q]
 
 
-def sigmas(data, target_map, p, corner='tt', *, av_factor=1):
+def sigmas(data, target_map, p, corner='tt', *, av_factor=1, abeta_divisor=1):
     area = 'sqrt(2*max(w,1e-30)*max(l,1e-30))'
     av, ab = [expr(terms([target_value(target_map,p,l,q)*scale for l in LENGTHS]))
-              for q,scale in (('vt',1e-9*av_factor),('beta',1e-8))]
+              for q,scale in (('vt',1e-9*av_factor),('beta',1e-8/abeta_divisor))]
     kv,kb = [expr(data['diagonal'][corner][p][q]) for q in ('vt','beta')]
     return f'({av}/(abs({kv})*{area}))', f'({ab}/({kb}*{area}))'
 
@@ -290,9 +291,11 @@ def contracts(root):
     return result,grid['value']*1e-12
 
 
-def wrapper_header(contract):
+def wrapper_header(contract, *, kit_version=None):
     ps = contract['parameters']
-    w,l = [str(Decimal(str(ps[k]['min']))*Decimal('1e-9')) for k in ('W','L')]
+    w, l = (-1, -1) if kit_version is not None and kit_version >= (6, 0) else (
+        Decimal(str(ps['W']['min'])) * Decimal('1e-9'),
+        Decimal(str(ps['L']['min'])) * Decimal('1e-9'))
     terminals = ' '.join(t['name'].lower() for t in contract['terminals'])
     return f".subckt {contract['spice_model']}_x {terminals} w={w} l={l} nf=1 m=1 {DEFAULTS}"
 
@@ -338,7 +341,7 @@ def embedded_model(root, model):
 
 
 def render(mode='fix',root=ROOT,data=None,*,zero_v=False,independent=False,
-           double_c=False,deterministic=False,shared_cell=True,av_factor=1):
+           double_c=False,deterministic=False,shared_cell=True,av_factor=1,kit_version=None):
     if mode != 'fix' or not shared_cell:
         raise ValueError('render_mode')
     data = load(root) if data is None else data
@@ -351,6 +354,10 @@ def render(mode='fix',root=ROOT,data=None,*,zero_v=False,independent=False,
              '* W is total SPICE width; contract W=W/NF; independent M copies; 27 C.',
              '* base-card-sha256: '+sha((Path(root)/'models/lib/zpdk45.lib').read_bytes()),
              '* sensitivity-sha256: '+sha(encoded(data).encode())]
+    abeta_divisor = 1
+    if kit_version is not None and kit_version >= (6, 0):
+        abeta_divisor = local_variation.V60_ABETA_DIVISOR
+        lines.append('* Release 6.0 A_beta calibration (Table 1 / 10 per docs/decisions.md).')
     for section in ('tt',)+tuple(c+'_mc' for c in CORNERS):
         c = 'tt' if section == 'tt' else section[:-3]
         lines += ['.lib '+section, '.options wnflag=1']
@@ -361,7 +368,8 @@ def render(mode='fix',root=ROOT,data=None,*,zero_v=False,independent=False,
             lines += [f'.model zpdk45_{p}fet_core.0 {p}mos level=54 version=4.8' for p in 'np']
         for p,contract in zip('np',devices):
             model = contract['spice_model']
-            lines += [wrapper_header(contract)+(' z=0' if deterministic and section!='tt' else '')]
+            lines += [wrapper_header(contract, kit_version=kit_version)
+                      + (' z=0' if deterministic and section!='tt' else '')]
             lines += ['.param nf_count={nint(nf)} m_count={nint(m)}']
             lines += embedded_model(root, model)
             lines += refusals(contract,grid)
@@ -370,7 +378,7 @@ def render(mode='fix',root=ROOT,data=None,*,zero_v=False,independent=False,
             if section == 'tt':
                 lines += [f'M1 d g s b zpdk45_{model} w={{w}} l={{l}} nf={{nf_count}} m={{m_count}} {instance_terms(root, optional=True)}']
             else:
-                sv,sm = sigmas(data,target_map,p,c,av_factor=av_factor)
+                sv,sm = sigmas(data,target_map,p,c,av_factor=av_factor,abeta_divisor=abeta_divisor)
                 ce,rr = [expr(v) for v in ratios(data,p,c)]
                 if double_c:
                     ce = f'(2*{ce})'
@@ -395,10 +403,14 @@ def render(mode='fix',root=ROOT,data=None,*,zero_v=False,independent=False,
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--out',type=Path,required=True)
+    parser.add_argument('--kit-version', help='kit release in major.minor form')
     args = parser.parse_args()
+    selected = version(args.kit_version)
+    if args.kit_version is not None and selected is None:
+        parser.error('--kit-version requires a major.minor release')
     data = load()
     verify_source(data)
-    args.out.write_text(render(data=data))
+    args.out.write_text(render(data=data, kit_version=selected))
 
 
 if __name__ == '__main__':

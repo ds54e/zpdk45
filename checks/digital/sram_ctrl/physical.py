@@ -4,9 +4,11 @@
 import argparse
 from collections import Counter
 from contextlib import redirect_stdout
+from decimal import Decimal, DecimalException
 from functools import cache
 from hashlib import sha256
 import json
+from math import ceil, isfinite
 from pathlib import Path
 from shutil import copy2, copytree
 import sys
@@ -30,8 +32,9 @@ from generators.digital.flow import scripts
 from generators.digital.flow.physical import (
     check_placements, inventory, load_master, placement_rows, terminal_boxes)
 from generators.digital.flow.run import Runner, run as flow, sha
-from generators.digital.flow.validate import macro_clock, macro_plan
+from generators.digital.flow.validate import MACRO_SCRIPTS, macro_clock, macro_plan
 from generators.digital.liberty.config import CORNERS
+from generators.digital.liberty.parse import parse
 from generators.digital.library import LIBERTY_PATH, read
 from generators.digital.platform.choices import ROUTE_VIA_PREFIX
 from generators.digital.stdcells.gds import encode as encode_cell
@@ -52,11 +55,31 @@ from tools import zpdk45_drc as drc, zpdk45_lvs as lvs
 MASTER = 'ZPDK45_SRAM_8X2'
 DRIVER_INSTANCE = 'sram_clock'
 DRIVER_NET = 'sram_clk'
-MACRO_CLK_FF = 24.78
 WIRE_LIMIT_FF = 4
 DRIVER_RATING_FF = 32
 SUPPLIES = ('VDD', 'VSS')
 GEOMETRY_SCRIPT = ROOT / 'checks/digital/paths/route_geometry.tcl'
+
+# Pin-charge maxima in fF from the routed 8x2 core's nominal RC network.
+# Measured with ngspice 44.2 using the SRAM timing sweep's capacitance cases.
+# Both edges at TT, SS and FF at 20 ps, plus 2 and 160 ps for CLK and
+# 160 ps at FF for the other inputs.
+NATIVE_PIN_MAX_FF = {
+    'CLK': 27.411043972915806,
+    'CS': 2.4510078712917807,
+    'WE': 2.437320242386369,
+    'A[0]': 2.6820686487729346,
+    'A[1]': 2.648828814350832,
+    'A[2]': 2.644136187683732,
+    'DIN[0]': 2.939828986465728,
+    'DIN[1]': 2.9386546886052094,
+}
+SHELL_CAP_FLOOR_FF = {'CLK': 27.41, 'CS': 2.43, 'WE': 2.66, 'A': 2.66, 'DIN': 2.92}
+# Round up in 0.01 fF increments and enforce the minimum allocations.
+SHELL_PIN_CAP_FF = {pin: max(ceil(100 * ff) / 100, SHELL_CAP_FLOOR_FF[pin.split('[', 1)[0]])
+                    for pin, ff in NATIVE_PIN_MAX_FF.items()}
+# The routed SPEF and switching checks use the rounded shell load.
+MACRO_CLK_FF = SHELL_PIN_CAP_FF['CLK']
 
 
 def reject_if(failed, message, error=ValueError):
@@ -71,6 +94,10 @@ def pin_bindings(contract):
                     'read_data': 'macro_read_data', 'primary_power': 'VDD', 'primary_ground': 'VSS'}
     return {pin: logical_nets[role] + pin[len(port['name']):] for role, port in roles(contract).items()
             for pin in contract.port_bits[port['name']]}
+
+
+def shell_capacitance(pin):
+    return f'capacitance : {SHELL_PIN_CAP_FF[pin] / 1000:.5f};'
 
 
 def macro_liberty(contract, mode, header):
@@ -90,13 +117,58 @@ def macro_liberty(contract, mode, header):
         direction = f'direction : {port["direction"]};'
         if role in ('primary_ground', 'primary_power'):
             text.append(f'    pg_pin ({name}) {{ pg_type : {role}; voltage_name : "{name}"; }}')
-        elif role == 'clock':
-            text.append(f'    pin ({name}) {{ {direction} clock : true; capacitance : {MACRO_CLK_FF / 1000}; }}')
+        elif width > 1 and port['direction'] == 'input':
+            text.append(f'    bus ({name}) {{ bus_type : bus{width}; {direction}')
+            for bit in contract.port_bits[name]:
+                text.append(f'      pin ("{bit}") {{ {direction} {shell_capacitance(bit)} }}')
+            text.append('    }')
         elif width > 1:
             text.append(f'    bus ({name}) {{ bus_type : bus{width}; {direction} }}')
         else:
-            text.append(f'    pin ({name}) {{ {direction} }}')
+            clock = 'clock : true; ' if role == 'clock' else ''
+            cap = shell_capacitance(name) if port['direction'] == 'input' else ''
+            text.append(f'    pin ({name}) {{ {direction} {clock}{cap} }}')
     return '\n'.join([*text, '  }', '}', ''])
+
+
+def check_shell_pin_caps(text, contract):
+    """Read the actual Liberty pin loads and bound the native measurements."""
+    lib = parse(text)
+    cell, = lib.children('cell')
+    if cell.args != (MASTER,) or lib.attrs.get('capacitive_load_unit') != ('1', 'pf'):
+        raise ValueError('Expected the 8x2 SRAM shell with capacitance in pF')
+
+    expected = {('bus' if port['width'] > 1 else 'pin', (port['name'],))
+                for port in contract.data['ports_in_order'] if port['direction'] == 'input'}
+    inputs = [group for group in cell.groups if group.attrs.get('direction') == 'input']
+    if len(inputs) != len(expected) or {(group.name, group.args) for group in inputs} != expected:
+        raise ValueError('Shell input ports differ from the 8x2 SRAM contract')
+
+    caps = {}
+    for group in inputs:
+        name, = group.args
+        members = group.children('pin') if group.name == 'bus' else [group]
+        if [pin.args for pin in members] != [(bit,) for bit in contract.port_bits[name]]:
+            raise ValueError(f'{name}: shell input pins differ from the contract')
+        for pin in members:
+            bit, = pin.args
+            try:
+                ff = float(Decimal(pin.attrs['capacitance']) * 1000)
+            except (DecimalException, KeyError, TypeError, ValueError):
+                raise ValueError(f'{bit}: missing or invalid shell capacitance') from None
+            native = NATIVE_PIN_MAX_FF[bit]
+            if pin.attrs.get('direction') != 'input' or not isfinite(ff) or ff <= 0:
+                raise ValueError(f'{bit}: expected a positive shell input capacitance')
+            if ff < native:
+                raise ValueError(f'{bit}: shell capacitance {ff:g} fF is below native {native:g} fF')
+            if ff < SHELL_CAP_FLOOR_FF[name]:
+                raise ValueError(f'{bit}: shell capacitance {ff:g} fF is below its minimum allocation')
+            caps[bit] = ff
+    if caps.keys() != NATIVE_PIN_MAX_FF.keys():
+        raise ValueError('Shell input pins differ from the native capacitance inventory')
+    if caps['CLK'] + WIRE_LIMIT_FF >= DRIVER_RATING_FF:
+        raise ValueError('SRAM shell clock capacitance plus allocated wiring exceeds the driver budget')
+    return caps
 
 
 def master_views(root, master):
@@ -161,8 +233,7 @@ def overlay(pdk, out, clock_driver, contract):
                 driver_net=DRIVER_NET, clock_pin=roles(contract)['clock']['name'], top_clock='clk',
                 pins=pin_bindings(contract), provenance='physical_route_only',
                 gds_sha256={MASTER: sha(macro_views['gds']), DRIVER: sha256(qualified_views['gds']).hexdigest()},
-                floorplan=str(EXAMPLE / 'floorplan.tcl'), power_grid=str(EXAMPLE / 'power.tcl'),
-                tracks=str(EXAMPLE / 'tracks.tcl'))
+                floorplan='floorplan.tcl', power_grid='power.tcl', tracks='tracks.tcl')
     for kind in ('gds', 'lef', 'cdl'):
         plan[kind] = [str(v[kind].relative_to(kit)) for v in (macro_views, driver_views)]
     plan['blackbox'] = [str(path.relative_to(kit)) for path in (blackbox, driver_views['verilog'])]
@@ -186,6 +257,8 @@ def overlay(pdk, out, clock_driver, contract):
     views = {str(path.relative_to(kit)): sha(path) for path in sorted(kit.rglob('*'))
              if path.is_file() and path.relative_to(kit) not in base}
     write_json(out / 'views.json', dict(provenance='physical_route_only', installed_files=len(base), sha256=views))
+    for key in MACRO_SCRIPTS:
+        copy2(EXAMPLE / plan[key], out / plan[key])
     manifest = out / 'macro-flow.json'
     write_json(manifest, plan)
     return kit, manifest, macro_views, driver_views
@@ -353,7 +426,7 @@ class HighClockLoad(Model):
         return (row[center] - row[left] - row[right]) * 1e6
 
 
-def clock_load(units, nets):
+def clock_load(units, nets, macro_clk_ff):
     branch = nets[DRIVER_NET]
     if set(branch.pins) != {f'{INSTANCE}/CLK', f'{DRIVER_INSTANCE}/Y'}:
         raise ValueError('Clock-route geometry differs from the dedicated branch')
@@ -369,11 +442,11 @@ def clock_load(units, nets):
                 width, length = sorted(((right-left)*high_model.nm, (top-bottom)*high_model.nm))
                 landings_ff += high_model.cap_per_nm(layer, width) * length
     wire = high['cap_ff'] + landings_ff
-    load = wire + MACRO_CLK_FF
-    if not 0 < wire <= WIRE_LIMIT_FF or load > DRIVER_RATING_FF:
+    load = wire + macro_clk_ff
+    if not 0 < wire <= WIRE_LIMIT_FF or load >= DRIVER_RATING_FF:
         raise ValueError(f'SRAM clock load {load:.3f} fF with {wire:.3f} fF wiring exceeds its allocation')
     return dict(nominal=nominal, high_wire_ff=wire, conservative_landings_ff=landings_ff,
-                sram_pin_ff=MACRO_CLK_FF, high_load_ff=load, wire_limit_ff=WIRE_LIMIT_FF,
+                sram_pin_ff=macro_clk_ff, high_load_ff=load, wire_limit_ff=WIRE_LIMIT_FF,
                 driver_rating_ff=DRIVER_RATING_FF)
 
 
@@ -695,20 +768,22 @@ def run(pdk, out, clock_driver):
     out.mkdir(parents=True, exist_ok=True)
     contract = resolve_member(MASTER)
     kit, plan, macro_views, driver_views = overlay(pdk, out, clock_driver, contract)
+    macro = macro_plan(plan, kit)
+    shell_caps = {mode: check_shell_pin_caps(macro[f'liberty_{mode}'][0].read_text(), contract)
+                  for mode in ('min', 'max')}
     top = out / 'top.v'
     top.write_text(render_top(contract, clock_driver=DRIVER))
     runner = flow(TOP, (top, functional.CONTROLLER), functional.SDC, out / 'route', kit, job_budget(),
                   macro_manifest=plan)
     route = runner.out
     gds, reference = route / 'merged.gds', route / 'intended.cdl'
-    macro = macro_plan(plan, kit)
     liberty = read(kit / LIBERTY_PATH).path('tt')
     runner.openroad('route-geometry', scripts.setup(kit, liberty, None, 'routed.odb', macro) +
                     GEOMETRY_SCRIPT.read_text(), executable('openroad'), inputs=[GEOMETRY_SCRIPT],
                     outputs=['geometry.tsv'])
     geometry = route / 'geometry.tsv'
     units, nets = read_geometry(geometry.read_text())
-    clock = clock_load(units, nets)
+    clock = clock_load(units, nets, max(caps['CLK'] for caps in shell_caps.values()))
     route_summary = json.loads((route / 'physical.json').read_text())
     route_summary.update(detailed_route_violations=0, antenna_violations=0, regular_nets=len(nets),
                          regular_vias=sum(len(net.vias) for net in nets.values()),
@@ -745,7 +820,7 @@ def run(pdk, out, clock_driver):
     write_json(out / 'result.json', dict(
         status='pass', provenance='physical_route_only', sram=MASTER, driver=DRIVER,
         contract_sha256=contract.sha256, digest=identities, verification_sources_sha256=decks, leaf=leaf, drc=reports,
-        expanded_lvs=devices, physical_power_and_access=grid, clock_branch=clock,
+        expanded_lvs=devices, physical_power_and_access=grid, clock_branch=clock, shell_pin_capacitances_ff=shell_caps,
         simulation=replay, controls=faults, route=route_summary))
     print('SRAM controller physical checks passed', flush=True)
 

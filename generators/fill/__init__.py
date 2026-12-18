@@ -13,8 +13,9 @@ loaded width/space rules relative to the supplied rectangles and other tiles.
 """
 
 from decimal import Decimal, InvalidOperation
-import json
 from pathlib import Path
+
+from tools.strict_io import parse_strict_json
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -103,7 +104,7 @@ class FillEngine:
 
     def __init__(self, rules=DEFAULT_RULES):
         if isinstance(rules, (str, Path)):
-            rules = json.loads(Path(rules).read_text())
+            rules = parse_strict_json(Path(rules).read_bytes(), "rules")
         if not isinstance(rules, dict) or not isinstance(rules.get("rules"), list):
             raise ValueError("rules: expected a rules list")
         self.rules = {}

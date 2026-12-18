@@ -16,9 +16,13 @@ import argparse
 from collections import Counter, defaultdict
 from contextlib import contextmanager
 import ctypes
+from decimal import Decimal, localcontext
 import errno
+from fractions import Fraction
 from hashlib import file_digest, sha256
-from math import fsum, isfinite, isqrt
+from heapq import heapify, heappop, heappush
+from itertools import combinations
+from math import fsum, isfinite, isqrt, ulp
 import json
 import os
 import re
@@ -28,7 +32,7 @@ import tempfile
 import time
 from types import ModuleType
 
-from checks.digital.routed_spef.reader import read_spef
+from checks.digital.routed_spef.reader import _alias_labels, read_spef
 from generators.digital.flow.physical import inventory as saved_inventory, placement_rows, terminal_boxes
 from generators.digital.flow.scripts import tap_master
 from generators.digital.rcx import geometry, routed, spef, wire
@@ -48,6 +52,7 @@ from tools.field_rc import (
 
 ROOT = Path(__file__).resolve().parents[1]
 ACCURACY_PCT = 2.0
+ELMORE_MIN_DELAY_S = 1e-14
 AT_FDCWD = -100
 RENAME_NOREPLACE = 1
 BENCHMARK_LIMITS = ((25_000, 60), (100_000, 75))
@@ -94,13 +99,15 @@ def synthetic(cells, corner, *, stack=False, long_crossings=False):
             logical[name] = spef.LogicalNet('signal', terminals)
             segments.append(Segment(name, layer, box))
             x0, y0, x1, y1 = box
-            positions = (((x0, (y0 + y1) // 2), (x1, (y0 + y1) // 2)) if axis == 0
-                         else (((x0 + x1) // 2, y0), ((x0 + x1) // 2, y1)))
+            mid = (x0 + x1) // 2, (y0 + y1) // 2
+            positions = ((x0, mid[1]), mid, (x1, mid[1])) if axis == 0 else (
+                (mid[0], y0), mid, (mid[0], y1))
             nodes = {index: spef.Point(*point, f'metal{layer}')
                      for index, point in enumerate(positions, 1)}
             ohms = layers[layer]['resistance'] * rc_factor * (box[axis + 2] - box[axis]) / widths[layer]
-            nets[name] = spef.RoutedNet('signal', nodes, {t.name: i for i, t in enumerate(terminals, 1)},
-                                       resistors=(spef.Resistor(1, 2, ohms),))
+            nets[name] = spef.RoutedNet('signal', nodes, {terminals[0].name: 1, terminals[1].name: 3},
+                                       resistors=(spef.Resistor(1, 2, ohms / 2),
+                                                  spef.Resistor(2, 3, ohms / 2)))
     identity = sha256(f'grid-v1:{cells}:{stack}:{long_crossings}:{units}'.encode('ascii')).hexdigest()
     return Design(segments, spef.Inventory('routed_grid', logical), nets, units, identity, {})
 
@@ -302,6 +309,120 @@ def coverage(decoded):
     return {name: sorted(net.terminals) for name, net in decoded.wires.items()}
 
 
+def tree_elmore_moments(nodes, branches, capacitance, source):
+    neighbors = {node: [] for node in nodes}
+    for a, b, resistance in branches:
+        neighbors[a].append((b, resistance))
+        neighbors[b].append((a, resistance))
+    traversal = [(source, None, 0)]
+    for node, parent, _ in traversal:
+        traversal.extend((neighbor, node, resistance) for neighbor, resistance in neighbors[node]
+                         if neighbor != parent)
+
+    downstream = {node: sum(map(Fraction, capacitance[node])) for node in nodes}
+    drops = {}
+    for node, parent, resistance in reversed(traversal[1:]):
+        downstream[parent] += downstream[node]
+        drops[node] = Fraction(resistance) * downstream[node]
+    moments = {source: 0}
+    for node, parent, _ in traversal[1:]:
+        moments[node] = moments[parent] + drops[node]
+    return moments
+
+
+def mesh_elmore_moments(nodes, branches, capacitance, source):
+    # Eliminate conductances by replacing each star with a mesh. All updates
+    # add positive terms, even when a branch is nearly a short circuit.
+    with localcontext(prec=50):
+        neighbors = {node: defaultdict(Decimal) for node in nodes}
+        for a, b, resistance in branches:
+            neighbors[a][b] += 1 / resistance
+            neighbors[b][a] = neighbors[a][b]
+        loads = {node: sum(capacitance[node]) for node in nodes if node != source}
+        pending = [(len(neighbors[node]), node) for node in loads]
+        heapify(pending)
+        eliminated = []
+        while pending:
+            degree, node = heappop(pending)
+            if node not in neighbors or len(neighbors[node]) != degree:
+                continue
+            links = neighbors.pop(node)
+            total = sum(links.values())
+            moment = loads[node] / total
+            weights = {neighbor: conductance / total for neighbor, conductance in links.items()}
+            eliminated.append((node, moment, weights))
+            for neighbor, conductance in links.items():
+                del neighbors[neighbor][node]
+                if neighbor != source:
+                    loads[neighbor] += conductance * moment
+            for a, b in combinations(links, 2):
+                neighbors[a][b] += weights[a] * links[b]
+                neighbors[b][a] = neighbors[a][b]
+            for neighbor in links:
+                if neighbor != source:
+                    heappush(pending, (len(neighbors[neighbor]), neighbor))
+
+        moments = {source: Decimal(0)}
+        for node, moment, weights in reversed(eliminated):
+            moments[node] = moment + sum(weight * moments[neighbor] for neighbor, weight in weights.items())
+        return moments
+
+
+def elmore_delays(wire):
+    """Solve the first moment at each sink with all drivers held fixed."""
+    driver_pins, sink_pins = [], []
+    for pin, (direction, *device) in wire.terminals.items():
+        # A top port's direction is relative to the design boundary.
+        if direction == ('O' if device else 'I'):
+            driver_pins.append(pin)
+        elif direction == ('I' if device else 'O'):
+            sink_pins.append(pin)
+    labels = _alias_labels(wire)
+    drivers = {labels[pin] for pin in driver_pins}
+    if not drivers or not sink_pins:
+        return {}
+    # Drivers are all held at the same fixed potential.
+    source = min(drivers)
+    labels = {node: source if label in drivers else label for node, label in labels.items()}
+    nodes = set(labels.values())
+    branches = [(labels[a], labels[b], resistance) for a, b, resistance in wire.resistors
+                if labels[a] != labels[b]]
+
+    capacitance = defaultdict(list)
+    for node, value in wire.ground.items():
+        capacitance[labels[node]].append(value)
+    for (node, _), value in wire.mutual.items():
+        capacitance[labels[node]].append(value)
+
+    if len(branches) == len(nodes) - 1:
+        moments = tree_elmore_moments(nodes, branches, capacitance, source)
+    else:
+        moments = mesh_elmore_moments(nodes, branches, capacitance, source)
+    try:
+        delays = {node: float(moment) for node, moment in moments.items()}
+    except OverflowError as error:
+        raise ValueError('Invalid Elmore delay from SPEF conductance solve') from error
+    if any(not isfinite(value) or value < 0 for value in delays.values()):
+        raise ValueError('Invalid Elmore delay from SPEF conductance solve')
+    return {pin: delays[labels[pin]] for pin in sink_pins}
+
+
+def elmore_error(candidate, exact, factor=1.0):
+    actual, expected = elmore_delays(candidate), elmore_delays(exact)
+    errors = []
+    accepted = True
+    for pin in actual.keys() | expected.keys():
+        delay, reference = actual.get(pin, 0.0), expected.get(pin, 0.0) * factor
+        peak_delay = max(delay, reference)
+        if peak_delay < ELMORE_MIN_DELAY_S:
+            continue
+        errors.append(relative_pct(delay, reference))
+        # Account for rounding the two moments to float at their own scale.
+        limit = (ACCURACY_PCT / 100) * reference
+        accepted &= abs(delay - reference) <= limit + 2 * ulp(peak_delay)
+    return max(errors, default=0.0), accepted
+
+
 def compare_spef(candidate, exact, *, temp_c=corners.REFERENCE_TEMPERATURE_C, tc1=0.0):
     """Compare a temperature-scaled candidate with a reference SPEF at 27 °C."""
     factor = temperature_factor(temp_c, tc1)
@@ -312,7 +433,15 @@ def compare_spef(candidate, exact, *, temp_c=corners.REFERENCE_TEMPERATURE_C, tc
     fields = ('ground_F', 'incident_mutual_F', 'resistance_edge_sum_ohm')
     errors = {name: {key: relative_pct(actual[name][key], expected[name][key]) for key in fields}
               for name in sorted(actual.keys() & expected.keys())}
-    maxima = {key: max((row[key] for row in errors.values()), default=0.0) for key in fields}
+    elmore_accepted = True
+    for name, row in errors.items():
+        if exact.identity['nets'].get(name) == 'signal':
+            row['elmore_delay_s'], within_limit = elmore_error(candidate.wires[name], exact.wires[name], factor)
+            elmore_accepted &= within_limit
+        else:
+            row['elmore_delay_s'] = 0.0
+    maxima = {key: max((row[key] for row in errors.values()), default=0.0)
+              for key in (*fields, 'elmore_delay_s')}
     missing = sorted(expected.keys() - actual.keys())
     extra = sorted(actual.keys() - expected.keys())
     missing_pins = sorted((name, pin) for name, terms in exact_pins.items()
@@ -325,7 +454,7 @@ def compare_spef(candidate, exact, *, temp_c=corners.REFERENCE_TEMPERATURE_C, tc
                       and candidate.identity['nets'] == exact.identity['nets']
                       and candidate.identity['exclusions'] == exact.identity['exclusions'])
     accepted = (identity_match and not (missing or extra or missing_pins or extra_pins)
-                and all(value <= ACCURACY_PCT for value in maxima.values()))
+                and elmore_accepted and all(maxima[key] <= ACCURACY_PCT for key in fields))
     for row in [maxima, *errors.values()]:
         for key, value in row.items():
             if not isfinite(value):

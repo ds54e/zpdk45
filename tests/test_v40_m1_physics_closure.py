@@ -10,6 +10,10 @@ from unittest.mock import patch
 from scipy.optimize import brentq
 
 from models.fit import v40_lib_builder as b, v40_m1_physics_closure as closure, v40_train_driver as trainer
+from models.fit import v40_noise_gummel as audit, v40_targets as targets
+from models.fit.gm_id_lut import generate_lut
+from models.fit.v40_pipeline import Card
+from tests.test_v40_m1_noise_gummel import fixture as s4_fixture
 from tools.strict_io import parse_strict_json
 
 
@@ -34,6 +38,59 @@ class PhysicsClosure(unittest.TestCase):
         rows = trainer.load_training_targets(family).rows
         sim = trainer.BinarySimulator(family, mode, self.root)
         return trainer.candidate_defaults(sim, rows, trainer.parameter_bounds(family, mode, rows))
+
+    def test_json_holdout_isolation(self):
+        payloads = b'{"holdout_rows":[{"id":0}],"holdout_targets":{"target":0},"rows":['
+        kept = b'{"holdout":false,"holdout_flag":0,"is_holdout":0,"id":3}]}'
+        marked = b'{"HoLdOuT":true},{" SPLIT ":" HOLDOUT_extra "},{"Holdout_Flag":1},{" is_holdout ":"true"},'
+        for cube, rows in ((False, marked + kept), (True, kept)):
+            self.assertEqual(targets.training_json(payloads + rows, cube=cube)[0], {'rows': [{'id': 3}]})
+        self.assertRaisesRegex(ValueError, 'mismatched brackets', targets.training_json, b'{"holdout": [1}}')
+        for raw in (b'{"Holdout":true}', b'{"rows":[{"split":"holdout"}]}', b'{"holdout":true,"rows":[{}]}',
+                    b'{"rows":[{"Holdout_Flag":true}]}', b'{"rows":[{" is_holdout ":true}]}'):
+            self.assertRaisesRegex(ValueError, 'holdout row', targets.training_json, raw, cube=True)
+
+    def test_csv_holdout_isolation(self):
+        path = self.inbox / 'cases.csv'
+        for raw in ('family, Holdout \nnfet_core,false\n', 'family, SPLIT \nnfet_core,holdout \n',
+                    'family,role\nnfet_core,HOLDOUT_extra\n', 'family\nnfet_core,HOLDOUT\n'):
+            path.write_text(raw)
+            with self.subTest(raw=raw), self.assertRaisesRegex(ValueError, 'unsplit training cube'):
+                targets._cube(self.inbox, 's4', 'nfet_core', {}, {})
+
+    def test_small_s4_split_and_live_gummel(self):
+        for family, length, gate, count in (('nfet_core', 100, 1, 3),
+                                           ('nfet_thkox', 500, 1.8, 2), ('pfet_thkox', 500, -1.8, 2)):
+            case = dict(family=family, metric='gummel_residual', temperature_C=27, L_nm=length,
+                        W_nm=1000, VGS_V=gate, VDS_V=0, target=0, min=0, max=1e-6)
+            with self.subTest(family=family), patch.object(targets, 'VAULT', self.root / 'vault'):
+                self.write(f'{family}-0', **case)
+                self.assertRaisesRegex(ValueError, 'at least two rows', targets._cube, self.inbox, 's4', family, {}, {})
+                for index in range(1, count):
+                    self.write(f'{family}-{index}', **case)
+                rows = targets._cube(self.inbox, 's4', family, {}, {})
+                self.assertEqual(len(rows), count - 1)
+                sim = trainer.BinarySimulator(family, 'single', self.root)
+                params = self.defaults(family)
+                self.assertEqual(params['igcmod'], int(family == 'nfet_core'))
+                scores, _, _ = trainer.evaluate(sim, params, rows[:1], 4)
+                self.assertTrue(scores[rows[0]['id']].passed)
+
+    def test_s4_audit_refuses_dead_and_duplicate_cases(self):
+        row = s4_fixture()
+        for slope in (0, -1):
+            with self.assertRaisesRegex(ValueError, 'Gummel conductance'):
+                audit.verify_gummel([(x, slope * x) for x, _ in row['gummel']])
+        for name in ('one.json', 'two.json'):
+            (self.inbox / name).write_bytes(audit.canonical(row))
+        with self.assertRaisesRegex(ValueError, 'Duplicate S4 case'):
+            audit.aggregate_s4(self.inbox)
+
+    def test_live_thick_oxide_audit_uses_temporary_directory(self):
+        with patch.object(audit, 'ROOT', self.root / 'absent'), patch('tempfile.tempdir', str(self.root)):
+            report = audit.audit_live(('nfet_thkox', 'pfet_thkox'))
+        self.assertEqual({c['fixture']['gate_v'] for c in report['cases']}, {-1.8, 1.8})
+        self.assertFalse(any(self.root.glob('noise-gummel-*')))
 
     def test_live_handoff(self):
         originals = {}
@@ -80,7 +137,15 @@ class PhysicsClosure(unittest.TestCase):
                         closure.rescore_training(card, self.root)
             for model, metrics in zip(card.bins, result['bins'], strict=True):
                 p = model.params
-                self.assertEqual((p['igcmod'], p['igbmod'], p['tnoimod']), (0, 0, 0))
+                pipeline_card = Card(family, p)
+                self.assertEqual((p['igcmod'], p['igbmod'], p['tnoimod']), (1, 1, 0))
+                self.assertEqual((p['dmcg'], p['dmci']), (1.075e-7, 5.75e-8))
+                self.assertEqual({key: p[key] for key in ('aigc', 'bigc', 'cigc') if key in p},
+                                 {key: originals[family][key] for key in ('aigc', 'bigc', 'cigc')
+                                  if key in originals[family]})
+                lut = generate_lut(self.root / f'{family}.npz', pipeline_card,
+                                   [1e-6], [model.bench_length], [.7 * card.vdd], [.05])
+                self.assertEqual(lut['family'], family)
                 self.assertEqual((p['cle'], p['clc']), (.6, originals[family]['clc']))
                 self.assertTrue({'short_delvto', 'vfb'}.isdisjoint(p))
                 self.assertEqual(p['cgso'], p['cgdo'])
@@ -102,9 +167,17 @@ class PhysicsClosure(unittest.TestCase):
     def test_materialized_defaults_preserve_dc_and_ac(self):
         card = self.raw_card(self.write(candidate_parameters=dict(vsat=80000, dsub=.56)))
         model, sim = card.bins[0], b.Ngspice(self.root)
+        model.params.update(b.diffusion_defaults(), dmcgt=0, geomod=0, permod=1, dwj=0,
+                            igcmod=1, igbmod=1, pigcd=1)
         before = b.ledger_observables(sim, card, model, model.params)[0]
         closure.declare(sim, card, model)
         self.assertEqual(b.ledger_observables(sim, card, model, model.params)[0], before)
+        for changes, key in ((dict(dmcg=0), 'dmcg'), (dict(dmci=0), 'dmci'),
+                             (dict(dmcg=0, dmci=0), 'dmcg'), (dict(dmcgt=1.65e-7), 'dmcgt'),
+                             (dict(geomod=8), 'geomod'), (dict(permod=0), 'permod'), (dict(dwj=50e-9), 'dwj')):
+            candidate = self.raw_card(self.write(candidate_parameters=dict(vsat=80000, dsub=.56) | changes))
+            with self.subTest(changes=changes), self.assertRaisesRegex(b.Rejected, f'{key} conflicts'):
+                closure.declare(None, candidate, candidate.bins[0])
 
     def test_single_point_seam_can_hide_a_jump(self):
         path = self.write(family='nfet_thkox', bin_mode='ks3_2bin', candidate_parameters=dict(

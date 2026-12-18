@@ -18,7 +18,13 @@ SPDX-License-Identifier = "Apache-2.0"
 [[annotations]]
 path = [
     "checks/liberty/*.py",
-    "generators/digital/liberty/*.py",
+    "generators/digital/liberty/__init__.py",
+    "generators/digital/liberty/bench.py",
+    "generators/digital/liberty/config.py",
+    "generators/digital/liberty/parse.py",
+    "generators/digital/liberty/record.py",
+    "generators/digital/liberty/run.py",
+    "generators/digital/liberty/writer.py",
     "generators/pex/closed_form.py",
     "generators/pex/coefficients.py",
     "generators/pex/field_solver.py",
@@ -60,6 +66,12 @@ precedence = "override"
 SPDX-FileCopyrightText = "2026 The ZPDK45 contributors"
 SPDX-License-Identifier = "Apache-2.0"
 
+[[annotations]]
+path = "liberty/v60_min_pulse_width.json"
+precedence = "override"
+SPDX-FileCopyrightText = "2026 The ZPDK45 contributors"
+SPDX-License-Identifier = "Apache-2.0"
+
 # JSON, the compressed record, plain text and the report fixture.
 # The package lists are passed verbatim as arguments to the package manager.
 [[annotations]]
@@ -86,6 +98,7 @@ path = [
     "env/librelane.lock.json",
     "examples/analog/design/*.json",
     "examples/analog/ldo/design.json",
+    "examples/mixed/converter/current_record.json",
     "generators/digital/stdcells/architecture.json",
     "generators/pex/*.json",
     # complete_qualification.json.gz contains the run and stage start times, load averages, processor feature flags and Python build banner.

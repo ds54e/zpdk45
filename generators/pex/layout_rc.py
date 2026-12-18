@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import shutil
 import tempfile
+from types import FunctionType
 
 from generators.klayout import release
 from generators.pex import corners, extract, layout_ports, spice_writer
@@ -18,10 +19,17 @@ from generators.pcells.mos import SVT_DEVICES
 ROOT = Path(__file__).resolve().parents[2]
 MODULE = 'generators/pex/layout_rc.py'
 READERS = (MODULE, 'generators/pex/layout_ports.py', 'generators/pex/corners.py')
+SOLVER = 'generators/pex/solve_layout.py'
+SOLVER_INPUTS = (SOLVER, 'generators/pex/__init__.py', 'generators/pex/rules.py', 'generators/pex/capacitance.py',
+                 'generators/pex/coefficients.py', 'generators/pex/field_solver.py', 'generators/pex/section_store.py',
+                 'generators/pex/complete_memory.py', 'generators/pex/complete_order.py', 'checks/pex/qualification.py',
+                 'checks/pex/coupling.py', 'checks/pex/stack_reference.py', 'checks/common.py',
+                 # checks.common also imports models.fit when running inside the checkout's build/pdk.
+                 'models/fit/__init__.py', 'env/python_requirement.py', 'generators/pex/qualification.json.gz')
 
 
 def selected_corner(kit, selector, root=ROOT):
-    """Verify the installed inputs against the checkout used by the solvers."""
+    """Verify the installed reader inputs and any bundled field solver against the checkout."""
     try:
         selected_release = release.kit_version(root/'tech')
         corner = corners._load_corner(selector, kit_root=kit, checkout_root=root,
@@ -47,6 +55,10 @@ def selected_corner(kit, selector, root=ROOT):
                 expected = release.installed_text(name, omitted=projection.omitted, root=root).encode()
             if (kit/name).read_bytes() != expected:
                 raise ValueError(f'stale installed reader: {name}')
+        if (kit/SOLVER).is_file():
+            for name in SOLVER_INPUTS:
+                if (kit/name).read_bytes() != (root/name).read_bytes():
+                    raise ValueError(f'stale installed solver: {name}')
     except FileNotFoundError as exc:
         path = Path(exc.filename)
         name = path.relative_to(kit) if path.is_relative_to(kit) else path.name
@@ -54,18 +66,11 @@ def selected_corner(kit, selector, root=ROOT):
     return corner
 
 
-def run(layout, cell, netlist, placements, output, application, section_limit,
-        section_store, selector, *, timeout=None):
-    """Verify a private snapshot and publish only a complete native output."""
-    from tools.zpdk45_drc import run_tool
-    from tools.zpdk45_lvs import report_aliases_input, selected_kit
+def extraction_paths(output, application, **inputs):
+    """Validate saved inputs and locate the staging directory for atomic publication."""
+    from tools.zpdk45_lvs import report_aliases_input
 
-    if type(section_limit) is not int or section_limit < 1:
-        raise ValueError('--section-limit must be a positive integer')
-    kit = (selected_kit() or ROOT/'build/pdk').resolve()
-    corner = selected_corner(kit, selector)
-    inputs = {name: Path(path).resolve() for name, path in
-              (('layout', layout), ('netlist', netlist), ('placements', placements))}
+    inputs = {name: Path(path).resolve() for name, path in inputs.items()}
     output = Path(output).resolve()
     for name, path in inputs.items():
         if not path.is_file():
@@ -75,11 +80,24 @@ def run(layout, cell, netlist, placements, output, application, section_limit,
     app = Path(application).resolve()
     if not app.is_file():
         raise ValueError('set TOOLS_PREFIX or --klayout to the pinned application')
-    ancestor = output.parent
-    while not ancestor.exists():
-        ancestor = ancestor.parent
+    ancestor = next((parent for parent in output.parents if parent.exists()), output.parent)
     if not ancestor.is_dir():
         raise ValueError('output parent must be a directory')
+    return inputs, output, app, ancestor
+
+
+def run(layout, cell, netlist, placements, output, application, section_limit,
+        section_store, selector, *, timeout=None):
+    """Verify a private snapshot and publish only a complete native output."""
+    from tools.zpdk45_drc import run_tool
+    from tools.zpdk45_lvs import selected_kit
+
+    if type(section_limit) is not int or section_limit < 1:
+        raise ValueError('--section-limit must be a positive integer')
+    kit = (selected_kit() or ROOT/'build/pdk').resolve()
+    corner = selected_corner(kit, selector)
+    inputs, output, app, ancestor = extraction_paths(output, application, layout=layout, netlist=netlist,
+                                                     placements=placements)
 
     with tempfile.TemporaryDirectory(prefix='zpdk45-layout-rc-', dir=ancestor) as directory:
         folder = Path(directory)
@@ -98,12 +116,10 @@ def run(layout, cell, netlist, placements, output, application, section_limit,
                                               ('rc.spice', 'report.json', 'error.json', 'request.json'))
         bindings = asdict(ports)
         bindings['dbu_nm'] = float(ports.dbu_nm)
-        request.write_text(json.dumps(dict(mode='layout_rc', layout=str(saved['layout']),
-                                          kit=str(kit), corner=corner.selector, ports=bindings,
-                                          output=str(destination), error=str(error), report=str(report),
-                                          section_limit=section_limit,
-                                          section_store=str(Path(section_store).resolve())
-                                          if section_store else None)))
+        request.write_text(json.dumps(dict(
+            mode='layout_rc', layout=str(saved['layout']), kit=str(kit), corner=corner.selector, ports=bindings,
+            output=str(destination), error=str(error), report=str(report), section_limit=section_limit,
+            section_store=str(Path(section_store).resolve()) if section_store else None)))
         env = {**os.environ, 'QT_QPA_PLATFORM': 'offscreen'}
         result = run_tool([str(app), '-b', '-r', str(ROOT/'generators/pex/command.py'),
                                  '-rd', f'request={request}'], env=env, capture_output=True, text=True, timeout=timeout)
@@ -121,13 +137,23 @@ def run(layout, cell, netlist, placements, output, application, section_limit,
     return report_text
 
 
-def scaled_technology(tech, corner):
+def kit_technology(kit):
+    """Bind the pinned mapper's layer and grid reads without changing its module globals."""
+    if kit == extract.ROOT:
+        return extract.technology()
+    table = release.read(kit/'libs.tech/pex/rules.json')
+    extract.check_consistency(table, extract.load_stack(kit/'tech/stack.json'))
+    mapper = extract.technology
+    local = FunctionType(mapper.__code__, {**mapper.__globals__, 'ROOT': kit})
+    return local(table, kit_version=release.kit_version(kit/'tech'))
+
+
+def scaled_technology(tech, corner, included=(*layout_ports.METALS, *layout_ports.VIAS)):
     """Apply sheet and cut factors before handing resistivity to KLayout."""
     factors = {'conductor': float(corner.metal_sheet_r_multiplier),
                'via': float(corner.via_r_per_cut_multiplier)}
     layers = {name: {**row, 'resistance': row['resistance'] * factors[row['type']]}
-              for name, row in tech['layers'].items()
-              if name in (*layout_ports.METALS, *layout_ports.VIAS)}
+              for name, row in tech['layers'].items() if name in included}
     return {**tech, 'layers': layers}
 
 
@@ -156,9 +182,7 @@ def named_regions(geo, anchors, tech, *, vias=layout_ports.VIAS):
     seen = set()
     result = {}
     for name, port in anchors.items():
-        x0, y0, x1, y1 = port['rect']
-        layer = layers[port['layer']]
-        native = graph.probe_net(layer, pya.Box(x0, y0, x1, y1).center())
+        native = graph.probe_net(layers[port['layer']], pya.Box(*port['rect']).center())
         if native is None or native.cluster_id in seen or native.cluster_id not in components:
             raise ValueError(f'cannot recover verified metal component for {name}')
         seen.add(native.cluster_id)
@@ -234,33 +258,49 @@ def render(bindings, networks, caps, corner, kit, *, passive_models=()):
     return '\n'.join(lines)
 
 
-def write_layout_rc(job):
-    """Run inside the pinned KLayout application after saved-port verification."""
+def read_wires(job, kit, corner, metals):
+    """Read verified core or IO port geometry and enforce the kit's width limits."""
     from generators.pex.coefficients import Coefficients
 
-    kit = Path(job['kit'])
-    corner = selected_corner(kit, job['corner'])
     bindings = job['ports']
-    tech = scaled_technology(extract.technology(), corner)
+    tech = scaled_technology(kit_technology(kit), corner)
     if bindings['dbu_nm'] != tech['dbu_nm']:
         raise ValueError('verified port DBU differs from the extraction technology')
     geo, _, _, rectangles = spice_writer.read_layout(job['layout'], tech, kit)
-    widths = Coefficients(section_limit=job['section_limit'])
+    widths = Coefficients(root=kit, section_limit=job['section_limit'])
     limits = {name: 512 * widths.environment(name)[0]['minimum_width']
-              for name in ('poly', *layout_ports.METALS)}
+              for name in ('poly', *metals)}
     mapping = spice_writer.layer_mapping(kit)
     for rect in rectangles:
         name, _ = mapping[rect.layer, rect.datatype]
         if name in limits and min(rect.x2 - rect.x1, rect.y2 - rect.y1) * tech['dbu_nm'] > limits[name]:
             raise ValueError(f'{name}: width beyond verified extrapolation range')
     nets = named_regions(geo, bindings['nets'], tech)
-    ports = wire_ports(bindings)
-    networks = {name: spice_writer.native_network(regions, ports[name], tech)
+    return tech, nets, wire_ports(bindings), rectangles
+
+
+def solve_field(kit, solve, *args):
+    if (kit/SOLVER).is_file():
+        return solve(*args)
+    previous = {k: os.environ[k] for k in ('PYTHONPATH', 'PYTHONSAFEPATH') if k in os.environ}
+    try:
+        path = os.pathsep.join(filter(None, (str(ROOT), previous.get('PYTHONPATH'))))
+        os.environ.update(PYTHONPATH=path, PYTHONSAFEPATH='1')
+        return solve(*args)
+    finally:
+        os.environ.pop('PYTHONPATH', None)
+        os.environ.pop('PYTHONSAFEPATH', None)
+        os.environ.update(previous)
+
+
+def solve_wires(job, kit, corner, tech, nets, ports, rectangles):
+    bindings = job['ports']
+    version = release.kit_version(kit/'tech')
+    networks = {name: spice_writer.native_network(regions, ports[name], tech, kit_version=version)
                 for name, regions in nets.items()}
-    caps, report = spice_writer.field_capacitances(
-        nets, tech, bindings['substrate'], ROOT, rectangles, job['section_limit'], job['section_store'])
-    widths_outside_range = [notice for notice in report['notices'] if 'width beyond' in notice]
-    if widths_outside_range:
+    caps, report = solve_field(kit, spice_writer.field_capacitances,
+        nets, tech, bindings['substrate'], kit, rectangles, job['section_limit'], job['section_store'])
+    if widths_outside_range := [notice for notice in report['notices'] if 'width beyond' in notice]:
         raise ValueError(', '.join(widths_outside_range))
     caps = scale_capacitances(caps, corner)
     if any(not math.isfinite(cap['farads']) or cap['farads'] <= 0 for cap in caps):
@@ -277,5 +317,14 @@ def write_layout_rc(job):
                   scope=dict(sheet_resistance=list(layout_ports.METALS), cut_resistance=list(layout_ports.VIAS),
                              wire_capacitance=['area', 'fringe', 'mutual', 'field_substrate'],
                              device_capacitance='guarded device models'))
-    spice_writer.write_text(job['output'], render(bindings, networks, caps, corner, kit), report)
+    return networks, caps, report
+
+
+def write_layout_rc(job):
+    """Run inside the pinned KLayout application after saved-port verification."""
+    kit = Path(job['kit'])
+    corner = selected_corner(kit, job['corner'])
+    tech, nets, ports, rectangles = read_wires(job, kit, corner, layout_ports.METALS)
+    networks, caps, report = solve_wires(job, kit, corner, tech, nets, ports, rectangles)
+    spice_writer.write_text(job['output'], render(job['ports'], networks, caps, corner, kit), report)
     return report

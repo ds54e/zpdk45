@@ -32,6 +32,7 @@ from uuid import UUID
 
 import numpy as np
 
+from generators.klayout import release
 from models.mc import local_variation
 from tech.schemas_v40 import _validate_variation, load_schema
 
@@ -45,6 +46,7 @@ BAD_LOG = re.compile(
     r'\bwarning\b|\berror\b|\bfatal\b|\babort(?:ed|ing)?\b|singular matrix|'
     r'timestep too small|no convergence|iteration limit|failed|duplicate|redefinition|'
     r'unknown model|could not find|unrecognized|undefined', re.I)
+SOLUTION_TITLES = ('Initial Transient Solution', 'Operating Point')
 NODE = re.compile(r'[a-zA-Z0-9_][a-zA-Z0-9_.\[\]:]*')
 PROBE = re.compile(r'(?:[vi]\([a-z0-9_.\[\]:]+\)|@[a-z0-9_.]+\[[a-z0-9_]+\])')
 # The pinned tool lock identifies all five as PD and excludes table.cm.
@@ -62,7 +64,7 @@ _OPTION_SPACE = str.maketrans(dict.fromkeys(_CARD_SPACE, ' '))
 _OPTION_BYTES = r'\x00-\x08\x0e-\x1f\x7f-\U0010ffff'
 
 
-def read_json(path):
+def read_json(path, *, raw=None):
     def unique_object(pairs):
         result = dict(pairs)
         if len(result) != len(pairs):
@@ -75,7 +77,8 @@ def read_json(path):
             raise ValueError(f'Nonfinite JSON number in {path.name}')
         return result
 
-    result = json.loads(path.read_text(encoding='utf-8'), object_pairs_hook=unique_object,
+    text = (path.read_bytes() if raw is None else raw).decode('utf-8')
+    result = json.loads(text, object_pairs_hook=unique_object,
                         parse_float=finite_float, parse_constant=finite_float)
     if not isinstance(result, dict):
         raise ValueError(f'Expected a JSON object in {path.name}')
@@ -188,6 +191,7 @@ def circuit_body(text, *, monte_carlo=False, check_subcircuits=True):
     reserved_models = re.compile(r'(?:zpdk45_)?(?:nfet_core|pfet_core)(?:\..+)?$')
     lines = [] if monte_carlo else text.lower().splitlines()
     if monte_carlo:
+        # Fold continuations into logical cards before checking their contents.
         double_backslash = single_backslash = False
         for raw in text.split('\n'):
             # A card containing only vertical tab or form feed consumes a pending pair.
@@ -217,13 +221,23 @@ def circuit_body(text, *, monte_carlo=False, check_subcircuits=True):
             if single_backslash:
                 line = line[:-1].rstrip(_CARD_SPACE)
             if implicit_plus:
-                if lines and lines[-1] and line:
+                # A swallowed card (comment or bare pair) leaves nothing to fold onto, so the
+                # continuation would reach the runner's own mismatch cards. A ';' card is [''].
+                if not lines:
+                    raise ValueError('Continuation card has no preceding SPICE card')
+                if lines[-1] and line:
                     lines[-1] += ' ' + (line.replace('.title', '*title', 1) if title else line)
             elif line.startswith('+') or (previous_single and line and not ignored
                                           and not line.startswith(('.', 'codemodel'))):
-                if lines and lines[-1]:
+                if not lines:
+                    raise ValueError('Continuation card has no preceding SPICE card')
+                if lines[-1]:
                     lines[-1] += ' ' + line.removeprefix('+')
             elif line and not ignored:
+                # The runner places this body right after its own mismatch cards, so a
+                # leading plus (even behind Unicode whitespace) would fold onto them.
+                if not lines and line.lstrip().startswith('+'):
+                    raise ValueError('Continuation card has no preceding SPICE card')
                 # Ngspice warns and comments out standalone cards with a leading form feed.
                 lines.append(('\f' if raw.startswith('\f') else '') + line)
             elif raw.startswith(';'):
@@ -243,10 +257,12 @@ def circuit_body(text, *, monte_carlo=False, check_subcircuits=True):
                             or (command.startswith('.par') and _has_unsafe_quoted_parameter(line))
                             or (line.startswith('.opt') and _has_temp_option(line))):
             raise ValueError('Monte Carlo deck fixes temperature at 27 C. Remove .temp or temp/tnom options.')
+        # Ngspice recognizes .model by the directive token's prefix.
         if monte_carlo and (external or command in {'.csparam', '.save'}
                             or command.startswith('.if') or command in {'.elseif', '.else', '.endif'}
                             or '_zmc_' in line
-                            or (command == '.model' and len(words) >= 2 and reserved_models.fullmatch(words[1]))
+                            or (command.startswith('.model') and len(words) >= 2
+                                and reserved_models.fullmatch(words[1]))
                             or re.search(r'\b(?:a?gauss|a?unif|limit|rnd|sunif|sgauss)\s*\(', line)):
             raise ValueError('External MC requires a self-contained, deterministic SPICE body')
         if command == '.subckt' and check_subcircuits:
@@ -307,7 +323,10 @@ def _variation(parameters, corner):
                 path = ROOT / 'tech/variation.json'
                 if not path.is_file():
                     raise ValueError('Supply explicit MC parameters without tech/variation.json')
-                parameters = read_json(path)
+                raw = path.read_bytes()
+                parameters = read_json(path, raw=raw)
+                if sha256(raw).hexdigest() == local_variation.LEGACY_VARIATION_SHA256:
+                    parameters = local_variation.project_variation(parameters, release.kit_version(path.parent))
             if type(parameters.get('schema_version')) is not int or parameters['schema_version'] != 1:
                 raise ValueError('Unsupported MC variation schema version')
             if explicit and parameters.get('global') != load_schema('variation', ROOT / 'tech')['global']:
@@ -377,6 +396,17 @@ class Draw:
     mulu0: float
 
 
+def _interpolate_coefficients(points, lengths_m):
+    """Interpolate each calibrated scale in log length, clamping at the ends."""
+    if not points or any(not math.isfinite(nm) or nm <= 0 for nm in points):
+        raise ValueError('Expected positive finite MC calibration lengths')
+    sorted_nms = sorted(points)
+    knots_m = np.array(sorted_nms) * 1e-9
+    knot_vals = np.array([points[nm] for nm in sorted_nms], dtype=float)
+    log_lengths, log_knots = np.log(lengths_m), np.log(knots_m)
+    return np.column_stack([np.interp(log_lengths, log_knots, column) for column in knot_vals.T])
+
+
 def _sample(devices, corner, seed, parameters, wafer_origin_mm):
     if type(seed) is not int or seed < 0:
         raise ValueError('Seed must be a nonnegative integer')
@@ -407,16 +437,11 @@ def _sample(devices, corner, seed, parameters, wafer_origin_mm):
         raise ValueError('Nonfinite coordinate or MOS geometry outside the device contract')
     sigma = np.empty((len(rows), 5))
     for index, points in enumerate(scales):
-        remaining = family == index
+        mask = family == index
         if None in points:
-            sigma[remaining] = points[None]
+            sigma[mask] = points[None]
             continue
-        for nm, coefficients in points.items():
-            match = remaining & (abs(ticks[:, 1] - nm * 1e-9 / grid) <= 1e-8)
-            sigma[match] = coefficients
-            remaining[match] = False
-        if remaining.any():
-            raise ValueError(f'No MC coefficients for {FAMILIES[index]} at the drawn length')
+        sigma[mask] = _interpolate_coefficients(points, sizes[mask, 1])
     local = np.asarray([_normal_pair(_digest(seed, *row[0])) for row in rows])
     spatial = np.empty_like(local)
     with np.errstate(over='ignore', invalid='ignore', under='ignore'):
@@ -479,7 +504,6 @@ class Deck:
     sweep: tuple
     vectors: tuple
     poison: float
-    increment: float
 
     @property
     def echoes(self):
@@ -528,35 +552,41 @@ def build_deck(devices, corner, seed, parameters=None, *, terminals, circuit='',
             raise ValueError('Invalid or reserved DUT sweep node')
         elements.append(f'E_zmc_dut {sweep_node} 0 _zmc_gate 0 1')
     vectors = probes((*VECTORS, *save))
-    # A single DC analysis reuses the setup for an exactly spaced sweep.
-    # Other orders use independent operating points and retain every bias.
-    increment = sweep[1] - sweep[0]
-    if (any(not (v * 2**20).is_integer() for v in sweep)
-            or any(b - a != increment for a, b in zip(sweep, sweep[1:]))):
-        increment = 0.
+    # Independent operating points keep each bias invariant to later sweep points.
 
     def commands(columns):
-        signals = ' '.join(columns)
-        if increment:
-            yield 'save ' + signals
-            yield f'dc V_zmc_gate {sweep[0]:.17g} {sweep[-1]:.17g} {increment:.17g}'
-            yield 'wrdata dc.dat ' + signals
+        signals = ' '.join(f'"{c}"' if c[0] != '@' and ('[' in c or ']' in c) else c for c in columns)
+        yield f'save v(_zmc_gate) {signals}'
         for index, voltage in enumerate(sweep):
-            if not increment:
-                yield f'alter V_zmc_gate {voltage:.17g}'
-                yield 'op'
-                yield 'setscale v(_zmc_gate)'
-                yield f'wrdata dc{index}.dat ' + signals
+            yield f'alter V_zmc_gate {voltage:.17g}'
+            yield 'op'
+            yield 'setscale v(_zmc_gate)'
+            yield f'wrdata dc{index}.dat ' + signals
             yield f'echo ZMC {nonce} {index} {voltage:.17g}'
 
     return Deck(_deck('\n'.join((preamble, *elements, circuit)), commands(vectors)),
-                _deck(preamble, commands(VECTORS)), nonce, sweep, vectors, poison, increment)
+                _deck(preamble, commands(VECTORS)), nonce, sweep, vectors, poison)
+
+
+def _outside_tables(log):
+    """Drop only finite numeric rows of ngspice's titled Node/Voltage tables, which echo user node names."""
+    lines, table = log.splitlines(), False
+    for index, line in enumerate(lines):
+        row = re.fullmatch(r'(\S+)\s+([-+]?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?)', line, re.I)
+        if (table and row and math.isfinite(float(row[2]))
+                and not (row[1][-1] == ':' and BAD_LOG.fullmatch(row[1][:-1]))):
+            continue
+        table = (index >= 4 and line.split() == ['----', '-------'] and lines[index - 1].split() == ['Node', 'Voltage']
+                 and not lines[index - 2].strip() and set(lines[index - 3].strip()) == {'-'}
+                 and lines[index - 4].strip() in SOLUTION_TITLES)
+        yield line
 
 
 def check_log(returncode, log):
-    match = BAD_LOG.search(log)
+    scanned = '\n'.join(_outside_tables(log))
+    match = BAD_LOG.search(scanned)
     if returncode or match or 'Using KLU as Direct Linear Solver' not in log:
-        line = next((line for line in log.splitlines() if BAD_LOG.search(line)), '')
+        line = next((line for line in scanned.splitlines() if BAD_LOG.search(line)), '')
         raise ValueError(f'ngspice rejected (exit {returncode}) {line}')
     if (not re.search(r'^\*\* ngspice-44\.2 :', log, re.M)
             or log.splitlines().count('ZPDK45_BATCH_COMPLETE') != 1):
@@ -613,7 +643,7 @@ def spice_output(spice, text, read, *, modules=(), libraries=()):
 
 def read_table(path, axis, vectors):
     with path.open() as stream:
-        if stream.readline().split() != [axis, *vectors]:
+        if stream.readline().replace('"', '').split() != [axis, *vectors]:
             raise ValueError('Missing or unexpected ngspice columns')
         rows = [line.split() for line in stream]
     if not rows or any(len(row) != 1 + len(vectors) for row in rows):
@@ -661,8 +691,6 @@ def verify_run(deck, returncode, log, data, reference):
 def run(deck, *, spice='ngspice'):
     def read(columns):
         def receive(work, log):
-            if deck.increment:
-                return log, read_table(work / 'dc.dat', 'v-sweep', columns)
             points = [read_table(work / f'dc{index}.dat', '_zmc_gate', columns)
                       for index in range(len(deck.sweep))]
             if any(len(point) != 1 for point in points):

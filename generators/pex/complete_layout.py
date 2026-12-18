@@ -68,8 +68,9 @@ def calculate(request, args, provider, jobs, store, activity=None, guarded=None)
     audit = request.get('audit_area')
     tiles = [] if audit else None
     edges = [] if audit else None
+    kit_version = tuple(request.get('kit_version', (0, 0)))
     provider.collect()
-    extract(*args, ownership=ownership)
+    extract(*args, ownership=ownership, kit_version=kit_version, wire_model='complete')
     count = len(required)+len(provider.requests)
     if count > provider.section_limit:
         raise ValueError(f'Layout needs {count} distinct cross sections; section limit is {provider.section_limit}')
@@ -106,7 +107,8 @@ def calculate(request, args, provider, jobs, store, activity=None, guarded=None)
         if a != b and value:
             field[tuple(sorted((a,b)))].append(value)
     exempt, worst = assemble(fluxes, substrate, emit)
-    old, report = extract(*args, ownership=ownership, area_tiles=tiles, substrate_edges=edges)
+    old, report = extract(*args, ownership=ownership, area_tiles=tiles, substrate_edges=edges,
+                          kit_version=kit_version, wire_model='complete')
     totals = {pair:math.fsum(v) for pair,v in field.items()}
     report['components'].extend(dict(a=a,b=b,kind='complete',farads=v) for (a,b),v in sorted(totals.items()))
     for cap in old:

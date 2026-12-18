@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Generate functional Verilog from the logic used to characterize the cells."""
 from generators.digital.liberty.config import contracts, truth_table
+from . import hvt_library
 from .generate import ALL_NAMES, topology
 
 # REUSE-IgnoreStart
@@ -87,7 +88,8 @@ def render(names=ALL_NAMES):
         raise ValueError('Expected a nonempty set of distinct cells')
     modules = []
     for name in names:
-        ports, _ = topology(name)
+        base = hvt_library.base_name(name) if name in hvt_library.NAMES else name
+        ports, _ = topology(base)
         if ports[-2:] != SUPPLIES:
             raise ValueError(f'{name}: unsupported supply pins')
         signals = ports[:-2]
@@ -95,9 +97,9 @@ def render(names=ALL_NAMES):
         if signals:
             output = signals[-1]
             if output == 'Y':
-                body = [f'  assign {output} = {expression(signals[:-1], truth_table(name))};']
+                body = [f'  assign {output} = {expression(signals[:-1], truth_table(base))};']
             elif output == 'Q':
-                spec = contracts((name,))[name]
+                spec = contracts((base,))[base]
                 if (*spec['inputs'], spec['output']) != signals:
                     raise ValueError(f'{name}: ports differ from the storage contract')
                 body = storage(name, spec)

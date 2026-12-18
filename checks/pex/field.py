@@ -238,6 +238,17 @@ def verify(jobs=None, *, technology_sha256=None):
             'coupon_set_seconds':coupon_seconds,'total_seconds':time.monotonic()-start}
 
 
+def _run_native(folder):
+    from checks.common import command
+    from generators.klayout.manifest import executable
+
+    store = str(Path(os.environ.get('ZPDK45_CHECK_SECTION_STORE', folder/'sections')).resolve())
+    runner=folder/'run.py'
+    runner.write_text('import sys\nfrom pathlib import Path\nsys.path.insert(0,'+repr(str(ROOT))+')\n'
+        'from checks.pex.field_native import run\nrun('+repr(str(folder))+', '+repr(store)+')\n')
+    command([executable('klayout'),'-b','-r',runner],folder/'native.log',extra_env={'TMPDIR':str(folder)})
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--out',type=Path,required=True)
@@ -274,18 +285,13 @@ def main():
         # Native geometry is read by the pinned application; numerical processes
         # use its sibling pinned Python and obey the inherited process budget.
         import tempfile
-        from checks.common import command
-        from generators.klayout.manifest import executable
         args.out.parent.mkdir(parents=True,exist_ok=True)
-        folder=Path(tempfile.mkdtemp(prefix='field-native-',dir=ROOT/'build'))
-        store=os.environ.get('ZPDK45_CHECK_SECTION_STORE',str(folder/'sections'))
-        runner=folder/'run.py'
-        runner.write_text('import sys\nfrom pathlib import Path\nsys.path.insert(0,'+repr(str(ROOT))+')\n'
-            'from checks.pex.field_native import run\nrun('+repr(str(folder))+', '+repr(store)+')\n')
-        command([executable('klayout'),'-b','-r',runner],folder/'native.log')
+        folder=Path(tempfile.mkdtemp(prefix='field-native-',dir=args.out.parent.resolve()))
+        _run_native(folder)
         analog=json.loads((folder/'analog.json').read_text())
-        from checks.pex.post_layout import run as post_layout
-        analog['post_layout']=post_layout(folder)
+        from checks.pex import post_layout
+        post_layout.check_connectivity(folder)
+        analog['post_layout']=post_layout.run(folder)
         measurements['analog']=analog
         if not live['passed'] or not multiwire['passed']:measurements['status']='fail'
         if args.proposed_field_oxide_nm is not None:

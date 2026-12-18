@@ -16,7 +16,7 @@ import time
 
 from checks.common import ROOT, main, write_json
 from checks.models.varactor.samples import samples
-from checks.models.varactor.measure import ac, header, invoke, transient
+from checks.models.varactor.measure import ac, distributed_bridge_ac, header, invoke, transient
 from models.passive import varactor as v
 from models.passive.varactor_generate import read_cf, render
 
@@ -200,17 +200,21 @@ def run(out):
         with (out/filename).open('w',newline='') as handle:
             writer=csv.DictWriter(handle,fieldnames=list(rows[0]));writer.writeheader();writer.writerows(rows)
     layout_result = layout_check(out/'layout')
+    largest = {key: float(bounds[key]['max']) for key in bounds}
+    bridge_observation = distributed_bridge_ac(out/'gate-bridge', library, 'tt', 27, largest)
     multiplier_cycles=[cycle for row in multipliers for key in ('multiplied_cycles','parallel_cycles') for cycle in row[key]]
     facts=dict(layout=layout_result,pmos_observation=observation,summaries=summaries,multipliers=multipliers,cv_tolerance=CV_TOLERANCE,charge_tolerance=CHARGE_TOLERANCE,
         worst_cv_relative_error=max(r['relative_error'] for r in all_rows+geometry_rows),
         worst_charge_relative_error=max(r['relative_error'] for r in cycles+multiplier_cycles),
         input_sha256=v.identities(),cf_record=record,controls=controls,
-        geometry_samples=len(samples()),refused=refused,wall_seconds=time.monotonic()-start)
+        geometry_samples=len(samples()),refused=refused,wall_seconds=time.monotonic()-start,
+        distributed_gate_bridge=bridge_observation)
     write_json(out/'details.json',facts)
     return dict(counts=dict(cv_samples=len(all_rows),geometry_samples=len(samples()),
         charge_cycles=len(cycles)+len(multiplier_cycles),multiplier_cases=len(multipliers),refusals=len(refused),negative_controls=len(controls),
         layout_matches=layout_result['lvs_matches']),
-        tool_versions={'ngspice':'44.2','klayout':layout_result['klayout_version']},limits=['Predictive MOS varactor follows uniform n-well doping, not the transistor depletion capacitance.'])
+        tool_versions={'ngspice':'44.2','klayout':layout_result['klayout_version']},limits=['Predictive MOS varactor follows uniform n-well doping, not the transistor depletion capacitance.'],
+        measurements=dict(distributed_gate_bridge=bridge_observation))
 
 
 if __name__=='__main__':raise SystemExit(main('models/varactor',run))

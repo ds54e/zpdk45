@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: 2026 The ZPDK45 contributors
 # SPDX-License-Identifier: Apache-2.0
-"""Release 5.0 and 5.5 budget gate, capability registry, receipt rules and unified command."""
+"""Release budget gates, capability registry, receipt rules and unified command."""
+import ast
 from collections import Counter
 from contextlib import redirect_stderr, redirect_stdout
 import copy
@@ -13,6 +14,7 @@ import re
 import stat
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 import unittest
@@ -133,12 +135,15 @@ class GateTests(Scratch):
         self.assertEqual([name for name, found in checks.items() if found], [])
 
     def test_live_repository_passes(self):
-        result = subprocess.run([sys.executable, '-B', '-m', 'tools.code_budget_gate', '--enforce', '--stage', 'v55'],
+        result = subprocess.run([sys.executable, '-B', 'tools/code_budget_gate.py', '--enforce', '--stage', 'v60'],
                                 cwd=ROOT, capture_output=True, timeout=120)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         report = json.loads(result.stdout)
-        self.assertEqual(report['status']['v55'], 'pass')
-        self.assertLessEqual(report['v50_checks']['tools_py_count'], 60)
+        self.assertEqual(report['status']['v60'], 'pass')
+        checks = report['v60_checks']
+        self.assertLessEqual(checks.pop('v60_tools_py_count'), 60)
+        self.assertEqual(checks, dict.fromkeys(('new_prod_verif_imports', 'new_module_shims',
+                                               'oversized_unfrozen_verif_data', 'oversized_py_files'), []))
 
     def test_line_ceilings_and_ratio_are_inclusive(self):
         self.counted('pass', 100, 0)
@@ -168,27 +173,34 @@ class GateTests(Scratch):
                 self.assertEqual((report['prod_loc'], report['verif_loc']), (prod, verif))
                 self.assertEqual((report['status']['v50'], report['status']['v55']), (v50, v55))
 
-    def release_55_exit(self):
+    def enforce(self, stage, *options):
         output = io.TextIOWrapper(io.BytesIO())
+        argv = ['--enforce', '--stage', stage] if stage else ['--report']
         with patch.object(gate, 'ROOT', self.root), patch.object(sys, 'stdout', output):
-            code = gate.main(['--enforce', '--stage', 'v55'])
-        return code, json.loads(output.buffer.getvalue())['status']['v55']
+            code = gate.main([*argv, *options])
+        return code, json.loads(output.buffer.getvalue())
+
+    def release_55_exit(self):
+        code, report = self.enforce('v55')
+        return code, report['status']['v55'], report['status']['v60']
 
     def test_release_55_keeps_the_release_50_refusals(self):
         for number in range(60):
             self.write(f'tools/helper{number}.py', '')
-        self.assertEqual(self.release_55_exit(), (0, 'pass'))
+        self.assertEqual(self.release_55_exit(), (0, 'pass', 'pass'))
         for name, text in (('tools/helper60.py', ''), ('models/fit/v55_extra.py', ''),
             ('models/bad.py', 'import tools.stage0_x\n'), ('docs/limits.md', LIMITS + '\n## Unmapped\n')):
             with self.subTest(name=name):
                 path = self.root / name
                 before = path.read_bytes() if path.exists() else None
                 self.write(name, text)
-                self.assertEqual(self.release_55_exit(), (1, 'fail'))
+                self.assertEqual(self.release_55_exit(), (1, 'fail', 'fail'))
                 path.unlink() if before is None else path.write_bytes(before)
-                self.assertEqual(self.release_55_exit(), (0, 'pass'))
-        self.bundle_fifo()
-        self.assertEqual(self.release_55_exit(), (1, 'fail'))
+                self.assertEqual(self.release_55_exit(), (0, 'pass', 'pass'))
+        pipe = self.root / 'examples/repro_bundles/pipe.json'
+        pipe.parent.mkdir(parents=True)
+        os.mkfifo(pipe)
+        self.assertEqual(self.release_55_exit(), (1, 'fail', 'fail'))
 
     def test_tool_helpers_starting_with_v_are_product_code_in_release_50(self):
         self.write('generators/main.py', '\n' * 124_000)
@@ -300,21 +312,221 @@ class GateTests(Scratch):
         self.write('tests/contract.py', '\n')
         self.write('checks/contract.py', '\n')
         self.write('examples/repro_bundles/case.json', '\n' * 198)
-        stage_counts = dict(stage0=dict(prod_loc=100, verif_loc=2), v40=dict(prod_loc=100, verif_loc=2),
-                            v50=dict(prod_loc=200, verif_loc=200), v55=dict(prod_loc=200, verif_loc=200))
+        stage_counts = (dict.fromkeys(('stage0', 'v40'), dict(prod_loc=100, verif_loc=2))
+                        | dict.fromkeys(('v50', 'v55', 'v60'), dict(prod_loc=200, verif_loc=200)))
         for stage, totals in (('stage0', (100, 2, 0.02)), ('v40', (100, 2, 0.02)), ('v50', (200, 200, 1.0)),
-                              ('v55', (200, 200, 1.0)), (None, (100, 2, 0.02))):
+                              ('v55', (200, 200, 1.0)), ('v60', (200, 200, 1.0)), (None, (100, 2, 0.02))):
             with self.subTest(stage=stage):
-                output = io.TextIOWrapper(io.BytesIO())
-                argv = ['--enforce', '--stage', stage] if stage else ['--report']
-                with patch.object(gate, 'ROOT', self.root), patch.object(sys, 'stdout', output):
-                    self.assertEqual(gate.main(argv), 0)
-                report = json.loads(output.buffer.getvalue())
+                code, report = self.enforce(stage)
+                self.assertEqual(code, 0)
                 self.assertEqual((report['prod_loc'], report['verif_loc'], report['ratio']), totals)
                 self.assertEqual(report['stage_counts'], stage_counts)
                 self.assertEqual(report['status'], dict.fromkeys(stage_counts, 'pass'))
                 self.assertLessEqual({'verif_loc', 'prod_loc', 'ratio', 'unpromoted_v_tools', 'per_dir_loc',
                                       'status'}, set(report))
+
+    def test_release_60_telemetry_and_product_limit(self):
+        for number in range(111):
+            self.write(f'tests/cases{number}.py', '\n' * 1500)
+        code, report = self.enforce('v60')
+        self.assertEqual((code, report['verif_loc'], report['ratio']), (0, 166_500, 1665.0))
+        self.assertEqual(self.release_55_exit(), (1, 'fail', 'pass'))
+        for number in range(90):
+            self.write(f'generators/part{number}.py', '\n' * 1500)
+        for lines, expected in ((1000, 0), (1001, 1)):
+            self.write('generators/main.py', '\n' * lines)
+            code, report = self.enforce('v60')
+            self.assertEqual((code, report['prod_loc']), (expected, 135_000 + lines))
+
+    def test_release_60_counts_nested_tools(self):
+        for number in range(59):
+            self.write(f'tools/helper{number}.py', '')
+        for count in (60, 61):
+            self.write(f'tools/sub/deeper/helper{count}.py', '')
+            code, report = self.enforce('v60')
+            self.assertEqual((code, report['v60_checks']['v60_tools_py_count']), (count - 60, count))
+            self.assertEqual((report['status']['v55'], report['v50_checks']['tools_py_count']), ('pass', 59))
+
+    def test_release_60_structural_boundaries(self):
+        self.write('checks/__init__.py', '')
+        self.write('checks/common.py', '')
+        self.write('checks/mixed/__init__.py', '')
+        cases = {
+            'new_prod_verif_imports': (
+                ('generators/analog/boot_mos.py', 'from checks.common import helper', None),
+                ('generators/new.py', 'from checks.common import helper', ': checks.common'),
+                ('models/new.py', 'import tests.contract', ': tests.contract'),
+                ('tools/stage0_new.py', 'run_module("checks.new")', ': checks.new'),
+                ('tools/stage0_new.py', 'def broken(:', ': cannot parse'),
+                ('generators/klayout/set_version.py', 'from checks import run_all', None),
+                ('generators/klayout/set_version.py', 'from checks import brand_new', ': checks.brand_new'),
+                ('generators/klayout/set_version.py', 'from checks import *', ': checks'),
+                ('models/fit/limits.py', 'from checks.mixed import new_mod', ': checks.mixed.new_mod'),
+                ('models/fit/limits.py', 'from checks.missing import new_mod', ': checks.missing.new_mod'),
+                ('tools/probe.py', 'import_module("...common", "checks")', ': checks'),
+                ('tools/probe.py', 'run_module(mod_name="tests.contract")', ': tests.contract'),
+                ('tools/probe.py', '__import__(name="checks.common")', ': checks.common'),
+                *(('tools/probe.py', call, ': checks.common') for call in ('import_module(name="checks.common")',
+                    'import importlib\nimportlib.import_module(".common", "checks")',
+                    'import_module(".common", package="checks")', 'import_module("..common", "checks.sub")')),
+            ),
+            'new_module_shims': (
+                ('checks/evidence_schema.py', 'sys.modules[__name__] = mod', None),
+                ('tests/new.py', 'sys.modules[__name__] = mod', ''),
+                ('examples/new.py', 'system.modules[__name__] |= mod', ''),
+                ('checks/new.py', 'sys.modules.setdefault(__name__, mod)', ''),
+                ('env/new.py', 'sys.modules.update({__name__: mod})', ''),
+                ('tests/new.py', 'def broken(:', ': cannot parse'),
+                ('tools/typed.py', 'import sys\nregistry: dict = sys.modules\nregistry[name] = mod', ''),
+                ('tools/typed.py', 'registry: dict\nregistry[name] = mod', None),
+                *(('tools/probe.py', read, None) for read in (
+                    'sys.modules.get("checks.x")', 'sys.modules.keys()', 'sys.modules["checks.x"]',
+                    'sys.modules.pop("checks.x", None)', 'patch.dict(sys.modules, {"checks.x": mod})',
+                    'from sys import modules as m; m.pop(name, None); value = m[name]',
+                    'from sys import modules as m; private = {}; private["gain"] = m.get(name)',
+                    'from sys import modules as m; private = m.copy(); private[name] = mod',
+                    'def read(name):\n    from sys import modules as cache\n    return cache.get(name)\n'
+                    'def write():\n    private = {}; private["gain"] = 1')),
+                *(('tools/probe.py', write, '') for write in (
+                    'from sys import modules; modules[__name__] = mod',
+                    'from sys import modules as m; m["checks.x"] = mod',
+                    'm = sys.modules; m[name] = mod',
+                    'import sys as s; m = s.modules; alias = m; alias[name, 1:2] = mod',
+                    'import sys as s; s2 = s; m = getattr(s2, "modules"); m2 = m; m2[name] = mod',
+                    'm2[name] = mod; m2 = m; m = getattr(s2, "modules"); s2 = s; import sys as s',
+                    'm = sys.modules; m = {}; m[name] = mod',
+                    'from sys import modules as m; m |= replacements',
+                    'sys.modules["checks.x"] = mod', 'sys.modules[name] = mod',
+                    'sys.modules.__setitem__("checks.x", mod)', 'sys.modules.update(x=mod)',
+                    'm = sys.modules; m.setdefault(name, mod)',
+                    'm = sys.modules; del m[name]', 'm = sys.modules; m.clear()',
+                    'sys.modules[__name__].__class__ = cls',
+                    'm = sys.modules; setattr(m[name], "__class__", cls)',
+                    'import sys as s; s2 = s; setattr(s2, "modules", replacements)',
+                    'sys.modules = replacements', 'm = sys.modules; setattr(m, "attr", mod)',
+                    'from sys import modules as m\nasync def write():\n    m[name] = mod',
+                    'def bind():\n    global m\n    from sys import modules as m\nbind()\nm[name] = mod')),
+            ),
+            'oversized_unfrozen_verif_data': (
+                ('tests/data.json', '{}\n' + '\n' * 299, None),
+                ('tests/data.json', '{}\n' + '\n' * 300, ' (301L, 303B)'),
+                ('checks/data.toml', '#' * 16_384, None),
+                ('checks/data.toml', '#' * 16_385, ' (1L, 16385B)'),
+            ),
+            'oversized_py_files': tuple((name, '\n' * (limit + delta), f' ({limit + 1} > {limit})' if delta else None)
+                                        for name, limit in (('tests/new.py', 1500), ('checks/guide/check.py', 1605))
+                                        for delta in (0, 1)),
+        }
+        for check, rows in cases.items():
+            for name, data, suffix in rows:
+                with self.subTest(check=check, path=name, violation=suffix):
+                    path = self.write(name, data)
+                    code, report = self.enforce('v60')
+                    self.assertEqual(code, int(suffix is not None), report)
+                    self.assertEqual(report['v60_checks'][check], [] if suffix is None else [name + suffix])
+                    path.unlink()
+
+    def test_release_60_helper_exemptions_are_per_operation(self):
+        for module in ('checks/common.py', 'checks/digital/routed_spef/check.py',
+                       'checks/digital/routed_spef/reader.py', 'tests/run_tests.py'):
+            self.write(module, '')
+        for name, duplicate in (
+                ('tools/adversarial_probe.py', 'sys.modules[module] = loaded'),
+                ('tools/stage0_spef_p3_probe.py', 'sys.modules[__name__].__class__ = _Reexports')):
+            source = (ROOT / name).read_text(encoding='utf-8')
+            for added in ('', 'sys.modules["brand_new"] = mod', duplicate):
+                with self.subTest(path=name, added=added):
+                    self.write(name, source + '\n' + added + '\n')
+                    code, report = self.enforce('v60')
+                    self.assertEqual(code, int(bool(added)), report)
+                    self.assertEqual(report['v60_checks']['new_module_shims'], [name] if added else [])
+            (self.root / name).unlink()
+
+    def test_release_60_unreadable_verification_python_fails_closed(self):
+        path = self.write('tests/broken.py', '')
+        path.unlink()
+        os.mkfifo(path)
+        code, report = self.enforce('v60')
+        self.assertEqual(code, 1)
+        self.assertEqual(report['v60_checks']['new_module_shims'], ['tests/broken.py: cannot parse'])
+
+    def test_release_60_exceptions_use_an_exported_commit(self):
+        def git(*args, data=None):
+            return subprocess.check_output(['git', *args], cwd=self.root, input=data).decode().strip()
+
+        def base_ref():
+            git('add', '-f', '--', 'docs', 'models', 'generators')
+            tree = git('write-tree')
+            # A standalone fixture object needs no user identity or branch.
+            identity = 'Test <test> 1 +0000'
+            commit = f'tree {tree}\nauthor {identity}\ncommitter {identity}\n\nBudget base\n'
+            return git('hash-object', '-w', '-t', 'commit', '--stdin', data=commit.encode())
+
+        for number in range(90):
+            self.write(f'generators/part{number}.py', '\n' * 1500)
+        git('init', '-q')
+        self.write('generators/main.py', '\n' * 1100)
+        ref = base_ref()
+        options = ('--base-ref', ref)
+        for lines, flags, expected, exception in (
+                (1050, (), 1, None), (1050, options, 0, 'net_reduction'),
+                (1000, options, 0, None), (1100, options, 1, None),
+                (1100, (*options, '--bugfix'), 0, 'bugfix_le_50'),
+                (1150, (*options, '--bugfix'), 0, 'bugfix_le_50'),
+                (1151, (*options, '--bugfix'), 1, None)):
+            with self.subTest(lines=lines, flags=flags):
+                self.write('generators/main.py', '\n' * lines)
+                code, report = self.enforce('v60', *flags)
+                self.assertEqual((code, report['prod_loc']), (expected, 135_000 + lines))
+                if flags:
+                    self.assertEqual(report['v60_base_comparison'],
+                                     dict(base_prod_loc=136_100, delta_prod_loc=lines - 1100, exception=exception))
+                else:
+                    self.assertNotIn('v60_base_comparison', report)
+
+        self.write('generators/main.py', 'sys.modules[name] = mod\n' + '\n' * 1049)
+        code, report = self.enforce('v60', *options)
+        self.assertEqual(code, 1)
+        self.assertEqual(report['v60_checks']['new_module_shims'], ['generators/main.py'])
+
+        (self.root / 'generators/link').symlink_to('main.py')
+        linked_ref = base_ref()
+        for stage, flags, error in (
+                ('v60', ('--bugfix',), '--bugfix requires'), ('v55', ('--bugfix',), '--bugfix requires'),
+                ('v55', (*options, '--bugfix'), '--base-ref requires'), (None, options, '--base-ref requires'),
+                ('v60', ('--base-ref', 'missing-base'), 'cannot export --base-ref'),
+                ('v60', ('--base-ref', ''), 'cannot export --base-ref'),
+                ('v60', ('--base-ref', '-evil'), 'expected one argument'),
+                ('v60', ('--base-ref=-evil',), 'cannot export --base-ref'),
+                ('v60', ('--base-ref', linked_ref), 'unsupported archive member')):
+            with self.subTest(stage=stage, flags=flags), redirect_stderr(io.StringIO()) as stderr:
+                # Git's stderr is separate from argparse's diagnostic.
+                with self.assertRaises(SystemExit) as caught:
+                    self.enforce(stage, *flags)
+                self.assertEqual(caught.exception.code, 2)
+                self.assertIn(error, stderr.getvalue())
+
+    def test_release_60_rejects_unsafe_git_archive_entries(self):
+        destination = self.root / 'base'
+        destination.mkdir()
+        for name, kind in (
+                ('/absolute', tarfile.REGTYPE), ('part/../../outside', tarfile.REGTYPE),
+                ('.git/config', tarfile.REGTYPE), ('hardlink', tarfile.LNKTYPE),
+                ('symlink', tarfile.SYMTYPE), ('device', tarfile.CHRTYPE)):
+            with self.subTest(name=name):
+                member = tarfile.TarInfo(name)
+                member.type = kind
+                member.linkname = 'target'
+                payload = io.BytesIO()
+                with tarfile.open(fileobj=payload, mode='w') as stream:
+                    stream.addfile(member)
+                payload.seek(0)
+                with (patch.object(gate.subprocess, 'check_output', return_value=b'fixture'),
+                      patch.object(gate.subprocess, 'Popen') as process):
+                    process.return_value.__enter__.return_value.stdout = payload
+                    with self.assertRaisesRegex(ValueError, 'unsafe archive path|unsupported archive member'):
+                        gate._export_git_ref(self.root, 'fixture', destination)
+                self.assertEqual(list(destination.iterdir()), [])
 
     def limit_page(self, added, *entries, expect=None):
         """Add text to the limits page and one registry entry for each (anchor, heading). Optionally judge it."""
@@ -663,6 +875,330 @@ class GateTests(Scratch):
         self.assertEqual([name for name, entry in live['limits'].items() if name != f'limit.{entry["anchor"]}'], [])
         text = json.dumps(live, sort_keys=True, indent=2) + '\n'
         self.assertEqual((ROOT / 'models/capabilities.json').read_text('utf-8'), text)
+
+    def test_large_file_ratchet_is_current_and_release_50_restores_cleanly(self):
+        self.assertIn('generators/klayout/generate.py', gate.LARGE_FILE_RATCHET)
+        for name, cap in gate.LARGE_FILE_RATCHET.items():
+            with self.subTest(path=name):
+                lines = len((ROOT / name).read_text('utf-8').splitlines())
+                self.assertGreater(cap, gate.V60_MAX_PY_LINES)
+                self.assertLessEqual(lines, cap)
+        self.assertEqual((gate.V60_PROD_LIMIT, gate.V60_TOOLS_LIMIT, gate.V60_MAX_PY_LINES), (136_000, 60, 1_500))
+        from generators.klayout import pdk
+        restored = pdk.shipped_50_sources(ROOT)['tools/code_budget_gate.py'].decode()
+        self.assertNotIn('LARGE_FILE_RATCHET', restored)
+        self.assertEqual(restored.count('V60_'), 0)
+
+IM = 'from importlib import import_module as im\n'
+FS = 'from importlib.util import find_spec\n'
+TYPE_ALIAS = 'type Cell = tuple[int, str]'  # a Python 3.12 statement, kept in a string so the file parses on 3.9
+# Names that no loader binds, so that no release refuses them.
+LOADER_CLEAN = (
+    "load = str\nload('checks.extra')", IM + "im('json')", "import importlib.metadata as md\nmd.version('klayout')",
+    "[import_module('tests.extra') for import_module in (str,)]",
+    "from importlib import import_module as importlib\nimportlib('json')",
+    "def render(__import__):\n    return __import__('checks.extra')\ndef unrelated():\n    global __import__",
+    "lambda __import__: __import__('checks.extra')", IM + "MOD = 'json'\nim(MOD)",
+    "import importlib\nimportlib.reload(m)\nimportlib.metadata.entry_points()\nimportlib.import_module('json')",
+    "from importlib import metadata as md\nmd.distribution('klayout')",
+    "from importlib.util import find_spec, resolve_name, source_from_cache\nfind_spec('json')", "from os import *",
+    # A parameter named __import__ is exempt only in its own function body; a global elsewhere does not taint it.
+    "def f(__import__):\n    class C:\n        global __import__\n    return __import__('checks.extra')",
+    "def f(__import__):\n    def g():\n        global __import__\n    return __import__('checks.extra')",
+    "def f(__import__):\n    return __import__('checks.extra')\nclass C:\n    global __import__",
+    "def f(__import__):\n    return [x for x in __import__(name)]",
+    # A loader that a method imports, a submodule opened by its own path, and a name that no namespace call mutates.
+    "class C:\n    def f(self):\n        from importlib import import_module as im\n        return im('json')",
+    "import importlib.metadata\nimportlib.metadata.version('klayout')\nimportlib.metadata.entry_points()",
+    "import importlib.util\nimportlib.util.find_spec('json')", IM + "MOD = 'json'\nvars(args).update(a=1)\nim(MOD)",
+    IM + "im(f\"{'json'!s}\")",
+    # Round 3: a sibling module that is named like a loader, an empty constant, and vars applied to a plain name.
+    "class Example:\n    from .runpy import formatter", IM + "EMPTY = ''\nim(EMPTY + 'json')",
+    "class Example:\n    def f(self):\n        from importlib import import_module as load\n        return load('json')",
+    # Round 4: only a loader item is judged, a straight-line alias of __import__ is that loader, and a class-private name
+    # is read by the spelling that its class gives it.
+    "import importlib as il, json as __json\nil.import_module('json')",
+    "class Example:\n    def f(self):\n        import importlib as il, json as __json\n        return il.import_module('json')",
+    "from importlib import import_module as __import__\n__import__('json')",
+    "def f():\n    from importlib import import_module as __import__\n    return __import__('json')\n__import__('json')",
+    "class Example:\n    def f(self):\n        from importlib import import_module as _Example__load\n        return __load('json')",
+    TYPE_ALIAS, "def render(__import__, name):\n    type Cell = int\n    return __import__('checks.extra')",
+    # Round 7 controls: a plain annotation, a default value and the body belong to the function with the parameter.
+    "def render(__import__, name):\n    def f(x: __import__('checks.extra')) -> __import__('checks.extra'): pass",
+    "def render(__import__, name):\n    def f[T](x=__import__(name)): pass",
+    "def render(__import__, name):\n    return __import__(name)",
+    # Round 8: the result of find_spec only feeds a test, and a constant is read after its one store.
+    FS + "if find_spec('json') is not None:\n    pass", FS + "ok = bool(find_spec('json'))",
+    FS + "ok = not find_spec('json')", FS + "ok = 1 if find_spec('json') else 2",
+    FS + "if find_spec('json') or find_spec('os'):\n    pass", "import importlib.util\nimportlib.util.find_spec('json') is None",
+    IM + "MOD = 'json'\ndef f():\n    return im(MOD)", IM + "MOD = 'json'\ndef f():\n    return im(MOD)\nf()")
+# A loader call that the audit reads: the releases 5.0, 5.5 and 6.0, then the two lists that it feeds.
+LOADER_FOUND = (
+    ("__import__('fixture.stage0_demo')", 'FFF', ['tools/probe.py:1: fixture.stage0_demo'], []),
+    (IM + "im('.extra', package='checks')", 'PPF', [], ['tools/probe.py: checks.extra']),
+    (IM + "im('.extra', 'checks')", 'PPF', [], ['tools/probe.py: checks.extra']),
+    ("__import__('checks', None, None, ('extra',), 0)", 'PPF', [], ['tools/probe.py: checks', 'tools/probe.py: checks.extra']),
+    ("__import__('extra', {'__package__': 'fixture.stage0_pkg'}, None, (), 1)", 'FFF',
+     ['tools/probe.py:1: fixture.stage0_pkg.extra'], []),
+    (IM + "MOD = 'tests'\nim(f'{MOD}.extra')", 'PPF', [], ['tools/probe.py: tests.extra']),
+    (IM + "def load():\n    name = 'checks.' + 'extra'\n    return im(name)", 'PPF', [], ['tools/probe.py: checks.extra']),
+    ("import runpy\nrunpy.run_module(mod_name='tests.extra')", 'PPF', [], ['tools/probe.py: tests.extra']),
+    ("import importlib\nimportlib.import_module(name='checks.extra')", 'PPF', [], ['tools/probe.py: checks.extra']),
+    ("import_module('tests.extra')", 'PPF', [], ['tools/probe.py: tests.extra']),
+    ("[0 for d[__import__('fixture.stage0_demo')] in (1,)]", 'FFF', ['tools/probe.py:1: fixture.stage0_demo'], []),
+    ("def f(__import__, y=__import__('checks.extra')):\n    pass", 'PPF', [], ['tools/probe.py: checks.extra']),
+    # The builtin reading comes before any alias of the name, and before any parameter of another scope.
+    ("def f():\n    from importlib import reload as __import__\n__import__('checks.extra')", 'PPF', [],
+     ['tools/probe.py: checks.extra']),
+    ("def f(__import__):\n    class C:\n        __import__('checks.extra')", 'PPF', [], ['tools/probe.py: checks.extra']),
+    # A constant that a function, a comprehension or a method reads, and a wildcard-free fromlist of constants.
+    (IM + "def f():\n    MOD = 'checks.extra'\n    return [im(MOD) for _ in x]", 'PPF', [], ['tools/probe.py: checks.extra']),
+    (IM + "MOD = 'tests.extra'\nclass C:\n    def f(self):\n        return im(MOD)", 'PPF', [],
+     ['tools/probe.py: tests.extra']),
+    (IM + "MOD = 'tests.extra'\nvars(args).update(a=1)\nim(MOD)", 'PPF', [], ['tools/probe.py: tests.extra']),
+    (IM + "im(f\"{'tests.extra'!s}\")", 'PPF', [], ['tools/probe.py: tests.extra']),
+    ("__import__('checks', None, None, ('ex' + 'tra',))", 'PPF', [], ['tools/probe.py: checks', 'tools/probe.py: checks.extra']),
+    ("ITEM = 'extra'\n__import__('checks', fromlist=[ITEM])", 'PPF', [],
+     ['tools/probe.py: checks', 'tools/probe.py: checks.extra']),
+    ("__import__('checks', fromlist=None)", 'PPF', [], ['tools/probe.py: checks']),
+    # Round 3: an empty constant is a constant; an import of the name __import__ is read as that loader, in its scope only.
+    (IM + "EMPTY = ''\nim('checks.' + EMPTY + 'extra')", 'PPF', [], ['tools/probe.py: checks.extra']),
+    ("EMPTY = ''\n__import__('checks', None, None, ('ex' + EMPTY + 'tra',))", 'PPF', [],
+     ['tools/probe.py: checks', 'tools/probe.py: checks.extra']),
+    ("from importlib import import_module as __import__\n__import__('.extra', package='checks')", 'PPF', [],
+     ['tools/probe.py: checks.extra']),
+    ("from importlib import import_module as __import__\n__import__('.extra', 'tests')", 'PPF', [],
+     ['tools/probe.py: tests.extra']),
+    ("def f():\n    from importlib import import_module as __import__\n    return __import__('.extra', package='tests')",
+     'PPF', [], ['tools/probe.py: tests.extra']),
+    ("def f():\n    from importlib import import_module as __import__\n__import__('checks.extra')", 'PPF', [],
+     ['tools/probe.py: checks.extra']),
+    # Round 4: an alias that is bound before the call, in the same body, is the loader; a class-private name is mangled.
+    ("from importlib import import_module as __import__\n__import__('checks.extra')", 'PPF', [],
+     ['tools/probe.py: checks.extra']),
+    ("class Example:\n    def f(self):\n        from importlib import import_module as _Example__load\n"
+     "        return __load('checks.common')", 'PPF', [], ['tools/probe.py: checks.common']),
+    (IM + "_Example__MOD = 'checks.extra'\nclass Example:\n    def f(self):\n        return im(__MOD)", 'PPF', [],
+     ['tools/probe.py: checks.extra']),
+    (TYPE_ALIAS + '\n' + IM + "im('checks.common')", 'PPF', [], ['tools/probe.py: checks.common']),
+    # Round 7: a literal name and a method body are read in a class that has a custom namespace.
+    (IM + "class C(metaclass=Namespace):\n    type Cell = im('checks.common')", 'PPF', [],
+     ['tools/probe.py: checks.common']),
+    (IM + "MOD = 'checks.common'\nclass C(metaclass=Namespace):\n    def f(self):\n        return im(MOD)", 'PPF', [],
+     ['tools/probe.py: checks.common']),
+    # Round 8: find_spec names a module like import_module does, and a constant is read after its store.
+    (FS + "find_spec('checks.common')", 'PPF', [], ['tools/probe.py: checks.common']),
+    (FS + "ok = find_spec('checks.common') is not None", 'PPF', [], ['tools/probe.py: checks.common']),
+    (FS + "ok = find_spec('.common', package='checks') is None", 'PPF', [], ['tools/probe.py: checks.common']),
+    (FS + "ok = bool(find_spec('fixture.stage0_demo'))", 'FFF', ['tools/probe.py:2: fixture.stage0_demo'], []),
+    ("import importlib\nimportlib.util.find_spec('tests.extra') is None", 'PPF', [], ['tools/probe.py: tests.extra']),
+    (IM + "MOD = 'checks.common'\ndef f():\n    return im(MOD)", 'PPF', [], ['tools/probe.py: checks.common']))
+# Each of these touches a loader in a form that is not allowed, so every release refuses it.
+LOADER_REFUSED = (
+    "Recipe().import_module('checks.extra')", "import_module = Recipe().import_module\nimport_module('checks.extra')",
+    # A type alias statement next to a loader alias.
+    TYPE_ALIAS + '\n' + IM + 'f = im',
+    TYPE_ALIAS + "\nfrom importlib import import_module as Cell\nCell('json')",
+    # Round 6: a type alias or a type parameter bound is read later, in its own scope, not in the body of the function.
+    "def render(__import__, name):\n    type Cell = __import__(name)",
+    "def render(__import__, name):\n    type Cell[T: __import__(name)] = int",
+    "def render(__import__, name):\n    def f[T: __import__(name)](): pass",
+    "def render(__import__, name):\n    class C[T: __import__(name)]: pass",
+    "def render(__import__, name):\n    type Cell = __import__(name, fromlist=('__name__',))",
+    # Round 7: an annotation scope in a class body reads the namespace of that class, so a name is not a constant.
+    IM + "MOD = 'checks.common'\nclass C(metaclass=Namespace):\n    type Cell = im(MOD)",
+    IM + "MOD = 'checks.common'\nclass C(metaclass=Namespace):\n    type Cell[T: im(MOD)] = int",
+    IM + "MOD = 'checks.common'\nclass C(metaclass=Namespace):\n    def f[T: im(MOD)](self): pass",
+    IM + "MOD = 'checks.common'\nclass C(metaclass=Namespace):\n    class D[T: im(MOD)]: pass",
+    # Round 7: a generic definition reads its annotations and its bases in its own scope, not in the function around it.
+    "def render(__import__, name):\n    def f[T]() -> __import__(name): pass",
+    "def render(__import__, name):\n    def f[T](x: __import__(name)): pass",
+    "def render(__import__, name):\n    async def f[T]() -> __import__(name): pass",
+    "def render(__import__, name):\n    class C[T](__import__(name).Base): pass",
+    # An unapproved file loader.
+    "from importlib.util import spec_from_file_location", "from importlib.util import module_from_spec",
+    "import importlib.util as u\nu.spec_from_file_location('x', 'y')", "import runpy\nrunpy.run_path('x.py')",
+    "from runpy import run_path", "run_path('x.py')",
+    # Entry points, resources and the machinery modules.
+    "from importlib.metadata import EntryPoint\nEntryPoint('a', 'b', 'c').load()", "import importlib.resources",
+    "from importlib import resources\nresources.files('x')", "import importlib.machinery", "import importlib.abc",
+    "import zipimport", "import pkgutil", "import imp", "import _imp", "import _frozen_importlib_external",
+    # Members of an allowed module that are not allowed.
+    "import importlib.metadata as md\nmd.import_module('checks.extra')", "from importlib.metadata import import_module",
+    "from importlib import metadata\nloads = [metadata.import_module]",
+    "import builtins\nbuiltins.__dict__['__import__']('checks.extra')", "from builtins import __dict__",
+    "import importlib\ngetattr(importlib, 'reload').__globals__['import_module']('checks.extra')",
+    "import importlib\ngetattr = lambda obj, name: obj\ngetattr(importlib, 'reload')", "import importlib\nvars(importlib)",
+    "import importlib\nloads = [importlib]", "from importlib import reload\nreload.__globals__",
+    "from importlib.metadata import version\nversion.__globals__", "from importlib import import_module\nloads = [import_module]",
+    "from importlib import __import__", "import importlib\nimportlib.__import__('json')",
+    "from importlib._bootstrap import __import__", "import importlib\nimportlib.metadata.import_module('x')",
+    # A name that is bound twice, or that a wildcard may bind.
+    IM + "im = 3", "from importlib.metadata import version\nversion = 1", "import importlib\nimport importlib.metadata",
+    "from generators.settings import *\nimport_module('checks.extra')",
+    "from generators.settings import *\nimport_module(mod_name='checks.extra')",
+    "from generators.settings import *\n__import__('json')", "from importlib import *", "from importlib.util import *",
+    "print(__builtins__)", "print(__loader__)",
+    # A builtin __import__ that a class body or a comprehension may have replaced.
+    "class Config:\n    __import__ = str\n    del locals()['__import__']\n    __import__('checks.extra')",
+    "class Meta(type):\n    @classmethod\n    def __prepare__(cls, name, bases):\n        return {'__import__': str}\n"
+    "class Config(metaclass=Meta):\n    __import__(NAME)",
+    "[__import__('checks.extra') for d[__import__] in (1,)]",
+    "list(1 for d[__import__] in (1,) if __import__('tests.extra'))", "f = __import__", "d[__import__] = 1",
+    "def f(__import__):\n    return 1\ndef g():\n    global __import__\n    return __import__(name)",
+    # A target that is not a straight-line constant.
+    IM + "for name in ('checks.extra',):\n    pass\nim(name)", IM + "im(*args)", IM + "im(**kwargs)",
+    IM + "(f := im)('checks.extra')", IM + "def wrap(x):\n    return im(x)", IM + "loads = [im]",
+    IM + "if flag:\n    MOD = 'checks.extra'\nim(MOD)", IM + "MOD = 'checks.extra'\nMOD += 'x'\nim(MOD)",
+    IM + "MOD = 'checks.extra'\ndef f():\n    global MOD\n    MOD = 'x'\nim(MOD)",
+    IM + "class C:\n    MOD = 'checks.extra'\n    im(MOD)", IM + "[im(MOD) for MOD in ('checks.extra',)]",
+    IM + "im('.extra')", IM + "im(f'{x}')", IM + "im(name)", "__import__(name)", "__import__(**kwargs)",
+    "__import__('checks', None, None, ('*',))", "__import__('checks', fromlist=['a', *rest])",
+    "__import__('checks', fromlist=names)", "__import__('x', {**d}, None, (), 1)", "__import__('x', None, None, (), 1)",
+    "__import__('x', {'__package__': 'a', '__package__': 'b'}, None, (), 1)", "__import__('x', {'a': 1}, None, (), 1)",
+    "__import__('x', {'__package__': 'a'}, None, (), 33)", "__import__('x', level=True)",
+    # A parameter named __import__ does not reach a nested class, comprehension, generator or closure.
+    "def f(__import__):\n    class C:\n        __import__(name)", "def f(__import__):\n    return [__import__(name) for _ in x]",
+    "def f(__import__):\n    return [0 for d[__import__] in (1,)]",
+    "def f(__import__):\n    return list(1 for _ in (1,) if __import__(name))",
+    "def f(__import__):\n    def g():\n        return __import__(name)",
+    "def f(__import__):\n    class Meta(type):\n        pass\n    class C(metaclass=Meta):\n        __import__(name)",
+    "def f():\n    from importlib import reload as __import__\n__import__(name)",
+    # A loader import in a class body, however deep, and one that a method keeps apart.
+    "class C:\n    import importlib", "class C:\n    from importlib import import_module",
+    "class C:\n    if flag:\n        from runpy import run_module", "class C:\n    for x in y:\n        import runpy",
+    "class C:\n    try:\n        import importlib.metadata\n    except ImportError:\n        pass",
+    # A call that opens a loader or bootstrap module, by itself or through its fromlist or package.
+    "__import__('builtins')", "__import__('runpy')", "__import__('_imp')", IM + "im('importlib.resources')",
+    IM + "im('importlib._bootstrap')", IM + "im('pkgutil')", "__import__('importlib').import_module('checks.extra')",
+    IM + "im('builtins').__import__('checks.extra')", "__import__('importlib', None, None, ('metadata',))",
+    "__import__('x', {'__package__': 'importlib'}, None, (), 1)",
+    # A submodule imported by its own path opens only that submodule.
+    "import importlib.metadata\nimportlib.reload(m)", "import importlib.metadata\nimportlib.import_module('checks.extra')",
+    "import importlib.util\nimportlib.import_module('json')", "import importlib.util\nimportlib.metadata.version('x')",
+    "import importlib.metadata\nimportlib.metadata.import_module('x')", "import importlib.util\nloads = [importlib.util]",
+    # A constant that a class body, or a namespace call, may change.
+    IM + "MOD = 'checks.extra'\nclass C:\n    im(MOD)", IM + "MOD = 'checks.extra'\nglobals()['MOD'] = 'x'\nim(MOD)",
+    IM + "MOD = 'checks.extra'\nlocals().update(MOD='x')\nim(MOD)", IM + "MOD = 'checks.extra'\nvars()['MOD'] = 'x'\nim(MOD)",
+    IM + "MOD = 'checks.extra'\nglobals().update(MOD='x')\nim(MOD)", IM + "MOD = 'a'\ng = globals\nim(MOD)",
+    IM + "def f():\n    MOD = 'checks.extra'\n    locals()['MOD'] = 'x'\n    return im(MOD)",
+    # A fromlist that is not a literal list or tuple of constant strings, and a format that changes the text.
+    "__import__('checks', fromlist=False)", "__import__('checks', None, None, 0)", "__import__('checks', None, None, {})",
+    "__import__('checks', None, None, '')", "__import__('checks', None, None, b'')", "__import__('checks', None, None, set())",
+    "__import__('checks', None, None, ('a', 1))", "__import__('checks', None, None, (name,))",
+    "__import__('checks', None, None, ('a' + name,))", "__import__('checks', None, None, {'extra'})",
+    IM + "im(f\"{'json'!r}\")", IM + "im(f\"{'json':>10}\")",
+    # Round 3: vars as a value or applied to the module itself, which may rebind a constant.
+    IM + "MOD = 'checks.extra'\nvars(sys.modules[__name__])['MOD'] = 'x'\nim(MOD)",
+    IM + "MOD = 'checks.extra'\nvars(sys.modules[__name__]).update(MOD='x')\nim(MOD)",
+    IM + "MOD = 'checks.extra'\nmapping = vars\nmapping()['MOD'] = 'x'\nim(MOD)",
+    IM + "MOD = 'checks.extra'\nvars(sys).update(MOD='x')\nim(MOD)", IM + "MOD = 'checks.extra'\nvars(__name__)\nim(MOD)",
+    IM + "MOD = 'checks.extra'\nvars(a, b)\nim(MOD)",
+    # Round 3: an import of the name __import__ is that loader, so its package is read, and a relative name needs one.
+    "from importlib import import_module as __import__\n__import__('.extra', package=name)",
+    "from importlib import import_module as __import__\n__import__('.extra')",
+    "from importlib import import_module as __import__\n__import__(name)",
+    "def f():\n    from importlib import import_module as __import__\n    return __import__('.extra', package=name)",
+    "__import__('.extra')", "__import__('')", IM + "im('')", IM + "im('.', package='')", IM + "im('.extra', package='')",
+    "__import__('extra', {'__package__': ''}, None, (), 1)",
+    # Round 3: a relative import in a class body is not a loader import, an absolute one is, and a private alias is refused.
+    "class Example:\n    from runpy import run_module", "class Example:\n    import importlib.metadata as __md",
+    "class Example:\n    def f(self):\n        from importlib import import_module as __load\n        return __load('json')",
+    "class Example:\n    class Inner:\n        def f(self):\n            import importlib as __il\n            return 1",
+    "class Example:\n    def f(self):\n        import importlib.metadata as __md\n        return __md.version('x')",
+    "class Example:\n    def f(self):\n        import importlib as il, importlib.metadata as __md\n        return 1",
+    # Round 4: an alias of __import__ that is bound later, in a branch, or in an enclosing scope hides the builtin.
+    "__import__('checks.extra')\nfrom importlib import reload as __import__",
+    "__import__('checks.extra')\nfrom importlib import import_module as __import__",
+    "if flag:\n    from importlib import reload as __import__\n__import__('checks.extra')",
+    "if flag:\n    from importlib import import_module as __import__\n__import__('checks.extra')",
+    "try:\n    from importlib import import_module as __import__\nexcept ImportError:\n    pass\n__import__('checks.extra')",
+    "def f():\n    return __import__('checks.extra')\nfrom importlib import reload as __import__\nf()",
+    "from importlib import import_module as __import__\ndef f():\n    return __import__('checks.extra')",
+    "from importlib import import_module as __import__\n[__import__('checks.extra') for _ in x]",
+    "def f():\n    if flag:\n        from importlib import reload as __import__\n    return __import__('checks.extra')",
+    # Round 4: a class-private name is one name with its mangled spelling, so two stores make it bound more than once.
+    IM + "class Example:\n    __prefix = ''\n    _Example__prefix = 'checks.'\n    def f(self):\n"
+    "        return im(__prefix + 'common')",
+    IM + "_Example__prefix = 'checks.'\nclass Example:\n    __prefix = ''\n    def f(self):\n"
+    "        return im(__prefix + 'common')",
+    IM + "__MOD = 'checks.extra'\nclass Example:\n    def f(self):\n        return im(__MOD)",
+    "class Example:\n    def f(self):\n        from importlib import import_module as _Example__load\n"
+    "        return __load(name)",
+    # Round 8: a module binds __doc__ and the like with no store, and a store after the use is too late.
+    '"""tests.secret"""\n' + IM + "im(__doc__)\n__doc__ = 'json'", IM + "__doc__ = 'json'\nim(__doc__)",
+    IM + "__file__ = 'json'\nim(__file__)", IM + "str = 'json'\nim(str)", IM + "im(MOD)\nMOD = 'json'",
+    IM + "def f():\n    return im(MOD)\nMOD = 'json'", IM + "def f():\n    im(MOD)\n    MOD = 'json'",
+    # Round 8: the spec of a module reaches its loader.
+    "__spec__.loader.load_module('tests.secret')", "print(__spec__)",
+    "__spec__.loader.__init__.__globals__['_bootstrap'].__import__('tests.secret')",
+    # Round 8: find_spec names a module, and its result is only tested, never kept, passed on or opened.
+    FS + "find_spec(name)", FS + "find_spec(name) is not None", FS + "find_spec(*names)", FS + "find_spec('importlib.resources')",
+    FS + "spec = find_spec('json')\nspec.loader.load_module('tests.secret')",
+    FS + "find_spec('json').loader.load_module('tests.secret')", FS + "keep(find_spec('json'))",
+    FS + "spec = find_spec('json') or 3", FS + "specs = [find_spec('json')]", FS + "find_spec('json') == other",
+    FS + "bool = str\nok = bool(find_spec('json'))", FS + "ok = bool(find_spec('json'), 1)",
+    FS + "value = +find_spec('json')", FS + "value = -find_spec('json')", FS + "value = ~find_spec('json')",
+    FS + "globals()['bool'] = lambda item: item\nvalue = bool(find_spec('json'))",
+    FS + "class C(metaclass=Namespace):\n    ok = bool(find_spec('json'))",  # next: a 3.12 class-visible alias
+    FS + "class C(metaclass=Namespace):\n    type Cell = bool(find_spec('json'))", FS + "ok = bool(*[find_spec('json')])",
+    "import importlib.util\nspec = importlib.util.find_spec('json')", "from importlib.util import find_spec\nf = find_spec",
+    "from importlib.util import find_spec\nfind_spec('.x') is None")
+
+
+class LoaderAuditTests(Scratch):
+    def setUp(self):
+        super().setUp()
+        self.write('docs/limits.md', LIMITS)
+        self.write('models/capabilities.json', json.dumps(registry()))
+        self.write('generators/main.py', '\n' * 100)
+
+    def audit(self, source, name='tools/probe.py'):
+        """Return the releases 5.0, 5.5 and 6.0 as P or F, and the two lists that the loader audit feeds."""
+        self.write(name, source + '\n')
+        report = gate.budget_report(self.root, 'v60', include_v60=True)
+        marks = ''.join('P' if report['status'][stage] == 'pass' else 'F' for stage in ('v50', 'v55', 'v60'))
+        return marks, report['v50_checks']['stage0_product_imports'], report['v60_checks']['new_prod_verif_imports']
+
+    def test_names_that_no_loader_binds_pass_every_release(self):
+        for source in LOADER_CLEAN:
+            with self.subTest(source=source):
+                self.assertEqual(self.audit(source), ('PPP', [], []))
+
+    def test_loader_calls_are_read_by_binding_and_constant_arguments(self):
+        for source, marks, staged, verification in LOADER_FOUND:
+            with self.subTest(source=source):
+                self.assertEqual(self.audit(source), (marks, staged, verification))
+
+    def test_every_other_loader_form_fails_closed_in_every_release(self):
+        for source in LOADER_REFUSED:
+            with self.subTest(source=source):
+                marks, staged, verification = self.audit(source)
+                self.assertEqual(marks, 'FFF')
+                for found in (staged, verification):
+                    self.assertTrue(any(': ' in line and 'unresolved dynamic import (' in line for line in found), found)
+
+    def test_legacy_loader_files_are_exact_and_still_needed(self):
+        self.assertEqual(gate.LEGACY_DYNAMIC_LOADER_FILES, {'tools/adversarial_probe.py'})
+        self.assertEqual(gate.LEGACY_FILE_LOADER_FILES, {'generators/zprobe/match_audit.py'})
+        self.assertEqual(len(gate.LEGACY_RUN_PATH_FILES), 4)
+        cases = (('from importlib.util import module_from_spec, spec_from_file_location\n'
+                  'module_from_spec(spec_from_file_location("x", path))', 'generators/zprobe/match_audit.py'),
+                 ('import builtins\nimport importlib.machinery\nbuiltins.__import__(name)', 'tools/adversarial_probe.py'),
+                 ('import runpy\nrun = runpy.run_path(str(path))', sorted(gate.LEGACY_RUN_PATH_FILES)[0]))
+        for source, legacy in cases:
+            for name in (legacy, 'tools/other.py'):
+                with self.subTest(name=name):
+                    self.assertEqual(self.audit(source, name)[0], 'PPP' if name == legacy else 'FFF')
+                    (self.root / name).unlink()
+        # The harness keeps its static imports under audit.
+        self.assertEqual(self.audit('import tools.stage0_x\nimport builtins', 'tools/adversarial_probe.py')[0], 'FFF')
+        # Each allowance is used by its real file, and is refused anywhere else.
+        for name in sorted(gate.LEGACY_DYNAMIC_LOADER_FILES | gate.LEGACY_FILE_LOADER_FILES | gate.LEGACY_RUN_PATH_FILES):
+            with self.subTest(real=name):
+                tree = ast.parse((ROOT / name).read_text())
+                self.assertEqual(gate._audit_loader_calls(tree, name)[1], [])
+                self.assertTrue(gate._audit_loader_calls(tree, 'tools/other.py')[1])
 
 class PromotedHelperTests(unittest.TestCase):
     def test_probes_reexport_the_permanent_helpers(self):

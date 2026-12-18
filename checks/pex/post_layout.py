@@ -10,8 +10,10 @@ from env.check_tools import guarded_run
 
 from checks.common import single_thread_env
 from checks.examples import waveforms
+from checks.pex.netlist_oracle import shorted
 from examples.analog.sim import benches, netlist
 from generators.klayout.manifest import executable
+from generators.klayout.netlist_ref import card_words, logical_lines, parse
 from generators.pex.rules import ROOT
 
 
@@ -28,6 +30,24 @@ def offset(rows):
         if (a[2]-cm)*(b[2]-cm)<=0 and a[2]!=b[2]:
             return waveforms.crossing(a[1],b[1],a[2],b[2],cm)-cm
     return None
+
+
+def check_connectivity(folder):
+    """Compare both extracted circuits with their ordered schematic terminals."""
+    for name in netlist.NAMES:
+        design = netlist.load(name)
+        cell = netlist.circuit_name(name)
+        expected, _ = parse(netlist.render(design), cell)
+        for suffix in ('.area-only.spice', '.spice'):
+            path = Path(folder)/(name+suffix)
+            text = path.read_text()
+            pins = next((card_words(line)[2:] for line in logical_lines(text)
+                         if line.split()[0].lower() == '.subckt'), [])
+            if pins != design['pins']:
+                raise ValueError(f'{path.name}: ordered external pins changed')
+            actual, ignored = parse(shorted(text, design['nets']), cell)
+            if ignored or actual != expected:
+                raise ValueError(f'{path.name}: device connections changed after shorting parasitics')
 
 
 def run(folder):

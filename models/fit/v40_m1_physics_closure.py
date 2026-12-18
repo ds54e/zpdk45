@@ -77,15 +77,17 @@ def collect(inputs, skip_invalid=False):
 
 def declare(sim, card, model):
     p = model.params
+    p.update(b.library_bin(card, model), tnoimod=0)
     if 'vth0' in p:
         p.pop('vfb', None)
-    p.update(igcmod=0, igbmod=0, tnoimod=0, pigcd=1)
+    p.setdefault('pigcd', 1)
     overlaps = [pair for pair in OVERLAP if pair == OVERLAP[0] or any(key in p for key in pair)]
     defaults = DEFAULTS if 'vth0' in p else [*DEFAULTS, 'vfb']
     names = [k for k in defaults + [key for pair in (*JUNCTION, *overlaps) for key in pair] if k not in p]
     queries = [f'@dut[{k}]' for k in names]
-    output = sim.bench(card, p, model.bench_length, ['op', *(f'print {q}' for q in queries)])
-    p.update(zip(names, b.measure(output, queries).values(), strict=True))
+    if queries:
+        output = sim.bench(card, p, model.bench_length, ['op', *(f'print {q}' for q in queries)])
+        p.update(zip(names, b.measure(output, queries).values(), strict=True))
     for source, drain in JUNCTION:
         p[source] = p[drain]
     mean = {}
@@ -122,9 +124,13 @@ def calibrate(sim, card, model):
     smallest = min(b.measure(output, ('cgg', 'cdd', 'css')).values())
     if smallest <= 0:
         p['cf'] = max(p['cf'], 1e-12) + (1e-18 - smallest) / 1e-6
-    ratio = 1 + b.fdt(sim, card, model)
-    b.require(ratio > 0 and p['ntnoi'] > 0, 'FDT requires positive noise power and ntnoi')
-    p['ntnoi'] /= ratio
+    residual = b.fdt(sim, card, model)
+    # The port noise includes contributions independent of ntnoi, including
+    # gate tunneling shot noise. Only scale the channel thermal contribution.
+    background = b.fdt(sim, card, replace(model, params=p | {'ntnoi': 0}))
+    b.require(background < 0 and residual > background and p['ntnoi'] > 0,
+              'FDT calibration requires positive channel thermal noise and a reachable target')
+    p['ntnoi'] *= -background / (residual - background)
 
 
 class ClosedSimulator(trainer.BinarySimulator):
@@ -157,7 +163,7 @@ def rescore_training(card, work):
     expected = {row['id'] for row in rows}
     if card.family.endswith('_core'):
         expected.difference_update(f'{card.family[0].upper()}-M-{i:02d}' for i in range(3, 9))
-    b.require(scores.keys() == expected,
+    b.require(expected and scores.keys() == expected,
               f'{card.family}: incomplete nominal training coverage: {sorted(expected ^ scores.keys())}')
     b.require(all(math.isfinite(x) and x != trainer.MISSING for s in scores.values() for x in (s.relative, s.objective)),
               'failed or nonfinite training measurement')

@@ -29,6 +29,9 @@ COMMAND_SECONDS = 4
 
 ROOT = Path(__file__).resolve().parents[1]
 ENV = ROOT / "env"
+OCI_MANIFEST = "application/vnd.oci.image.manifest.v1+json"
+OCI_INDEX = "application/vnd.oci.image.index.v1+json"
+DOCKER_INDEX = "application/vnd.docker.distribution.manifest.list.v2+json"
 sys.path.insert(0, str(ENV))
 import check_tools
 import archive_image
@@ -65,27 +68,43 @@ def add_tar_file(archive, name, content):
     member.size = len(content)
     archive.addfile(member, io.BytesIO(content))
 
-def oci_archive(path, corrupt=False, media="application/vnd.oci.image.manifest.v1+json",
-                layer_bytes=b"project test layer"):
-    """A tiny real OCI graph, with a pinned manifest and one or more layers."""
-    blobs = {}
-    def blob(content, media):
-        encoded = content if isinstance(content, bytes) else json.dumps(content).encode()
-        identity = hashlib.sha256(encoded).hexdigest()
-        blobs["blobs/sha256/" + identity] = encoded
-        return {"digest": "sha256:" + identity, "size": len(encoded), "mediaType": media}
-    config = blob(b'{}', "application/vnd.oci.image.config.v1+json")
+def blob_name(descriptor):
+    return "blobs/sha256/" + descriptor["digest"].split(":")[1]
+
+def oci_blob(contents, content, media):
+    encoded = content if isinstance(content, bytes) else json.dumps(content).encode()
+    identity = hashlib.sha256(encoded).hexdigest()
+    descriptor = dict(digest="sha256:" + identity, size=len(encoded), mediaType=media)
+    contents[blob_name(descriptor)] = encoded
+    return descriptor
+
+def oci_manifest(contents, media=OCI_MANIFEST, layer_bytes=b"project test layer"):
+    config = oci_blob(contents, b'{}', "application/vnd.oci.image.config.v1+json")
     payloads = layer_bytes if isinstance(layer_bytes, (list, tuple)) else [layer_bytes]
-    layers = [blob(payload, "application/vnd.oci.image.layer.v1.tar") for payload in payloads]
-    manifest = blob(dict(schemaVersion=2, mediaType=media, config=config, layers=layers), media)
-    if corrupt:
-        blobs["blobs/sha256/" + layers[0]["digest"].split(":")[1]] = b"wrong layer bytes"
-    contents = {"index.json": json.dumps(dict(schemaVersion=2, manifests=[manifest])).encode(),
-                "oci-layout": b'{"imageLayoutVersion":"1.0.0"}', **blobs}
+    layers = [oci_blob(contents, payload, "application/vnd.oci.image.layer.v1.tar") for payload in payloads]
+    return dict(schemaVersion=2, mediaType=media, config=config, layers=layers)
+
+def oci_tar(path, contents):
     with tarfile.open(path, "w") as archive:
         for name, content in contents.items():
-            add_tar_file(archive, name, content)
-    return manifest["digest"].split(":")[1]
+            if isinstance(content, tarfile.TarInfo):
+                archive.addfile(content)
+            else:
+                add_tar_file(archive, name, content)
+
+def oci_contents(contents, root):
+    return {"index.json": json.dumps(dict(schemaVersion=2, manifests=[root])).encode(),
+            "oci-layout": b'{"imageLayoutVersion":"1.0.0"}', **contents}
+
+def oci_archive(path, corrupt=False, media=OCI_MANIFEST, layer_bytes=b"project test layer"):
+    """A tiny real OCI graph, with a pinned manifest and one or more layers."""
+    contents = {}
+    manifest = oci_manifest(contents, media, layer_bytes)
+    root = oci_blob(contents, manifest, media)
+    if corrupt:
+        contents[blob_name(manifest["layers"][0])] = b"wrong layer bytes"
+    oci_tar(path, oci_contents(contents, root))
+    return root["digest"].split(":")[1]
 
 class WorkspaceTest(unittest.TestCase):
     def setUp(self):
@@ -825,6 +844,161 @@ class CacheTests(ToolProject):
         self.assertEqual(index["manifests"][0]["mediaType"], "application/vnd.docker.distribution.manifest.v2+json")
         (directory / "manifest.json").write_text("{}")
         self.assertRaisesRegex(ValueError, "manifest", archive_image.pack_image, directory, packed, item)
+
+class ImageVerificationTests(WorkspaceTest):
+    def setUp(self):
+        super().setUp()
+        self.image = self.root / "image.tar"
+
+    def verify_archive(self, contents, root):
+        oci_tar(self.image, oci_contents(contents, root))
+        lock.verify_image(self.image, root["digest"].split(":")[1])
+
+    def test_layerless_manifest_cannot_pass_with_a_relabelled_root(self):
+        contents = {}
+        document = oci_manifest(contents, layer_bytes=[])
+        root = oci_blob(contents, document, OCI_MANIFEST)
+        for media in ("application/octet-stream", OCI_MANIFEST, OCI_INDEX, None):
+            descriptor = dict(root, mediaType=media)
+            if media is None:
+                del descriptor["mediaType"]
+            with self.subTest(media=media), self.assertRaises(ValueError):
+                self.verify_archive(contents, descriptor)
+
+    def test_pinned_payload_must_be_a_manifest_or_index(self):
+        for payload, media in ((b"opaque bytes", OCI_MANIFEST), ({}, OCI_INDEX),
+                               ({"schemaVersion": 2, "manifests": [], "layers": []}, OCI_INDEX)):
+            with self.subTest(payload=payload, media=media), self.assertRaises(ValueError):
+                contents = {}
+                root = oci_blob(contents, payload, media)
+                self.verify_archive(contents, root)
+
+    def test_config_and_all_layer_blobs_are_verified(self):
+        for failure, message in (("missing config", "missing OCI blob"), ("missing layer", "missing OCI blob"),
+                                 ("corrupt layer", "SHA-256 mismatch"), ("wrong size", "size mismatch")):
+            with self.subTest(failure=failure), self.assertRaisesRegex(ValueError, message):
+                contents = {}
+                document = oci_manifest(contents, layer_bytes=[b"first layer", b"last layer"])
+                layer = document["layers"][-1]
+                if failure == "missing config":
+                    del contents[blob_name(document["config"])]
+                elif failure == "missing layer":
+                    del contents[blob_name(layer)]
+                elif failure == "corrupt layer":
+                    contents[blob_name(layer)] = b"wrong data"
+                else:
+                    layer["size"] += 1
+                self.verify_archive(contents, oci_blob(contents, document, OCI_MANIFEST))
+
+    def test_config_and_layer_media_types_require_valid_names(self):
+        contents = {}
+        document = oci_manifest(contents, layer_bytes=[b"first layer", b"last layer"])
+        for descriptor, extension in ((document["config"], "application/vnd.example.config+json"),
+                                      (document["layers"][0], "application/vnd.example.layer+zstd"),
+                                      (document["layers"][1], "application/x-example-layer")):
+            for value in (" ", "invalid type", "application", "/subtype", "application/",
+                          "application/sub/type", "application/subtype\n", "application/sub(type)",
+                          "application/" + "a" * 128, None):
+                with self.subTest(role=extension, media=value), self.assertRaisesRegex(ValueError, "mediaType"):
+                    descriptor["mediaType"] = value
+                    self.verify_archive(contents, oci_blob(contents, document, OCI_MANIFEST))
+            descriptor["mediaType"] = extension
+        self.verify_archive(contents, oci_blob(contents, document, OCI_MANIFEST))
+
+    def test_layout_requires_a_supported_json_object(self):
+        blobs = {}
+        root = oci_blob(blobs, oci_manifest(blobs), OCI_MANIFEST)
+        expected = root["digest"].split(":")[1]
+        contents = oci_contents(blobs, root)
+        for layout in (b"{", b"[]", b"null", b'{"schemaVersion":2}',
+                       b'{"imageLayoutVersion":1}', b'{"imageLayoutVersion":"2.0.0"}'):
+            with self.subTest(layout=layout), self.assertRaises(ValueError):
+                oci_tar(self.image, contents | {"oci-layout": layout})
+                lock.verify_image(self.image, expected)
+
+    def test_oci_json_rejects_nonstandard_constants(self):
+        for constant in (float("nan"), float("inf"), float("-inf")):
+            blobs = {}
+            manifest = oci_manifest(blobs)
+            root = oci_blob(blobs, manifest, OCI_MANIFEST)
+            contents = oci_contents(blobs, root)
+            annotations = {"example": constant}
+            for member in ("oci-layout", "index.json"):
+                with self.subTest(constant=constant, member=member), self.assertRaises(ValueError):
+                    document = json.loads(contents[member])
+                    document["annotations"] = annotations
+                    oci_tar(self.image, contents | {member: json.dumps(document).encode()})
+                    lock.verify_image(self.image, root["digest"].split(":")[1])
+            index = dict(schemaVersion=2, manifests=[root])
+            for document, media in ((manifest, OCI_MANIFEST), (index, OCI_INDEX)):
+                invalid = oci_blob(blobs, dict(document, annotations=annotations), media)
+                parent = oci_blob(blobs, dict(schemaVersion=2, manifests=[invalid]), OCI_INDEX)
+                for descriptor in (invalid, parent):
+                    with self.subTest(constant=constant, media=media, nested=descriptor is parent):
+                        with self.assertRaises(ValueError):
+                            self.verify_archive(blobs, descriptor)
+
+    def test_indexes_verify_their_child_manifests(self):
+        contents = {}
+        document = oci_manifest(contents)
+        del document["mediaType"]  # The OCI manifest body may omit its media type.
+        child = oci_blob(contents, document, OCI_MANIFEST)
+        inner = oci_blob(contents, dict(schemaVersion=2, manifests=[child]), OCI_INDEX)
+        for media in (OCI_INDEX, DOCKER_INDEX):
+            with self.subTest(media=media):
+                root = oci_blob(contents, dict(schemaVersion=2, mediaType=media, manifests=[inner]), media)
+                self.verify_archive(contents, root)
+        for bad_child in (dict(child, mediaType="application/octet-stream"),
+                          {key: value for key, value in child.items() if key != "mediaType"},
+                          dict(child, size=child["size"] + 1)):
+            with self.subTest(descriptor=bad_child), self.assertRaises(ValueError):
+                root = oci_blob(contents, dict(schemaVersion=2, manifests=[bad_child, child]), OCI_INDEX)
+                self.verify_archive(contents, root)
+        del contents[blob_name(document["layers"][0])]
+        root = oci_blob(contents, dict(schemaVersion=2, manifests=[child]), OCI_INDEX)
+        with self.assertRaisesRegex(ValueError, "missing OCI blob"):
+            self.verify_archive(contents, root)
+
+    def test_required_members_are_regular_and_unique(self):
+        blobs = {}
+        document = oci_manifest(blobs)
+        root = oci_blob(blobs, document, OCI_MANIFEST)
+        expected = root["digest"].split(":")[1]
+        contents = oci_contents(blobs, root)
+        for name in contents:
+            with self.subTest(name=name, member="missing"), self.assertRaisesRegex(ValueError, "missing OCI"):
+                oci_tar(self.image, {key: value for key, value in contents.items() if key != name})
+                lock.verify_image(self.image, expected)
+            for kind in (tarfile.DIRTYPE, tarfile.FIFOTYPE, tarfile.SYMTYPE, tarfile.CHRTYPE):
+                with self.subTest(name=name, member=kind), self.assertRaises(ValueError):
+                    member = tarfile.TarInfo(name)
+                    member.type = kind
+                    oci_tar(self.image, contents | {name: member})
+                    lock.verify_image(self.image, expected)
+        oci_tar(self.image, contents)
+        with tarfile.open(self.image, "a") as archive:
+            add_tar_file(archive, "./index.json", contents["index.json"])
+        with self.assertRaisesRegex(ValueError, "duplicate"):
+            lock.verify_image(self.image, expected)
+
+    def test_lock_requires_a_repository_and_matching_sha256(self):
+        item = self.pinned_input("kind", "image")
+        identity = item["sha256"]
+        lock_path = self.root / "image.lock.json"
+        for reference in (identity, "repo:sha256:" + identity, "@sha256:" + identity,
+                          "repo@sha256:" + "0" * 64, "repo@sha256:" + identity.upper(),
+                          "bad repo@sha256:" + identity, "registry//repo@sha256:" + identity,
+                          "namespace/-repo@sha256:" + identity, None):
+            with self.subTest(reference=reference), self.assertRaises(ValueError):
+                item["image"] = reference
+                write_json(lock_path, self.data)
+                lock.load_lock(lock_path)
+        for repository in ("repo", "namespace/repo", "registry.example:5000/namespace/test_image:V1"):
+            with self.subTest(repository=repository):
+                item["image"] = repository + "@sha256:" + identity
+                write_json(lock_path, self.data)
+                self.assertIn(item, lock.load_lock(lock_path))
+
 
 class RecipeTests(WorkspaceTest):
     def assert_source_hash(self, item, record):

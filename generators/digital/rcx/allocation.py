@@ -3,7 +3,7 @@
 """Place the delivered field solver's net-pair totals on the native wire graph.
 
 Use the overlap midpoint and length for facing parallel sides, and the
-projected overlap midpoint and area for vertical terms. Keep the locations
+projected overlap midpoint and plate charge for vertical terms. Keep the locations
 separate from the field calculation. In particular, redistribute a signed
 plane correction within the pair's positive total, never as a negative
 capacitor in the timing graph.
@@ -24,13 +24,14 @@ def _point(layer, axis, along, across):
     return (layer, along, across) if axis == 0 else (layer, across, along)
 
 
-def lateral_spans(request, pairs):
+def lateral_spans(request, pairs, planes):
     """Find facing intervals of the nearest wire within the model's cutoff."""
+    if not pairs:
+        return {}
     order = request['order']
     shapes = [capacitance.Shape(s['net'], s['layer'], s['rect']) for s in request['shapes']]
     grouped = capacitance.grouped_geometry(shapes, order, ())
     geometry = [shape for layer in grouped.values() for shape in layer]
-    planes = Coefficients()
     spans = defaultdict(list)
 
     def covering(layer, axis, along, across, inward):
@@ -78,31 +79,56 @@ def lateral_spans(request, pairs):
     return spans
 
 
-def cap_spans(request, report):
+def cap_spans(request, report, *, pdk=None, pairs=None):
     """Use the solver's own audited vertical tiles and trace the lateral overlap."""
     terms = defaultdict(dict)
     for row in report['components']:
-        terms[row['a'], row['b']][row['kind']] = row['farads']
-    lateral = lateral_spans(request, {pair for pair, values in terms.items() if values.get('lateral', 0) > 0})
+        pair = row['a'], row['b']
+        if pairs is None or pair in pairs:
+            terms[pair][row['kind']] = row['farads']
+    if not terms:
+        return {}
+    planes = Coefficients(pdk) if pdk is not None else Coefficients()
+    lateral = lateral_spans(request, {pair for pair, values in terms.items() if values.get('lateral', 0) > 0},
+                            planes)
     vertical = defaultdict(list)
     substrate_edges = defaultdict(list)
+    densities = {}
     for tile in report['area_tiles']:
         a, b = tile['a'], tile['b']
+        pair = _pair(a, b)
+        if pair not in terms:
+            continue
         x0, y0, x1, y1 = tile['rect']
         x, y = (x0 + x1) / 2, (y0 + y1) / 2
-        vertical[_pair(a, b)].append(((x1-x0)*(y1-y0),
-                                      {a: (tile['upper'], x, y), b: (tile['lower'], x, y)}))
+        upper, lower = tile['upper'], tile['lower']
+        if (upper, lower) not in densities:
+            _, _, env = planes.environment(upper, lower, 'open')
+            # plates(1) gives F/m for a 1 nm width. Convert to F/nm².
+            densities[upper, lower] = env.plates(1)[0] * 1e-9
+        farads = densities[upper, lower] * (x1 - x0) * (y1 - y0)
+        vertical[pair].append((farads, {a: (upper, x, y), b: (lower, x, y)}))
     for edge in report['substrate_edges']:
         net = edge['net']
+        pair = _pair(net, request['substrate'])
+        if pair not in terms:
+            continue
         span = edge['high'] - edge['low']
         point = _point(edge['layer'], edge['axis'], (edge['high'] + edge['low']) / 2, edge['coordinate'])
-        substrate_edges[_pair(net, request['substrate'])].append((span, {net: point}))
+        substrate_edges[pair].append((span, {net: point}))
 
     result = {}
     for pair, values in terms.items():
         plane = fsum(value for kind, value in values.items() if kind != 'lateral')
+        # A positive fringe term with audited substrate edges has its own
+        # locations. A signed correction stays with the plate allocation.
+        edges = substrate_edges.get(pair)
+        edge_amount = min(plane, max(0.0, values.get('fringe', 0.0))) if edges else 0.0
+        tiles = vertical.get(pair)
+        if not tiles and edges:
+            edge_amount = plane
         sides = ((values.get('lateral', 0.0), lateral.get(pair)),
-                 (plane, vertical.get(pair) or substrate_edges.get(pair)))
+                 (plane - edge_amount, tiles), (edge_amount, edges))
         sites = []
         for amount, spans in sides:
             if amount <= 0:

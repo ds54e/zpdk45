@@ -11,9 +11,10 @@ from env.python_requirement import require_python
 require_python()
 
 import argparse
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import Decimal, InvalidOperation
 from fractions import Fraction
+from functools import cache
 import hashlib
 import json
 import math
@@ -22,9 +23,15 @@ import re
 import shutil
 import subprocess
 from tempfile import TemporaryDirectory
+from types import MappingProxyType
 
 from checks.common import single_thread_env
+from models.corner.generate import wrapper as core_wrapper
+from models.corner.loader import contracts as core_contracts, tt_section, wrapper_grid
+from models.fit import junction_geometry
 from models.fit.config import ROOT, spice_number
+from models.fit.junction_geometry import dimensions
+from models.fit.v40_pipeline import Card, FIXED
 from tools._receipt_io import read_file, stage_output, write_private_file
 from tools.release_closure import open_directory, safe_path
 from tools.strict_io import parse_strict_json
@@ -36,8 +43,11 @@ FAMILIES = {
     for option, vdd in [('core', 1.0), ('hvt', 1.0), ('thkox', 1.8)]
     for polarity in ('n', 'p')
 }
+BODY_GATE_FAMILIES = tuple(family for family in FAMILIES if not family.endswith('_thkox'))
+MIN_CGB_F = -1e-18
 LIB_DIR = ROOT / 'models/lib'
 LIB_NAME = 'zpdk45_v40.lib'
+SHIPPED_V40_SHA256 = 'd57b0dab5ee2e4a050c70506685c2b4efeac51b27ae2b3be247ee8b85bde9c4a'
 NGSPICE_VERSION = '44.2'
 L_SPLIT = 7.2e-7
 TEMPERATURE_C = 27
@@ -119,6 +129,41 @@ class Candidate:
         if self.target_total:
             record.update(target_passed=self.target_passed, target_total=self.target_total)
         return record
+
+
+@cache
+def diffusion_defaults():
+    return MappingProxyType(junction_geometry.apply({}))
+
+
+def library_parameters(params):
+    defaults = diffusion_defaults()
+    geometry = defaults | dict(dmcgt=0, geomod=0, permod=1, xw=0, dwj=0, wlc=0, wwc=0, wwlc=0)
+    # BSIM4 inherits omitted junction-width corrections from the CV and DC widths.
+    inherited_width = dict(dwj=params.get('dwc', params.get('wint', 0)),
+                           wlc=params.get('wl', 0), wwc=params.get('ww', 0), wwlc=params.get('wwl', 0))
+    for key, value in geometry.items():
+        require(params.get(key, inherited_width.get(key, value)) == value,
+                f'{key} conflicts with PCell diffusion geometry')
+    if not params.get('igcmod', 0):
+        defaults = defaults | {'pigcd': 1}
+    for key, value in FIXED.items():
+        if key not in ('igcmod', 'igbmod'):
+            require(params.get(key, value) == value, f'{key} must be {value}')
+    return defaults | params | FIXED
+
+
+def library_bin(candidate, model):
+    # ngspice requires all four bounds when resolving a numbered model.
+    limits = dict(lmin=model.low, lmax=model.high)
+    for key, value in limits.items():
+        require(model.params.get(key, value) == value, f'{key} differs from receipt bin boundary')
+    params = WIDTH_DEFAULTS | library_parameters(model.params) | limits
+    try:
+        Card(candidate.family, params)
+    except ValueError as error:
+        raise Rejected(f'{candidate.family}: {error}') from error
+    return params
 
 
 def physical_box(params, mos_type):
@@ -224,13 +269,17 @@ class Ngspice:
         return result.stdout
 
     def bench(self, candidate, params, length, commands, *, extra=''):
-        deck = (f'ZPDK45 v4.0 {candidate.family} verification\n.temp {TEMPERATURE_C}\n'
+        models = model_block('dut', candidate.mos_type, params)
+        return self.device_bench(models, 'dut', length, commands, extra=extra,
+                                 title=f'ZPDK45 v4.0 {candidate.family} verification')
+
+    def device_bench(self, models, model_name, length, commands, *, title, body=False, extra=''):
+        body_source, body_node = ('vb b 0 0\n', 'b') if body else ('', '0')
+        deck = (f'{title}\n.temp {TEMPERATURE_C}\n'
                 '.options wnflag=1 reltol=1e-9 abstol=1e-20 vntol=1e-11\n'
-                + model_block('dut', candidate.mos_type, params)
-                + 'vg g 0 0\nvd d 0 0\nvs s 0 0\n'
-                + f'm0 d g s 0 dut w=1u l={spice_number(length)}\n' + extra
-                + '.control\nset numdgt=17\n' + '\n'.join(commands)
-                + '\nquit\n.endc\n.end\n')
+                f'{models}vg g 0 0\nvd d 0 0\nvs s 0 0\n{body_source}'
+                f'm0 d g s {body_node} {model_name} w=1u l={spice_number(length)}\n{extra}'
+                '.control\nset numdgt=17\n' + '\n'.join(commands) + '\nquit\n.endc\n.end\n')
         return self.run('-b', deck)
 
 
@@ -240,6 +289,7 @@ def measure(output, names):
         matches = re.findall(rf'(?m)^{re.escape(name)} = ({NUMBER})\s*$', output)
         require(len(matches) == 1 and math.isfinite(float(matches[0])), f'missing or invalid live value {name}')
         values[name] = float(matches[0])
+    require(values, 'at least one measurement is required')
     return values
 
 
@@ -276,11 +326,122 @@ def check_seam(sim, candidate):
     return dict(relative_current_jump=jump, relative_log_slope_jump=slope_jump)
 
 
-def capacitance_drive(excited, observed, suffix=''):
+def capacitance_drive(excited, observed, suffix='', *, terminals='gds'):
     """C_ij senses current at i with unit AC excitation at j."""
     vectors = {f'c{pin}{excited}{suffix}': f'imag(-i(v{pin}))/(2*pi*1e6)' for pin in observed}
-    commands = [f'alter v{pin} acmag={int(pin == excited)}' for pin in 'gds']
+    commands = [f'alter v{pin} acmag={int(pin == excited)}' for pin in terminals]
     return [*commands, 'ac lin 1 1e6 1e6', *publish_vectors(vectors)], vectors
+
+
+def hvt_self_capacitance_sentinel(sim, library=LIB_DIR / 'v40' / LIB_NAME, *, allow_known=True):
+    """Measure direct HVT totals at zero VDS/VBS. Set allow_known=False for a strict gate."""
+    library = Path(library).absolute()
+    library_hash = digest(library.read_bytes())
+    # Project sampling at W=1 um, NF=1. Use the same outer junction geometry
+    # as the guarded symbols, including the gate edge in each perimeter.
+    width = 1e-6
+    end = float(dimensions()['end'])
+    area, perimeter = width * end, 2 * (width + end)
+    area_spice, perimeter_spice = spice_number(area), spice_number(perimeter)
+    junctions = f'ad={area_spice} as={area_spice} pd={perimeter_spice} ps={perimeter_spice}'
+    ports = 'gdsb'
+    gate_biases = (0.45, 0.70)
+    samples, observations = [], []
+    for model, sign in (('nfet_hvt', 1), ('pfet_hvt', -1)):
+        for length_um in (1, 10, 20):
+            commands, names = [], {}
+            for index, vg in enumerate(gate_biases):
+                commands.extend(at_bias(sign * vg, 0))
+                for pin in ports:
+                    drive, vectors = capacitance_drive(pin, pin, index, terminals=ports)
+                    commands.extend(drive)
+                    names.update(vectors)
+            deck = '\n'.join(['ZPDK45 direct HVT self-capacitance sentinel', f'.lib "{library}" tt',
+                              f'.temp {TEMPERATURE_C}', *(f'v{pin} {pin} 0 0' for pin in ports),
+                              f'm0 d g s b {model} w={spice_number(width)} l={length_um}u {junctions}',
+                              '.control', 'set numdgt=17', *commands, 'quit', '.endc', '.end', ''])
+            values = measure(sim.run('-b', deck), names)
+            for index, vg in enumerate(gate_biases):
+                point = dict(model=model, length_um=length_um, vgs_v=sign * vg)
+                self_caps = {f'c{pin}{pin}': values[f'c{pin}{pin}{index}'] for pin in ports}
+                samples.append(dict(point, self_capacitance_f=self_caps))
+                for terminal, value in self_caps.items():
+                    if value > 0:
+                        continue
+                    known = (allow_known and library_hash == SHIPPED_V40_SHA256
+                             and model == 'nfet_hvt' and length_um in (10, 20)
+                             and vg == 0.45 and terminal == 'css' and value < 0)
+                    require(known, f'nonpositive {terminal} for {model} at L={length_um} um, '
+                                   f'VGS={sign * vg:g} V: {value:.6g} F')
+                    observations.append(dict(point, terminal=terminal, value_f=value,
+                                             reason='Known negative source self-capacitance in the shipped '
+                                                    'v4.0 direct HVT card, pending the v7.0 refit.'))
+    return dict(library_sha256=library_hash, width_m=width, junction_area_m2=area,
+                junction_perimeter_m=perimeter, temperature_c=TEMPERATURE_C,
+                frequency_hz=1e6, vds_v=0, vbs_v=0, samples=samples, observations=observations)
+
+
+def body_gate_inputs(library, families):
+    path = str(Path(library).absolute())
+    require(not any(char in path for char in '"\r\n'), 'invalid SPICE library path')
+    families = tuple(families)
+    require(families and all(family in BODY_GATE_FAMILIES for family in families),
+            'body gates require core or high-threshold MOS families')
+    return f'.lib "{path}" tt\n', families
+
+
+def check_strong_inversion_cgb(library, sim, *, families=BODY_GATE_FAMILIES):
+    """Check the selected families in the tt section at W=L=1 um and 1 MHz."""
+    models, families = body_gate_inputs(library, families)
+    results, failures = {}, []
+    for family in families:
+        sign = 1 if FAMILIES[family][0] == 'nmos' else -1
+        commands, names = [], []
+        for drain in (0, 1):
+            commands.extend(at_bias(sign, sign * drain))
+            for terminal in 'gbs':
+                drive, vectors = capacitance_drive(terminal, 'g', drain, terminals='gdsb')
+                commands.extend(drive)
+                names.extend(vectors)
+        output = sim.device_bench(models, family, 1e-6, commands, title='Strong-inversion Cgb', body=True)
+        values = measure(output, names)
+        rows = results[family] = {}
+        for drain in (0, 1):
+            # Mutual capacitances use the opposite sign to the diagonal term.
+            cgg, cgb, cgs = values[f'cgg{drain}'], -values[f'cgb{drain}'], -values[f'cgs{drain}']
+            rows[drain] = dict(cgg_f=cgg, cgb_f=cgb, cgs_f=cgs)
+            if cgb < MIN_CGB_F or cgs > cgg:
+                failures.append(f'{family} |Vds|={drain} V: Cgb={cgb:.6e} F (min {MIN_CGB_F:.0e} F), '
+                                f'Cgs={cgs:.6e} F (max Cgg={cgg:.6e} F)')
+    require(not failures, 'Strong-inversion Cgb gate failed: ' + '; '.join(failures))
+    return results
+
+
+def check_reverse_body_effect(library, sim, *, families=BODY_GATE_FAMILIES, length_m=50e-9):
+    """Check that reverse body bias in the tt section leaves |Ids| non-increasing."""
+    models, families = body_gate_inputs(library, families)
+    require(numeric(length_m) and length_m > 0, 'body-effect length must be finite and positive')
+    results, failures = {}, []
+    for family in families:
+        sign = 1 if FAMILIES[family][0] == 'nmos' else -1
+        commands, names = [], []
+        for state, gate in [('ioff', 0), ('ion', sign)]:
+            commands.extend(at_bias(gate, sign))
+            for label, bias in [('zero', 0), ('reverse', -sign * 0.5)]:
+                name = f'{state}_{label}_a'
+                # The BSIM4 channel current excludes the reverse-biased junction leakage.
+                commands.extend([f'alter vb dc={bias:g}', 'op', *publish_vectors({name: 'abs(@m0[id])'})])
+                names.append(name)
+        output = sim.device_bench(models, family, length_m, commands, title='Reverse body effect', body=True)
+        row = results[family] = measure(output, names)
+        for label in ('Ioff', 'Ion'):
+            baseline, reverse = (row[f'{label.lower()}_{bias}_a'] for bias in ('zero', 'reverse'))
+            if reverse > baseline:
+                ratio = f' ({reverse / baseline:.6g}x)' if baseline else ''
+                failures.append(f'{family} L={length_m * 1e9:g} nm {label}: '
+                                f'{baseline:.6e} A at zero bias -> {reverse:.6e} A at |Vbs|=0.5 V{ratio}')
+    require(not failures, 'Reverse body-effect gate failed: ' + '; '.join(failures))
+    return results
 
 
 def charge_and_capacitance(sim, candidate, model):
@@ -330,7 +491,10 @@ def gummel(sim, candidate, model):
     commands, names = [], []
     for index, vx in enumerate((-0.02, -0.01, 0.01, 0.02)):
         name = f'ids{index}'
-        commands.extend([*at_bias(gate, vx, -vx), 'op', *publish_vectors({name: '-i(vd)'})])
+        # BSIM4 reports the channel current in its intrinsic orientation.
+        # Gate tunneling also contributes to the terminal current.
+        sign = -1 if vx < 0 else 1
+        commands.extend([*at_bias(gate, vx, -vx), 'op', *publish_vectors({name: f'{sign}*@m0[id]'})])
         names.append(name)
     currents = measure(sim.bench(candidate, model.params, model.bench_length, commands), names)
     residual = max(relative_error(currents[a], -currents[b], 1e-18)
@@ -433,6 +597,7 @@ def default_ledger(sim, candidate, model):
 
 
 def verify_candidate(sim, candidate):
+    require(candidate.bins, 'candidate has no model bins')
     limits, ledger = [], []
     if len(candidate.bins) == 2:
         seam = check_seam(sim, candidate)
@@ -469,24 +634,41 @@ def assert_hoisted_lib(library):
     require(depth == 0, 'unclosed .subckt')
 
 
-def emit_library(winners):
-    sections = ['* ZPDK45 v4.0 predictive BSIM4 models\n.lib tt\n.options wnflag=1\n']
+def library_models(winners):
+    require(winners, 'no candidate model families')
     for family, candidate in sorted(winners.items()):
+        require(candidate.bins, 'candidate has no model bins')
         for index, model in enumerate(candidate.bins, 1):
-            # ngspice requires all four bounds when resolving a numbered model.
-            params = WIDTH_DEFAULTS | model.params | dict(lmin=model.low, lmax=model.high)
-            sections.append(model_block(f'{family}.{index}', candidate.mos_type, params))
-    # Preserve the thick-oxide instance wrappers, with their models now at library scope.
-    legacy = (LIB_DIR / 'zpdk45_thkox.lib').read_text()
-    wrappers = re.findall(r'(?ims)^\.subckt\b.*?^\.ends[^\n]*\n', legacy)
-    require(len(wrappers) == 2, 'missing thick-oxide wrappers')
-    sections.extend(re.sub(r'(?m)^\.model[^\n]*\n(?:\+[^\n]*\n)+', '', wrapper) for wrapper in wrappers)
+            yield model_block(f'{family}.{index}', candidate.mos_type, library_bin(candidate, model))
+
+
+def library_wrappers():
+    hvt = tt_section(LIB_DIR / 'zpdk45_hvt_x.lib')
+    grid = wrapper_grid(hvt)
+    for contract in core_contracts(ROOT).values():
+        yield core_wrapper(contract, grid, 0)
+    for option, source in [('hvt', hvt), ('thkox', tt_section(LIB_DIR / 'zpdk45_thkox.lib'))]:
+        for polarity in 'np':
+            family = f'{polarity}fet_{option}'
+            wrappers = re.findall(rf'(?ms)^\.subckt {family}_x\b.*?^\.ends {family}_x\s*?\n', source)
+            require(len(wrappers) == 1, f'missing or duplicate {family}_x wrapper')
+            wrapper = re.sub(r'(?m)^\.model[^\n]*\n(?:\+[^\n]*\n)+', '', wrappers[0])
+            if option == 'hvt':
+                wrapper, count = re.subn(rf'(?m)^(M1 d g s b )zpdk45_{family}\b',
+                                         rf'\g<1>{family}', wrapper)
+                require(count == 1, f'missing {family}_x model instance')
+            yield wrapper
+
+
+def emit_library(winners):
+    sections = ['* ZPDK45 v4.0 predictive BSIM4 models\n.lib tt\n.options wnflag=1\n',
+                *library_models(winners), *library_wrappers()]
     library = ''.join([*sections, '.endl tt\n'])
     assert_hoisted_lib(library)
     return library.encode()
 
 
-def package(candidate_dir, out):
+def package(candidate_dir, out, *, qualify_body_bias=False):
     out = safe_path(out)
     require(not out.is_relative_to(LIB_DIR), 'select a staging directory outside models/lib')
     candidate_dir = safe_path(candidate_dir)
@@ -509,7 +691,19 @@ def package(candidate_dir, out):
                                                            row.max_rel_err, row.card_sha256, row.seed,
                                                            row.bin_mode, row.bins[0].low, row.bins[-1].high)):
                     try:
+                        card = replace(card, bins=tuple(replace(model, params=library_bin(card, model))
+                                                        for model in card.bins))
+                        body_gates = None
+                        if qualify_body_bias and family in BODY_GATE_FAMILIES:
+                            library = Path(scratch) / 'candidate.lib'
+                            library.write_text(''.join(['.lib tt\n', *library_models({family: card}),
+                                                        '.endl tt\n']))
+                            cgb = check_strong_inversion_cgb(library, sim, families=(family,))
+                            reverse = check_reverse_body_effect(library, sim, families=(family,))
+                            body_gates = dict(strong_inversion_cgb=cgb[family], reverse_body_effect=reverse[family])
                         limits[family], ledger[family] = verify_candidate(sim, card)
+                        if body_gates is not None:
+                            limits[family]['body_bias'] = body_gates
                     except Rejected as error:
                         rejected.append(f'seed {card.seed}: {error}')
                     else:
@@ -533,9 +727,11 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('candidates', type=Path, help='directory of v4.0 candidate JSON receipts')
     parser.add_argument('--out', required=True, type=Path, help='new staging directory for the handoff')
+    parser.add_argument('--qualify-body-bias', action='store_true',
+                        help='apply the release 7.0 core and high-threshold body-bias gates')
     args = parser.parse_args(argv)
     try:
-        package(args.candidates, args.out)
+        package(args.candidates, args.out, qualify_body_bias=args.qualify_body_bias)
     except (OSError, ValueError, OverflowError, subprocess.TimeoutExpired) as error:
         parser.exit(2, f'{parser.prog}: {error}\n')
     return 0

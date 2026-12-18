@@ -62,10 +62,19 @@ conditions is unverified.
 
 Banked IO has predictive post-layout timing characterization at 25 °C using
 typical thick-oxide transistor models and the typical, low and high
-wire RC corners. Build Liberty views from the source tree with
+wire RC corners. Starting with release 6.0, Liberty names the combined pad
+and boundary-shifter timing cells `IO_IN_IO_COMPOSITE`, `IO_OUT_IO_COMPOSITE`
+and `IO_BIDIR_IO_COMPOSITE`. Each timing cell has four supply pins. `PAD`
+uses `VDDIO` and `VSSIO`, and `A`, `OE` and `Y`, where present, use `VDDC`
+and `VSSC`. The physical and Verilog views use the local pad names in the
+table above. `IO_UP` and `IO_DOWN` share their names across views. For release
+6.0 and later, the Liberty generator checks the supply pins and signal
+domains before writing the timing library.
+
+Build Liberty views from the source tree with
 [`generators/io/liberty_v16.py`](liberty_v16.py) and
-[`tools/io_v16_pex_plan.py`](../../tools/io_v16_pex_plan.py). Verify closure with
-[`tools/banked_io_closure.py`](../../tools/banked_io_closure.py), which
+[`tools/io_v16_pex_plan.py`](../../tools/io_v16_pex_plan.py). The release 1.6
+closure check uses [`tools/banked_io_closure.py`](../../tools/banked_io_closure.py), which
 uses synthetic analytic timing by default. Real extracted/STA timing needs
 `--liberty`, `--characterization`, `--extracted` and `--sta`.
 

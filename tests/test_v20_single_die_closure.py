@@ -6,13 +6,18 @@ from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from io import StringIO
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
+from klayout import db
+
+from examples.mixed.single_die.assemble import TOP as DIE_TOP
 from generators.top.description import ROTATIONS
+from generators.top.v20_floorplan import TOP as FLOORPLAN_TOP
 from tools import single_die_closure as closure
 
 
@@ -24,6 +29,30 @@ def load_tests(loader, tests, pattern):
 FLOOR, LVS = 'floorplan/result.json', 'die_lvs/result.json'
 GRID, LDO = 'power_ir/result.json', 'ldo_coupled/result.json'
 LOAD = ('trunks', 'VDDC', 'loads', 'core_load')
+OPENROAD_PIN = 'sources/openroad-orfs-26Q2.json'
+ROUTING_CHOICES = 'generators/digital/flow/choices.py'
+RAMP_CHECK = 'checks/digital/ramp/check.py'
+PEX_INPUTS = (
+    'generators/pex/corners.py',
+    'generators/pex/extract.py',
+    'generators/pex/layout_ports.py',
+    'generators/pex/layout_rc.py',
+    'generators/pex/rules.json',
+    'generators/pex/coefficients.py',
+    'generators/pex/field_solver.py',
+    'generators/pex/qualification.json.gz',
+    'generators/pex/section_store.py',
+)
+
+
+def gds(top, *, empty=False):
+    layout = db.Layout()
+    cell = layout.create_cell(top)
+    if not empty:
+        cell.shapes(layout.layer(1, 0)).insert(db.Box(0, 0, 100, 100))
+    options = db.SaveLayoutOptions()
+    options.format = 'GDS2'
+    return layout.write_bytes(options)
 
 
 class ClosureTests(unittest.TestCase):
@@ -35,14 +64,21 @@ class ClosureTests(unittest.TestCase):
         (self.pdk/'kit').write_bytes(b'test kit')
         (self.root/'env').mkdir()
         (self.root/'env/tools.lock.json').write_bytes(b'{}\n')
+        source_root = Path(__file__).resolve().parents[1]
+        for name in closure.checkout_inputs(source_root) | {OPENROAD_PIN, ROUTING_CHOICES, RAMP_CHECK, *PEX_INPUTS}:
+            target = self.root/name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source_root/name, target)
         self.inputs = closure.input_digests(self.pdk)
         self.handoff = self.root/'handoff'
         for stage in ('floorplan', 'die_lvs', 'power_ir', 'ldo_coupled'):
             (self.handoff/stage).mkdir(parents=True)
         # These small synthetic receipts exercise sealing and verification in isolation.
-        for name in ('floorplan/floorplan.gds', 'die_lvs/top.gds', 'die_lvs/top.cdl'):
-            (self.handoff/name).write_bytes(name.encode('ascii'))
-        (self.handoff/'die_lvs/reference.cdl').write_bytes(b'.SUBCKT top VDDC VSSC\nR1 VDDC VSSC 1000\n.ENDS top\n')
+        for name, top in (('floorplan/floorplan.gds', FLOORPLAN_TOP), ('die_lvs/top.gds', DIE_TOP)):
+            (self.handoff/name).write_bytes(gds(top))
+        cdl = f'.SUBCKT {DIE_TOP} VDDC VSSC\nRload VDDC VSSC 1000\n.ENDS {DIE_TOP}\n'
+        for name in ('top.cdl', 'reference.cdl'):
+            (self.handoff/'die_lvs'/name).write_text(cdl)
         floor_controls = dict(macro_halo_overlap='sram and controller: placement halo overlap',
                               power_domain_short='Power domain short: VDDIO and VDD_ANALOG',
                               insufficient_decoupling='LDO decoupling requires Cout >= 200 pF',
@@ -143,6 +179,87 @@ class ClosureTests(unittest.TestCase):
 
     def verify(self):
         return closure.verify(self.pdk, self.handoff)
+
+    def test_artifact_format_is_checked_with_refreshed_digests(self):
+        for name, raw, message in (
+                ('floorplan/floorplan.gds', b'NOT_A_GDS_FILE\n', 'invalid GDSII'),
+                ('die_lvs/top.gds', b'\x00\x06\x00\x02\x00\x00', 'invalid GDSII'),
+                ('die_lvs/top.gds', gds(FLOORPLAN_TOP), 'nonempty GDSII top cell'),
+                ('die_lvs/top.gds', gds(DIE_TOP, empty=True), 'nonempty GDSII top cell'),
+                ('die_lvs/top.cdl', b'NOT_A_CDL_FILE\n', 'invalid CDL'),
+                ('die_lvs/reference.cdl', b'.subckt OTHER A B\nRload A B 1000\n.ends OTHER\n', 'CDL subcircuit'),
+                ('die_lvs/reference.cdl', f'.subckt {DIE_TOP} A B\n'.encode(), 'invalid CDL')):
+            with self.subTest(name=name, diagnostic=message, raw=raw[:32]):
+                path = self.handoff/name
+                placement = 'die_lvs/placement.json'
+                saved = {relative: (self.handoff/relative).read_bytes()
+                         for relative in (name, FLOOR, LVS, placement, closure.MANIFEST)}
+                try:
+                    path.write_bytes(raw)
+                    digest = closure.sha256_file(path)
+                    if name.startswith('floorplan/'):
+                        floor = closure.parse_json(self.handoff/FLOOR)
+                        floor['gds_sha256'] = digest
+                        self.write_json(FLOOR, floor)
+                    else:
+                        lvs = closure.parse_json(self.handoff/LVS)
+                        lvs['sha256'][closure.PHYSICAL_DIGESTS[path.name]] = digest
+                        if path.name in ('top.gds', 'top.cdl'):
+                            placed = closure.parse_json(self.handoff/placement)
+                            placed['sha256'][path.name] = digest
+                            self.write_json(placement, placed)
+                            lvs['sha256']['placement_json'] = closure.sha256_file(self.handoff/placement)
+                        self.write_json(LVS, lvs)
+                    self.refresh_manifest()
+                    with self.assertRaisesRegex(closure.ClosureError, f'{name}: .*{message}'):
+                        self.verify()
+                finally:
+                    for relative, old in saved.items():
+                        (self.handoff/relative).write_bytes(old)
+        self.assertEqual(self.verify(), self.summary)
+
+    def test_analog_droop_cannot_be_negative(self):
+        report = closure.parse_json(self.handoff/LDO)
+        case = report['cases'][0]
+        for point in case['ac']:
+            op = point['operating_point']
+            op['vout_v'] = op['load_v'] - .006
+        case['maximum_analog_drop_v'] = 0
+        self.write_json(LDO, report)
+        self.refresh_manifest()
+        self.assertEqual(self.verify(), self.summary)
+        self.reject_edit(LDO, 'analog droop failed', ('cases', 0, 'maximum_analog_drop_v'), -.005)
+
+    def test_checkout_input_drift_invalidates_live_verify(self):
+        tech = (path.relative_to(self.root) for path in (self.root/'tech').glob('*.json'))
+        names = ('examples/mixed/single_die/pin_plan.toml', 'examples/mixed/single_die/reference.cdl',
+                 'checks/examples/ldo/spec.json', OPENROAD_PIN, ROUTING_CHOICES, *tech, RAMP_CHECK, *PEX_INPUTS)
+        for name in names:
+            with self.subTest(name=name):
+                path = self.root/name
+                original = path.read_bytes()
+                changed = original + b'\n'
+                if name == OPENROAD_PIN:
+                    record = closure.parse_json(path)
+                    record['sha256'] = '0' * 64
+                    changed = closure.canonical_json(record)
+                if name == ROUTING_CHOICES:
+                    changed = original.replace(b'HOLD_MARGIN_NS = 0.025', b'HOLD_MARGIN_NS = 0.026')
+                    self.assertNotEqual(changed, original)
+                if name == RAMP_CHECK:
+                    changed = original.replace(b'HOLD_NETS = tuple(first for _, first, _ in SYNCHRONIZERS)',
+                                               b'HOLD_NETS = tuple(first for _, first, _ in SYNCHRONIZERS[:1])')
+                    self.assertNotEqual(changed, original)
+                try:
+                    path.write_bytes(changed)
+                    changed_inputs = closure.input_digests(self.pdk)
+                    self.assertEqual(changed_inputs['pdk_sha256'], self.inputs['pdk_sha256'])
+                    self.assertNotEqual(changed_inputs['checkout_inputs_sha256'], self.inputs['checkout_inputs_sha256'])
+                    with self.assertRaisesRegex(closure.ClosureError, 'checkout_inputs_sha256 mismatch'):
+                        self.verify()
+                finally:
+                    path.write_bytes(original)
+                self.assertEqual(self.verify(), self.summary)
 
     def verify_refreshed_manifest(self, diagnostic):
         self.refresh_manifest()
@@ -487,7 +604,8 @@ class ClosureTests(unittest.TestCase):
 
     def staged_fixture(self, pdk, directory_fd, scratch):
         self.assertEqual(pdk, self.pdk)
-        self.assertTrue(scratch.is_relative_to(self.pdk.parent))
+        self.assertTrue(scratch.is_relative_to(self.root))
+        self.assertNotEqual(scratch.parent, self.pdk.parent)
         self.assertNotIn('OMP_THREAD_LIMIT', os.environ)
         self.assertNotIn('OMP_NUM_THREADS', os.environ)
         files = self.read_files()
@@ -496,7 +614,9 @@ class ClosureTests(unittest.TestCase):
 
     def assert_clean_scratch(self):
         self.assertEqual(list(self.root.glob('.v20-closure-*')), [])
+        self.assertEqual(list(self.root.glob('v20-closure-work-*')), [])
         self.assertEqual(list(self.pdk.parent.glob('v20-closure-work-*')), [])
+        self.assertFalse((self.root/'.v20-single-die-closure.lock').exists())
 
     def intercept_publication_lock(self, action):
         lock = closure.output_lock
@@ -517,6 +637,32 @@ class ClosureTests(unittest.TestCase):
         self.assertEqual(closure.verify(self.pdk, self.out), self.summary)
         self.assert_clean_scratch()
 
+    def test_run_with_read_only_pdk_parent_leaves_only_the_handoff(self):
+        from checks.top import v20_ldo_ir_signoff, v20_power_ir_check
+
+        parent = self.root/'output'
+        self.pdk.parent.chmod(0o555)
+        self.addCleanup(self.pdk.parent.chmod, 0o755)
+        out = parent/'published'
+
+        def stages(pdk, directory_fd, scratch):
+            self.assertEqual(scratch.parent, parent)
+            with closure.electrical_work_directories(pdk, scratch):
+                with v20_power_ir_check.TemporaryDirectory(dir=pdk.parent) as grid_work:
+                    self.assertEqual(Path(grid_work).parent, scratch)
+                ldo_work = Path(v20_ldo_ir_signoff.mkdtemp(prefix='v20-ldo-ir-', dir=pdk.parent))
+                self.assertEqual(ldo_work.parent, scratch)
+                case_work = Path(v20_ldo_ir_signoff.mkdtemp(prefix='case-', dir=ldo_work))
+                self.assertEqual(case_work.parent, ldo_work)
+            return self.staged_fixture(pdk, directory_fd, scratch)
+
+        with self.stages(stages):
+            self.assertEqual(closure.run(self.pdk, out), self.summary)
+        self.assertEqual(closure.verify(self.pdk, out), self.summary)
+        self.assertEqual(list(parent.iterdir()), [out])
+        self.assertEqual(list(self.pdk.parent.iterdir()), [self.pdk])
+        self.assert_clean_scratch()
+
     def test_rehash_under_lock_before_publication(self):
         def tamper():
             stage, = self.root.glob('.v20-closure-*')
@@ -526,8 +672,9 @@ class ClosureTests(unittest.TestCase):
         self.assertFalse(self.out.exists())
         self.assert_clean_scratch()
 
-    def test_pdk_and_tool_lock_drift_prevent_publication(self):
-        for input_file in (self.pdk/'kit', self.root/'env/tools.lock.json'):
+    def test_input_drift_prevents_publication(self):
+        for input_file in (self.pdk/'kit', self.root/'env/tools.lock.json',
+                           self.root/'examples/mixed/single_die/pin_plan.toml'):
             with self.subTest(input_file=input_file):
                 original = input_file.read_bytes()
                 def drift(pdk, directory, scratch):
@@ -581,6 +728,73 @@ class ClosureTests(unittest.TestCase):
         self.assertEqual(closure.verify(self.pdk, moved/'published'), self.summary)
         self.assertEqual(list(alternate.iterdir()), [])
         self.assertEqual(list(moved.glob('.v20-closure-*')), [])
+
+    def test_sram_cdl_rejects_case_collisions(self):
+        from generators.sram.install import _cdl_definitions
+
+        for raw, diagnostic in (
+            (b'.subckt CELL A\n.ends CELL\n.subckt cell B\n.ends cell', 'duplicate subcircuit'),
+            (b'.subckt CELL A a\n.ends CELL', 'duplicate terminal'),
+            (b'.subckt CELL A\nM0 A A A A nmos\nm0 A A A A nmos\n.ends CELL', 'duplicate instance m0'),
+        ):
+            with self.subTest(diagnostic=diagnostic):
+                self.assertRaisesRegex(ValueError, diagnostic, _cdl_definitions, raw)
+
+    def test_sram_cdl_requires_complete_positive_junction_geometry(self):
+        from generators.sram.install import _read_mos_parameters
+
+        device = {'parameters': {'W': {'unit': 'nm', 'type': 'number'}}}
+        for junction in ('', 'as=1e-13 AD=1e-13 PS=1u PD=1u'):
+            with self.subTest(junction=junction):
+                self.assertEqual(_read_mos_parameters(device, f'W=100n {junction}'.split()), {'W': 100})
+        for junction, diagnostic in (
+            ('AS=1e-13', 'must be supplied together'),
+            ('AS=0 AD=0 PS=0 PD=0', 'AS must be positive'),
+            ('AS=1e-13 AD=1e-13 PS=1u PD=0', 'PD must be positive'),
+            ('AS=1e-13 AD=-1e-13 PS=1u PD=1u', 'AD must be positive'),
+        ):
+            with self.subTest(junction=junction):
+                self.assertRaisesRegex(ValueError, diagnostic, _read_mos_parameters, device, junction.split())
+
+    def test_ring_and_port_bindings_reject_pad_instance_collisions(self):
+        from generators.top.description import pad_ports, ring
+
+        pad = {'instance': 'feed', 'cell': 'IO_VDD', 'side': 'north', 'slot': 0}
+        other = dict(pad, instance='feed2', slot=1)
+        self.assertEqual(pad_ports([pad, other]), {'feed.VDD': 'VDD', 'feed2.VDD': 'VDD'})
+        self.assertIn('feed', [placement.instance for placement in ring((40, 40), [pad, other], 10)])
+        for pads, diagnostic in (
+            ([pad, dict(other, instance='feed')], 'Duplicate pad instance'),
+            ([pad, dict(other, instance='FEED')], 'Duplicate pad instance'),
+            ([dict(pad, instance='CORNER_NORTH')], 'reserved corner or filler instance name'),
+            ([dict(pad, instance='FILL_NORTH_1')], 'reserved corner or filler instance name'),
+        ):
+            with self.subTest(pads=pads):
+                self.assertRaisesRegex(ValueError, diagnostic, pad_ports, pads)
+                with self.assertRaisesRegex(ValueError, diagnostic):
+                    list(ring((40, 40), pads, 10))
+
+    def test_block_bounds_reject_inverted_and_zero_area_rectangles(self):
+        from generators.top.description import block_bounds
+
+        boxes = {}
+        for bounds in ((25, 12, 15, 20), (12, 25, 20, 15), (15, 12, 15, 20), (12, 15, 20, 15)):
+            with self.subTest(bounds=bounds):
+                self.assertRaisesRegex(ValueError, 'positive width and height',
+                                       block_bounds, boxes, 'block', bounds, (40, 40), 10)
+        self.assertEqual(boxes, {})
+
+    def test_floorplan_audit_rejects_case_colliding_placements(self):
+        from dataclasses import replace
+        from generators.top.v20_floorplan import audit, default_floorplan
+
+        plan = default_floorplan()
+        self.assertTrue(audit(plan))
+        # A corner has no bus endpoints or power bindings to rename.
+        north, *sides = plan.pad_ring.sides
+        corner, *pads = north
+        ring = replace(plan.pad_ring, sides=((replace(corner, instance='SHIFT_START'), *pads), *sides))
+        self.assertRaisesRegex(ValueError, 'placement: duplicate SHIFT_START', audit, replace(plan, pad_ring=ring))
 
 
 class LiveClosureTests(unittest.TestCase):

@@ -19,7 +19,7 @@ check-gates reads a JSON object containing three evidence groups.
   setup_hold contains setup_bound_ps, hold_bound_ps, and a nonempty spice_points
       list of rows with setup_ps, hold_ps, and boolean spice_pass.
 
-Width is 100 * (late - early) / abs(SIS SPICE delay), once per derate
+Width is 100 * (late - early) / SIS SPICE delay, once per derate
 interval. The p95 is the nearest-rank percentile. The sequential failure
 region includes the lower-left boundaries except at the exact setup/hold
 corner. The STA-safe quadrant includes the upper-right boundaries and the
@@ -87,6 +87,8 @@ def _json(raw, label):
         for key, value in pairs:
             if key in result:
                 raise ValueError(f'duplicate JSON key {key!r}')
+            if key == 'holdout_touched' and value is True:
+                raise ValueError('holdout_touched')
             result[key] = value
         return result
 
@@ -112,7 +114,7 @@ def _fields(value, label, *names):
                          f'unexpected {sorted(value.keys() - required)}')
 
 
-def _number(value, label):
+def _number(value, label, *, positive=False):
     if type(value) not in (int, float, Decimal):
         raise ValueError(f'{label}: expected a number')
     number = Decimal(str(value))
@@ -121,6 +123,8 @@ def _number(value, label):
     approximate = float(number)
     if not math.isfinite(approximate) or (number and not approximate):
         raise ValueError(f'{label}: expected a finite, representable number')
+    if positive and number <= 0:
+        raise ValueError(f'{label}: expected a positive number')
     return number
 
 
@@ -128,8 +132,8 @@ def _grid_axis(values, label, maximum):
     if not isinstance(values, list) or len(values) != 7:
         raise ValueError(f'{label}: expected seven grid points')
     axis = [_number(value, label) for value in values]
-    if axis[0] < 0 or any(left >= right for left, right in zip(axis, axis[1:])):
-        raise ValueError(f'{label}: grid points must be nonnegative and strictly increasing')
+    if axis[0] <= 0 or any(left >= right for left, right in zip(axis, axis[1:])):
+        raise ValueError(f'{label}: grid points must be positive and strictly increasing')
     if axis[-1] != maximum:
         raise ValueError(f'{label}: final point must match the declared maximum')
 
@@ -149,6 +153,9 @@ def _check_grid(grid):
 
 def _manifest(inputs):
     inputs = Path(inputs)
+    base = inputs.parent.resolve()
+    if any(part.casefold() == 'holdout' for part in (*inputs.absolute().parts, *base.parts)):
+        raise ValueError(f'{inputs}: holdout path refused')
     sources = _json(_read_file(inputs), inputs)
     _fields(sources, 'frozen inputs', *INPUT_DIGESTS)
     payload = {'parasitic_ownership': PARASITIC_OWNERSHIP}
@@ -161,14 +168,20 @@ def _manifest(inputs):
         name = source['path']
         if not isinstance(name, str) or not name.strip():
             raise ValueError(f'{role}: expected an input file path')
-        path = inputs.parent / name
+        relative = Path(name)
+        if relative.is_absolute() or not relative.parts or '..' in relative.parts:
+            raise ValueError(f'{role}: expected a relative input path without parent traversal')
+        if any('holdout' in part.casefold() for part in relative.parts):
+            raise ValueError(f'{role}: holdout path refused')
+        path = base / relative
         raw = _read_file(path)
         actual = sha256(raw).hexdigest()
         if actual != expected.lower():
             raise ValueError(f'{role}: SHA-256 mismatch')
         if role == 'grid_7x7_spec_sha256':
             _check_grid(_json(raw, role))
-        elif role in ('tech_schema_sha256', 'variation_json_sha256') or path.suffix.lower() == '.json':
+        elif (role in ('tech_schema_sha256', 'rcx_2p5d_rules_sha256', 'variation_json_sha256')
+              or path.suffix.lower() == '.json'):
             _json(raw, role)
         payload[role] = actual
     return canonical_json(dict(payload, manifest_sha256=sha256(canonical_json(payload)).hexdigest()))
@@ -214,12 +227,12 @@ def _gate1(paths, floor_ps, max_r_ratio):
             raise ValueError('nominal paths require unique, nonempty path_id values')
         ratio = _number(row['r_wire_over_r_drv'], 'r_wire_over_r_drv')
         transition = _number(row['transition_ps'], 'transition_ps')
-        sta = _number(row['t_sta_nominal_ps'], 't_sta_nominal_ps')
-        spice = _number(row['t_spice_sis_ps'], 't_spice_sis_ps')
+        sta = _number(row['t_sta_nominal_ps'], 't_sta_nominal_ps', positive=True)
+        spice = _number(row['t_spice_sis_ps'], 't_spice_sis_ps', positive=True)
         reference = Fraction(spice)
-        references[path] = reference
+        references[path] = spice
         error = abs(Fraction(sta) - reference)
-        limit = max(Fraction(GATE1_REL_TOL) * abs(reference), floor_ps)
+        limit = max(Fraction(GATE1_REL_TOL) * reference, floor_ps)
         checks = (
             (0 <= ratio <= max_r_ratio, 'resistance_ratio'),
             (0 <= transition <= MAX_TRANSITION_PS, 'transition'),
@@ -261,19 +274,17 @@ def _gate2(paths, sequential, references, max_p95_width_pct):
         if not isinstance(path, str) or path not in references or path in seen:
             raise ValueError('derate paths require unique path_id values matching nominal paths')
         seen.add(path)
-        early = _number(row['t_sta_early_ps'], 't_sta_early_ps')
-        late = _number(row['t_sta_late_ps'], 't_sta_late_ps')
+        early = _number(row['t_sta_early_ps'], 't_sta_early_ps', positive=True)
+        late = _number(row['t_sta_late_ps'], 't_sta_late_ps', positive=True)
         if early > late:
             raise ValueError(f'{path}: t_sta_early_ps exceeds t_sta_late_ps')
-        reference = abs(references[path])
-        if not reference:
-            raise ValueError(f'{path}: interval width needs a nonzero t_spice_sis_ps')
-        widths.append(100 * (Fraction(late) - Fraction(early)) / reference)
+        reference = _number(references[path], f'{path}: t_spice_sis_ps', positive=True)
+        widths.append(100 * (Fraction(late) - Fraction(early)) / Fraction(reference))
         points = _rows(row['spice_points'], 'derate path spice_points')
         point_count += len(points)
         for index, point in enumerate(points):
             _fields(point, 'MIS/history point', 't_spice_mis_ps')
-            spice = _number(point['t_spice_mis_ps'], 't_spice_mis_ps')
+            spice = _number(point['t_spice_mis_ps'], 't_spice_mis_ps', positive=True)
             if not early <= spice <= late:
                 timing_violations.append({'path_id': path, 'point_index': index,
                                           'reason': 'early' if spice < early else 'late'})

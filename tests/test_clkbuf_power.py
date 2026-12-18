@@ -46,7 +46,7 @@ class ClockBufferPower(unittest.TestCase):
                        for key in product(CORNERS, clkbuf.VIEWS)}
         values = {edge: tuple(tuple((100*i+j+offset)*1e-16 for j in range(len(GRID.loads_ff)))
                               for i in range(len(GRID.slews_ps)))
-                  for edge, offset in (('rise', 10), ('fall', -40))}
+                  for edge, offset in (('rise', 10), ('fall', -4))}
         cls.table = tables.Table('Y', 'A', '', GRID.slews_ps, GRID.loads_ff, values)
         cls.leakage = (('!A', 2e-9), ('A', 4e-9))
         cls.cells = {c: {MASTER: ((cls.table,), cls.leakage)} for c in CORNERS}

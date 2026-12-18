@@ -238,8 +238,14 @@ class ThreadLimitTests(unittest.TestCase):
         # Use fixed simulator bytes so the baseline binding is independent of the local build.
         binary = Mock(spec=Path)
         binary.read_bytes.return_value = b'ngspice fixture'
-        actual = record.binding(ROOT/'liberty', binary, inventory.plan())
-        self.assertEqual(record.identity(actual), 'e4cb51d5532a2e64c4f2e4bc40e1da6f3da4e0741456d7f3f541b5d7f2ab2aa8')
+        expected = {
+            (5, 5): 'e4cb51d5532a2e64c4f2e4bc40e1da6f3da4e0741456d7f3f541b5d7f2ab2aa8',
+            (6, 0): '70ea0436db673300900dd951be4c34cb8a040f97a32d1657d02a48becd468348',
+        }
+        for version, digest in expected.items():
+            with self.subTest(version=version), patch.object(record, 'kit_version', return_value=version):
+                actual = record.binding(ROOT/'liberty', binary, inventory.plan())
+                self.assertEqual(record.identity(actual), digest)
 
     def test_all_unexempt_simulator_launchers_have_a_cap(self):
         files = sorted(path for directory in ('checks', 'generators') for path in (ROOT/directory).rglob('*.py'))

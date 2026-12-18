@@ -9,8 +9,9 @@ from fractions import Fraction
 from typing import TYPE_CHECKING
 
 from generators.digital.stdcells.junction import decimal
-from generators.digital.stdcells.lef import difference
-from generators.pcells.tapvia import Inputs
+from generators.digital.stdcells.lef import antenna_lines, cdl_antenna_areas, difference, mos_antenna_areas
+from generators.klayout.release import kit_version
+from generators.pcells.tapvia import Inputs, ROOT
 from generators.sram.contract import load_contract
 
 if TYPE_CHECKING:
@@ -294,12 +295,32 @@ def _obstruction_groups(layer, occupied, exposed, inputs, *, preserve_runs=False
                 if preserve_runs else groups)
 
 
-def generate(gds_path, *, outline_layer, contract=None):
+def pin_antenna_areas(contract, cdl, selected, *, root=ROOT, definitions=None):
+    if selected < (6, 0):
+        return {}
+    signal_pins = [pin for port in contract.data['ports_in_order']
+                   if port['role'] not in ('primary_power', 'primary_ground')
+                   for pin in contract.port_bits[port['name']]]
+    master = contract.data['master']
+    if definitions is None:
+        return cdl_antenna_areas(cdl, master, signal_pins, root=root)
+    from generators.sram.install import _bound_mos_cards, _cdl_number
+
+    return mos_antenna_areas(_bound_mos_cards(definitions, master), signal_pins, _cdl_number)
+
+
+def generate(gds_path, *, outline_layer, contract=None, cdl=None, selected=None):
     """Return a one-macro LEF in its drawn orientation (DEF N)."""
     contract = load_contract() if contract is None else contract
     inputs = Inputs()
     physical = read_layout(gds_path, outline_layer=outline_layer, contract=contract, inputs=inputs)
     pins = _accesses(physical, contract)
+    selected = kit_version() if selected is None else selected
+    if selected >= (6, 0) and cdl is None:
+        from generators.sram.core.schematic import render
+
+        cdl = render(contract)
+    areas = pin_antenna_areas(contract, cdl, selected)
     uses = {'primary_power': 'POWER', 'primary_ground': 'GROUND'}
     units = 1000 / inputs.dbu_nm
     if units.denominator != 1:
@@ -325,7 +346,10 @@ def generate(gds_path, *, outline_layer, contract=None):
     for port in contract.data['ports_in_order']:
         for pin in contract.port_bits[port['name']]:
             out += [f'  PIN {pin}', f'    DIRECTION {port["direction"].upper()} ;',
-                    f'    USE {uses.get(port["role"], "SIGNAL")} ;', '    PORT']
+                    f'    USE {uses.get(port["role"], "SIGNAL")} ;']
+            if pin in areas:
+                out += antenna_lines(areas[pin], next(iter(pins[pin])))
+            out.append('    PORT')
             for layer, boxes in pins[pin].items():
                 out += [f'      LAYER {layer} ;', *map(rect, sorted(set(boxes)))]
                 exposed[layer].extend(boxes)

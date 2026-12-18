@@ -4,6 +4,7 @@
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 from itertools import combinations
+import math
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -117,12 +118,382 @@ class RequalificationGateTests(unittest.TestCase):
     def test_healthy_candidate_and_inclusive_margin(self):
         self.assert_reasons()
         self.audit['t_vsat_zero_c'] = 150
-        self.assert_reasons(baseline=self.samples[27].copy())
+        self.assert_reasons(baseline=self.samples[27].copy())  # legacy audit without an AT field
+        with patch.dict(self.audit, at_eff_m_s=1000):
+            self.assert_reasons('vsat_margin_insufficient')
+            self.audit['t_vsat_zero_c'] = 150.5
+            self.assert_reasons()
         self.audit['t_vsat_zero_c'] = None
         self.assert_reasons('vsat_margin_insufficient')
-        for at in (0, -1000):
-            with self.subTest(at=at), patch.dict(self.audit, at_eff_m_s=at):
-                self.assert_reasons()
+        with patch.dict(self.audit, at_eff_m_s=0):
+            self.assert_reasons()
+
+    def test_negative_at_checks_the_cold_end(self):
+        # at < 0 puts the Vsat zero below Tnom: it must lie below -40 C with the same 25 C margin.
+        for at, zero, reasons in ((-1000, -66, ()), (-1000, -65, ('vsat_margin_insufficient',)), (-1000, -64, ('vsat_margin_insufficient',)),
+                                  (-6e5, -13.0, ('vsat_margin_insufficient',)), (-6e5, None, ('vsat_margin_insufficient',))):
+            with self.subTest(at=at, zero=zero), patch.dict(self.audit, at_eff_m_s=at, t_vsat_zero_c=zero):
+                self.assert_reasons(*reasons)
+        with TemporaryDirectory() as work:
+            text = '.lib tt\n.model test nmos (vsat=80000 at={})\n.endl tt\n'
+            for at, expected in ((-6e5, 27 - 80000 * 300.15 / 6e5), (6e5, 27 + 80000 * 300.15 / 6e5)):
+                audit = audit_probe_library(work, text.format(at), length_nm=50)
+                self.assertAlmostEqual(audit['t_vsat_zero_c'], expected)
+            audit = audit_probe_library(work, text.format(-6e5), length_nm=50)
+            self.assertLess(audit['t_vsat_zero_c'], 27)
+        self.assertTrue(diagnostics.vsat_margin_ok(0, None))
+        self.assertFalse(diagnostics.vsat_margin_ok(float('nan'), 200))
+        from tools import temp_autofit
+        for at, zero, expected in ((-6e5, -13.0, False), (-1e3, -70.0, True), (-1e3, -65.0, False), (1e3, 200.0, True), (1e3, 150.0, False), (1e3, 100.0, False),
+                                   (0.0, None, True)):
+            with self.subTest(at=at, zero=zero):
+                self.assertIs(temp_autofit._vsat_margin_ok(dict(at_eff_m_s=at, t_vsat_zero_c=zero), 150.0), expected)
+
+    def test_vsat_margin_boundaries_use_the_signed_root(self):
+        from tools import temp_autofit
+        hot, cold = 150.0, -65.0
+        cases = ((1e3, hot, False), (1e3, math.nextafter(hot, 0), False), (1e3, math.nextafter(hot, 1e9), True),
+                 (-1e3, cold, False), (-1e3, math.nextafter(cold, 0), False), (-1e3, math.nextafter(cold, -1e9), True),
+                 (-1e3, -64.99999999999999, False), (1e3, 149.99999999999997, False), (-1e3, math.inf, False),
+                 (1e3, math.nan, False), (0.0, None, True), (None, 150.0, True), (None, 149.0, False),
+                 (-261000.0, -65.0, False), (300150.0, 150.0, False))
+        for at, zero, expected in cases:
+            with self.subTest(at=at, zero=zero), patch.dict(self.audit, at_eff_m_s=at, t_vsat_zero_c=zero):
+                self.assertIs(diagnostics.vsat_margin_ok(at, zero), expected)
+                self.assertIs(temp_autofit._vsat_margin_ok(self.audit, 150.0), expected)
+                self.assertEqual(self.gate()['status'], 'pass' if expected else 'fail')
+                shortfall = diagnostics.vsat_shortfall_c(at, zero)
+                self.assertEqual(shortfall is None or shortfall < 0 or (shortfall == 0 and at is None), expected)
+
+    def test_exact_strict_limits_fail_gate_staging_and_scoring_on_real_cards(self):
+        from tools import temp_autofit
+        from tests.test_v21_temp_autofit import passing_samples, target_spec
+        targets = temp_autofit.validate_target_spec(target_spec())['targets']
+        text = '.lib tt\n.model test nmos (vsat={} at={})\n.endl tt\n'
+        with TemporaryDirectory() as work:
+            for vsat, at, root, message in ((80000, -261000, -65.0, 'cold margin'), (123000, 300150, 150.0, 'below 150 C')):
+                audit = audit_probe_library(work, text.format(vsat, at), length_nm=50)
+                with self.subTest(at=at):
+                    # The float64 guard may step the reported zero one ulp toward Tnom; it never passes a limit.
+                    self.assertAlmostEqual(audit['t_vsat_zero_c'], root, delta=1e-12)
+                    self.assertFalse(diagnostics.vsat_margin_ok(at, root))
+                    self.assertFalse(temp_autofit._vsat_margin_ok(audit, 150.0))
+                    with patch.object(temp_autofit, '_write_synced'), patch.object(temp_autofit, '_render_candidate'), \
+                            patch.object(temp_autofit, '_audit_candidate', return_value=audit):
+                        with self.assertRaisesRegex(ValueError, message) as caught:
+                            temp_autofit._stage_candidate(None, b'', 'test', {}, 50)
+                    self.assertEqual(('150 C' in str(caught.exception)) and 'cold' not in str(caught.exception), at > 0)
+                    _, _, (metric,) = temp_autofit._target_metrics(passing_samples((125,)), (125,), targets, audit)
+                    self.assertIn('vsat_zero_min_c', metric['failed_targets'])
+            for vsat, at in ((80000, -260999), (123000, 300149)):
+                audit = audit_probe_library(work, text.format(vsat, at), length_nm=50)
+                self.assertTrue(temp_autofit._vsat_margin_ok(audit, 150.0))
+                with patch.object(temp_autofit, '_write_synced'), patch.object(temp_autofit, '_render_candidate'), \
+                        patch.object(temp_autofit, '_audit_candidate', return_value=audit):
+                    temp_autofit._stage_candidate(None, b'', 'test', {}, 50)
+                _, _, (metric,) = temp_autofit._target_metrics(passing_samples((125,)), (125,), targets, audit)
+                self.assertNotIn('vsat_zero_min_c', metric['failed_targets'])
+
+    def test_tiny_finite_at_saturates_the_root_instead_of_failing(self):
+        from tools import temp_autofit
+        from tests.test_v21_temp_autofit import passing_samples, target_spec
+        targets = temp_autofit.validate_target_spec(target_spec())['targets']
+        text = '.lib tt\n.model test nmos (vsat={} at={})\n.endl tt\n'
+        with TemporaryDirectory() as work:
+            for at in (-1e-305, 1e-305, -5e-324, 5e-324):
+                audit = audit_probe_library(work, text.format(80000, at), length_nm=50)
+                with self.subTest(at=at):
+                    self.assertTrue(math.isfinite(audit['t_vsat_zero_c']))
+                    self.assertEqual(math.copysign(1.0, audit['t_vsat_zero_c']), math.copysign(1.0, at))
+                    self.assertTrue(diagnostics.vsat_margin_ok(at, audit['t_vsat_zero_c']))
+                    self.assertTrue(temp_autofit._vsat_margin_ok(audit, 150.0))
+                    with patch.dict(self.audit, at_eff_m_s=at, t_vsat_zero_c=audit['t_vsat_zero_c']):
+                        self.assert_reasons()
+                    with patch.object(temp_autofit, '_write_synced'), patch.object(temp_autofit, '_render_candidate'), \
+                            patch.object(temp_autofit, '_audit_candidate', return_value=audit):
+                        temp_autofit._stage_candidate(None, b'', 'test', {}, 50)
+                    _, _, (metric,) = temp_autofit._target_metrics(passing_samples((125,)), (125,), targets, audit)
+                    self.assertNotIn('vsat_zero_min_c', metric['failed_targets'])
+            # Genuinely bad cards stay rejected: non-positive Vsat, and a root exactly on a limit.
+            self.assertFalse(diagnostics.vsat_margin_ok(1e-305, math.inf))
+            self.assertFalse(diagnostics.vsat_margin_ok(-1e-305, -math.inf))
+            for value in ('nan', 'inf'):
+                with self.assertRaises(ValueError):
+                    audit_probe_library(work, text.format(80000, value), length_nm=50)
+            audit = audit_probe_library(work, text.format(-80000, -1e-305), length_nm=50)
+            self.assertLess(audit['vsat_eff_m_s'], 0)
+            with patch.dict(self.audit, vsat_eff_m_s=audit['vsat_eff_m_s'], at_eff_m_s=-1e-305, t_vsat_zero_c=audit['t_vsat_zero_c']):
+                self.assert_reasons('vsat_margin_insufficient')
+            audit = audit_probe_library(work, text.format(80000, 0), length_nm=50)
+            self.assertIsNone(audit['t_vsat_zero_c'])
+
+    def test_intermediate_product_overflow_keeps_the_representable_root(self):
+        from tools import temp_autofit
+        from tests.test_v21_temp_autofit import passing_samples, target_spec
+        targets = temp_autofit.validate_target_spec(target_spec())['targets']
+        text = '.lib tt\n.model test nmos (vsat={} at={})\n.endl tt\n'
+        with TemporaryDirectory() as work:
+            # Scaling Vsat and AT together keeps the root: -23.025 / 77.025 C fail, exact -65 / 150 C fail, huge margins pass.
+            cases = ((1e306, -6e306, False), (1e306, 6e306, False), (3e307, -1.6e308, False), (3e307, 1.6e308, False),
+                     (8e305, -2.61e306, False), (1.23e306, 3.0015e306, False),
+                     (1e306, -1e300, True), (1e306, 1e300, True), (1e305, -1e-300, True),
+                     # Roots exactly on a margin at other scales (the decimal root is exactly -65 / 150 C) must fail,
+                     # while a genuinely adjacent root keeps the strict contract.
+                     (40188.8, -131115.96, False), (65581.017, 160033.67685, False),
+                     (1.2e307, -3.915e307, False), (5.166e307, 1.26063e308, False),
+                     (5.992e305, -1.95489e306, False), (7.0848e305, 1.728864e306, False),
+                     (80000, -261000, False), (123000, 300150, False),
+                     (80000, -260999, True), (123000, 300149, True))
+            for vsat, at, ok in cases:
+                audit = audit_probe_library(work, text.format(vsat, at), length_nm=50)
+                with self.subTest(vsat=vsat, at=at):
+                    self.assertTrue(math.isfinite(audit['t_vsat_zero_c']))
+                    self.assertEqual(diagnostics.vsat_margin_ok(at, audit['t_vsat_zero_c']), ok)
+                    self.assertEqual(temp_autofit._vsat_margin_ok(audit, 150.0), ok)
+                    with patch.dict(self.audit, at_eff_m_s=at, vsat_eff_m_s=vsat, t_vsat_zero_c=audit['t_vsat_zero_c']):
+                        self.assert_reasons(*(() if ok else ('vsat_margin_insufficient',)))
+                    _, _, (metric,) = temp_autofit._target_metrics(passing_samples((125,)), (125,), targets, audit)
+                    self.assertEqual('vsat_zero_min_c' not in metric['failed_targets'], ok)
+                    with patch.object(temp_autofit, '_write_synced'), patch.object(temp_autofit, '_render_candidate'), \
+                            patch.object(temp_autofit, '_audit_candidate', return_value=audit):
+                        if ok: temp_autofit._stage_candidate(None, b'', 'test', {}, 50)
+                        else:
+                            with self.assertRaises(ValueError): temp_autofit._stage_candidate(None, b'', 'test', {}, 50)
+            exact = {(8e305, -2.61e306): -65.0, (1.23e306, 3.0015e306): 150.0, (40188.8, -131115.96): -65.0,
+                     (65581.017, 160033.67685): 150.0, (1.2e307, -3.915e307): -65.0, (5.166e307, 1.26063e308): 150.0,
+                     (5.992e305, -1.95489e306): -65.0, (7.0848e305, 1.728864e306): 150.0}
+            for (vsat, at), root in exact.items():
+                self.assertAlmostEqual(audit_probe_library(work, text.format(vsat, at), length_nm=50)['t_vsat_zero_c'], root, delta=1e-12)
+
+    def test_tiny_finite_at_publishes_a_candidate_library(self):
+        from tools import temp_autofit
+        for at in (-1e-305, 1e-305):
+            with self.subTest(at=at), TemporaryDirectory() as work:
+                candidate = temp_autofit.emit_candidate_library('nfet_hvt', {'kt1': -0.5, 'at': at}, out=work, length_nm=50)
+                audit = diagnostics.audit_model_temperature_params(candidate, 'nfet_hvt', length_nm=50)
+                self.assertTrue(math.isfinite(audit['t_vsat_zero_c']))
+
+    def test_binned_cancellation_decimal_length_and_float64_zero_fail_closed(self):
+        from tools import temp_autofit
+        from tests.test_v21_temp_autofit import passing_samples, target_spec
+        targets = temp_autofit.validate_target_spec(target_spec())['targets']
+        def deck(vsat, lvsat, at=None):
+            lines = ['.lib tt', '.model dut nmos (', '+ level=54', '+ version=4.8', '+ tnom=27', '+ kt1=-0.2', '+ ute=-1.5',
+                     '+ binunit=1', f'+ vsat={vsat}'] + ([] if lvsat is None else [f'+ lvsat={lvsat}'])
+            return '\n'.join(lines + ([] if at is None else [f'+ at={at!r}']) + ['+ )', '.endl tt', ''])
+        # (length nm, Vsat, LVSAT, AT, passes): cancellation of Vsat against the length bin term (simulator Vsat <= 0
+        # at an operating end), the deck's decimal length 180.8 nm (roots exactly -65 / 150 C), and a float64 Vsat
+        # that is already 0 at the 150 C limit although the decimal root lies just beyond it.
+        cases = ((50, '-99999.9999999999782', '5000', -7.10513775e-11, False),
+                 (50, '-99999.9999999999782', '5000', 5.31441197561e-11, False),
+                 (50, '400000', '-19999.9999999999958', -2.7e-10, False),
+                 (50, '400000', '-19999.9999999999958', 2e-10, False),
+                 (180.8, '480000', '-72320', -261000.0, False), (180.8, '523000', '-72320', 300150.0, False),
+                 (50, '123000.000000000016', None, 300150.0, False),
+                 (180.8, '480000', '-72320', -260999.0, True), (180.8, '523000', '-72320', 300149.0, True))
+        with TemporaryDirectory() as work:
+            for length, vsat, lvsat, at, ok in cases:
+                audit = audit_probe_library(work, deck(vsat, lvsat, at), length_nm=length, model='dut')
+                source = Path(work) / 'source.lib'
+                source.write_text(deck(vsat, lvsat), encoding='utf-8')
+                with self.subTest(length=length, vsat=vsat, lvsat=lvsat, at=at):
+                    zero = audit['t_vsat_zero_c']
+                    self.assertEqual(diagnostics.vsat_margin_ok(at, zero), ok)
+                    self.assertEqual(temp_autofit._vsat_margin_ok(audit, 150.0), ok)
+                    if not ok: self.assertTrue(zero >= -65.0 if at < 0 else zero <= 150.0)
+                    with patch.dict(self.audit, at_eff_m_s=at, vsat_eff_m_s=audit['vsat_eff_m_s'], t_vsat_zero_c=zero):
+                        self.assert_reasons(*(() if ok else ('vsat_margin_insufficient',)))
+                    _, _, (metric,) = temp_autofit._target_metrics(passing_samples((125,)), (125,), targets, audit)
+                    self.assertEqual('vsat_zero_min_c' not in metric['failed_targets'], ok)
+                    with patch.object(temp_autofit, '_shipped_library', return_value=(source, {'spice_model': 'dut'})):
+                        if ok: self.assertTrue(temp_autofit.emit_candidate_library(
+                            'nfet_hvt', {'at': at}, out=Path(work) / f'out{at}', length_nm=length).is_file())
+                        else:
+                            with self.assertRaises(ValueError):
+                                temp_autofit.emit_candidate_library('nfet_hvt', {'at': at}, out=Path(work) / f'out{at}', length_nm=length)
+            # The exact decimal length makes the roots land on the limits themselves.
+            for vsat, at, root in (('480000', -261000, -65.0), ('523000', 300150, 150.0)):
+                audit = audit_probe_library(work, deck(vsat, '-72320', at), length_nm=180.8, model='dut')
+                self.assertLessEqual(abs(audit['t_vsat_zero_c'] - root), 1e-12)
+
+    def test_ngspice_number_evaluation_matches_the_simulator_bit_for_bit(self):
+        # Values read back from the pinned ngspice 44.2: digits accumulate as `(10 * m + char) - 48` and the scale is
+        # applied once as pow(10, exponent), which differs from float() by an ulp and underflows long exponents to zero.
+        for literal, expected in (('-19999.9999999999958', -20000.0), ('19999.9999999999958', 20000.0),
+                                  ('1.00000000000000000000e-305', 0.0), ('4.509e-8', 4.5089999999999995e-08),
+                                  ('0.1234567890123456789', 0.12345678901234568), ('50n', 5.000000000000000435e-08),
+                                  ('400000', 400000.0), ('100000.00000000008', 100000.00000000007),
+                                  ('2.5MEG', 2.5e6), ('1k', 1000.0), ('5.', 5.0), ('+.5', 0.5)):
+            with self.subTest(literal=literal):
+                self.assertEqual(diagnostics._ngspice_eval(literal), expected)
+        for literal in ('', '-', 'e5', '1_0', '1e', '1x'):
+            with self.subTest(literal=literal), self.assertRaises(ValueError):
+                diagnostics._ngspice_eval(literal)
+
+    def test_simulator_literal_rounding_cancellation_fails_closed(self):
+        from tools import temp_autofit
+        def deck(vsat, lvsat, at):
+            return '\n'.join(['.lib tt', '.model dut nmos (', '+ level=54', '+ version=4.8', '+ tnom=27', '+ kt1=-0.2', '+ ute=-1.5',
+                              '+ binunit=1', f'+ vsat={vsat}', f'+ lvsat={lvsat}', f'+ at={at!r}', '+ )', '.endl tt', ''])
+        long_vsat = '72940.892396054386428508007547739211309208570152652305152873798827938425811865321485690549236733'
+        long_lvsat = '-4061.154490695444604171570388938999045329301060890352197608178238641335128359038361070871'
+        # (length nm, Vsat, LVSAT, AT, nominal Vsat positive, card passes). The pinned simulator parses every literal
+        # with its own rounding: `l=45.09n` and long decimal spellings land an ulp from float(), so a cancelling card is
+        # not positive there while a card a few ulps above zero can still be fine. The margin cases are nominally
+        # positive and must fail on the root alone; the last three 45.09 nm rows must pass.
+        cases = ((45.09, '100000.00000000002', '-4509', 0.0, False, False), (45.09, '100000.00000000003', '-4509', -7e-11, True, False),
+                 (45.09, '100000.00000000003', '-4509', 5e-11, True, False), (45.09, '180000.000000000015', '-4509', -261000.0, True, False),
+                 (45.09, '223000.000000000050', '-4509', 300150.0, True, False), (45.09, '100000', '-4509', 0.0, False, False),
+                 (45.09, '100000.00000000008', '-4509', 0.0, True, True), (45.09, '180000.00000000014', '-4509', -261000.0, True, True),
+                 (45.09, '223000.00000000015', '-4509', 300150.0, True, True), (45.09, '200000', '-4509', 0.0, True, True),
+                 (45.09, '200000', '-4509', -100.0, True, True), (50, '-99999.9999999999782', '5000', 0.0, False, False),
+                 (55.67733485688931, long_vsat, long_lvsat, 0.0, False, False), (55.67733485688931, long_vsat, long_lvsat, -1e-12, False, False),
+                 (55.67733485688931, long_vsat, long_lvsat, 1e-12, False, False), (45.09, '1.00000000000000000000e-305', '0', 0.0, False, False),
+                 (80, '128385.00000000012112345678901234567890123456789012', '-10270.8', 0.0, False, False),
+                 (80, '128385.00000000012112345678901234567890123456789012', '-10270.8', -1e-11, False, False),
+                 (80, '128385.00000000012112345678901234567890123456789012', '-10270.8', 1e-11, False, False),
+                 (50, '618640.0000000008471234567890123456789012345678901234567', '0', -2018313.0, True, False),
+                 (50, '100737.00000000013012345678901234567890123456789012345678901234567890123456789012345', '0', 245822.85, True, False),
+                 (50, '100000', '0', 0.0, True, True), (50, '80000', '0', -260999.0, True, True), (50, '123000', '0', 300149.0, True, True))
+        with TemporaryDirectory() as work:
+            for index, (length, vsat, lvsat, at, nominal, ok) in enumerate(cases):
+                audit = audit_probe_library(work, deck(vsat, lvsat, at), length_nm=length, model='dut')
+                source = Path(work) / 'source.lib'
+                source.write_text(deck(vsat, lvsat, 0.0), encoding='utf-8')
+                with self.subTest(length=length, vsat=vsat[:30], lvsat=lvsat[:12], at=at):
+                    if at == 0: self.assertIsNone(audit['t_vsat_zero_c'])
+                    self.assertEqual(audit['vsat_eff_m_s'] > 0, nominal)
+                    self.assertEqual(diagnostics.vsat_margin_ok(at, audit['t_vsat_zero_c']) and audit['vsat_eff_m_s'] > 0, ok)
+                    with patch.dict(self.audit, at_eff_m_s=at, vsat_eff_m_s=audit['vsat_eff_m_s'], t_vsat_zero_c=audit['t_vsat_zero_c']):
+                        self.assert_reasons(*(() if ok else ('vsat_margin_insufficient',)))
+                    with patch.object(temp_autofit, '_shipped_library', return_value=(source, {'spice_model': 'dut'})):
+                        if ok: self.assertTrue(temp_autofit.emit_candidate_library(
+                            'nfet_hvt', {'at': at}, out=Path(work) / f'out{index}', length_nm=length).is_file())
+                        else:
+                            with self.assertRaises(ValueError):
+                                temp_autofit.emit_candidate_library('nfet_hvt', {'at': at}, out=Path(work) / f'out{index}', length_nm=length)
+
+    def test_wrapped_exponent_literals_fail_closed_in_audit_and_publication(self):
+        from tools import temp_autofit
+        from tests.test_v21_temp_autofit import passing_samples
+        def deck(key, literal):
+            fields = dict(vsat='100000', lvsat='0', at='0')
+            fields[key] = literal
+            return '\n'.join(['.lib tt', '.model dut nmos (', '+ level=54', '+ version=4.8', '+ tnom=27', '+ kt1=-0.2',
+                              '+ ute=-1.5', '+ binunit=1', *(f'+ {name}={value}' for name, value in fields.items() if name != 'at' or value != '0'),
+                              *([f'+ {key}={literal}'] if key not in fields else []), '+ )', '.endl tt', ''])
+        # ngspice reads the exponent digits into a 32-bit int, so these wrap to small exponents (100000, -600000 ...)
+        # while float() reads zero. Every one must be refused, for the AT, LVSAT and unsupported LAT terms alike.
+        wrapped = (('at', '1e-4294967291'), ('at', '-1e-4294967291'), ('at', '-600000e-4294967296'), ('at', '600000e-4294967296'),
+                   ('at', '-60000e-4294967295'), ('lvsat', '-1e-4294967291'), ('lvsat', '-5001e-4294967296'),
+                   ('lat', '-30000e-4294967296'), ('at', '1e1000001'), ('at', '1e-' + '9' * 5000))
+        controls = (('at', '-600000e-400'), ('at', '1e-400'), ('at', '-1e-305'), ('at', '0'), ('lvsat', '-1e-400'))
+        samples = passing_samples(diagnostics.REQUIRED_TEMPERATURES)
+        with TemporaryDirectory() as work:
+            for index, (key, literal) in enumerate(wrapped + controls):
+                ok = index >= len(wrapped)
+                source = Path(work) / 'source.lib'
+                source.write_text(deck(key, literal), encoding='utf-8')
+                params = {'kt1': -0.2} if key == 'at' else {'at': 0.0}
+                with self.subTest(key=key, literal=literal[:30]):
+                    with patch.object(temp_autofit, '_shipped_library', return_value=(source, {'spice_model': 'dut'})):
+                        if not ok:
+                            with self.assertRaises(ValueError):
+                                diagnostics.audit_model_temperature_params(source, 'dut', length_nm=50)
+                            with self.assertRaises(ValueError):
+                                temp_autofit.emit_candidate_library('nfet_hvt', params, out=Path(work) / f'out{index}', length_nm=50)
+                            continue
+                        audit = diagnostics.audit_model_temperature_params(source, 'dut', length_nm=50)
+                        self.assertEqual(audit['unsupported_vsat_params'], {})
+                        self.assertTrue(temp_autofit._vsat_margin_ok(audit, 150.0))
+                        gate = diagnostics.evaluate_requalification_gate('dut', audit, samples, supply_v=1.0)
+                        self.assertNotIn('vsat_margin_insufficient', gate['reasons'])
+                        self.assertTrue(temp_autofit.emit_candidate_library(
+                            'nfet_hvt', params, out=Path(work) / f'out{index}', length_nm=50).is_file())
+
+    @staticmethod
+    def write_vsat_deck(path, **fields):
+        fields = dict(dict(tnom='27', vsat='100000', lvsat='0', at='0'), **fields)
+        lines = ['.lib tt', '.model dut nmos (', '+ level=54', '+ version=4.8', '+ kt1=-0.2', '+ ute=-1.5', '+ binunit=1']
+        path.write_text('\n'.join(lines + [f'+ {key}={value}' for key, value in fields.items()] + ['+ )', '.endl tt', '']),
+                        encoding='utf-8')
+        return path
+
+    def test_nonpositive_nominal_kelvin_and_raw_exponent_bound_fail_closed(self):
+        from tools import temp_autofit
+        from tests.test_v21_temp_autofit import passing_samples
+        samples = passing_samples(diagnostics.REQUIRED_TEMPERATURES)
+        with TemporaryDirectory() as work:
+            source = Path(work) / 'source.lib'
+            with patch.object(temp_autofit, '_shipped_library', return_value=(source, {'spice_model': 'dut'})):
+                for tnom in ('-300', '-273.15', '-273.15000000000001', '-1e9'):
+                    with self.subTest(tnom=tnom):
+                        self.write_vsat_deck(source, tnom=tnom, at='-100000')
+                        with self.assertRaises(ValueError):
+                            diagnostics.audit_model_temperature_params(source, 'dut', length_nm=50)
+                        with self.assertRaises(ValueError):
+                            temp_autofit.emit_candidate_library('nfet_hvt', {'kt1': -0.2}, out=Path(work) / 'out', length_nm=50)
+                # 27 C passes with a negative AT; a nominal just above absolute zero is audited, and its Vsat zero is far below 150 C.
+                self.write_vsat_deck(source, at='-100000')
+                audit = diagnostics.audit_model_temperature_params(source, 'dut', length_nm=50)
+                self.assertEqual(diagnostics.evaluate_requalification_gate('dut', audit, samples, supply_v=1.0)['status'], 'pass')
+                self.assertTrue(temp_autofit.emit_candidate_library('nfet_hvt', {'kt1': -0.2}, out=Path(work) / 'ok', length_nm=50).is_file())
+                self.write_vsat_deck(source, tnom='-273.14', at='100000')
+                audit = diagnostics.audit_model_temperature_params(source, 'dut', length_nm=50)
+                self.assertFalse(temp_autofit._vsat_margin_ok(audit, 150.0))
+        # The raw exponent counts before the fractional digits are subtracted: 0.000...0e1000001 is refused, e1000000 is not.
+        mantissa = '0.' + '0' * 1_000_000
+        with self.assertRaises(ValueError):
+            diagnostics._ngspice_eval(mantissa + 'e1000001')
+        with self.assertRaises(ValueError):
+            diagnostics._ngspice_eval('1e1000001')
+        self.assertEqual(diagnostics._ngspice_eval(mantissa + 'e1000000'), 0.0)
+        with TemporaryDirectory() as work:
+            source = Path(work) / 'source.lib'
+            self.write_vsat_deck(source, at=mantissa + 'e1000001')
+            with self.assertRaises(ValueError):
+                diagnostics.audit_model_temperature_params(source, 'dut', length_nm=50)
+            self.write_vsat_deck(source, at=mantissa + 'e1000000')
+            self.assertIsNone(diagnostics.audit_model_temperature_params(source, 'dut', length_nm=50)['t_vsat_zero_c'])
+
+    def test_subnormal_coefficients_use_the_first_float64_zero(self):
+        from tools import temp_autofit
+        from tests.test_v21_temp_autofit import passing_samples
+        samples = passing_samples(diagnostics.REQUIRED_TEMPERATURES)
+        # Decaying subnormal AT, VSAT and LVSAT lose whole units at every step, so the float64 zero sits far inside the
+        # analytical one (177.0 C -> 102.0 C, 150.0 C -> 139.6 C, -65.0 C -> -48.0 C).
+        rejected = ((400, '3e-323', '-1e-323', '1e-323', 102.0375), (50, '1e-323', '0', '2e-323', 139.55625),
+                    (50, '1e-323', '0', '-3e-323', -48.0375))
+        controls = ((50, '100000', '0', '-3e-323'), (50, '100000', '0', '2e-323'), (50, '100000', '0', '0'),
+                    (50, '80000', '0', '-260999'), (50, '123000', '0', '300149'))
+        with TemporaryDirectory() as work:
+            source = Path(work) / 'source.lib'
+            with patch.object(temp_autofit, '_shipped_library', return_value=(source, {'spice_model': 'dut'})):
+                for index, (length, vsat, lvsat, at, expected) in enumerate(rejected):
+                    with self.subTest(vsat=vsat, at=at):
+                        self.write_vsat_deck(source, vsat=vsat, lvsat=lvsat, at=at)
+                        audit = diagnostics.audit_model_temperature_params(source, 'dut', length_nm=length)
+                        self.assertAlmostEqual(audit['t_vsat_zero_c'], expected, places=6)
+                        # Exactly the first float at which the simulator's Vsat(T) is not positive.
+                        vsat_sim = diagnostics._ngspice_eval(vsat) + diagnostics._ngspice_eval(lvsat) * (1e-6 / diagnostics._ngspice_eval(f'{length}n'))
+                        at_sim, kelvin = diagnostics._ngspice_eval(at), 300.15
+                        def gone(temperature):
+                            return not vsat_sim - at_sim * ((temperature + 273.15) / kelvin - 1.0) > 0
+                        zero = audit['t_vsat_zero_c']
+                        self.assertTrue(gone(zero))
+                        self.assertFalse(gone(math.nextafter(zero, 27.0)))
+                        self.assertFalse(diagnostics.evaluate_requalification_gate('dut', audit, samples, supply_v=1.0)['status'] == 'pass')
+                        self.assertFalse(temp_autofit._vsat_margin_ok(audit, 150.0))
+                        with self.assertRaises(ValueError):
+                            temp_autofit.emit_candidate_library('nfet_hvt', {'kt1': -0.21}, out=Path(work) / f'out{index}', length_nm=length)
+                for index, (length, vsat, lvsat, at) in enumerate(controls):
+                    with self.subTest(vsat=vsat, at=at):
+                        self.write_vsat_deck(source, vsat=vsat, lvsat=lvsat, at=at)
+                        audit = diagnostics.audit_model_temperature_params(source, 'dut', length_nm=length)
+                        self.assertEqual(diagnostics.evaluate_requalification_gate('dut', audit, samples, supply_v=1.0)['status'], 'pass')
+                        self.assertTrue(temp_autofit._vsat_margin_ok(audit, 150.0))
+                        self.assertTrue(temp_autofit.emit_candidate_library(
+                            'nfet_hvt', {'kt1': -0.21}, out=Path(work) / f'ok{index}', length_nm=length).is_file())
 
     def test_explicit_coefficients_must_be_finite(self):
         for field in ('kt1', 'ute'):
@@ -277,6 +648,24 @@ class RequalificationGateTests(unittest.TestCase):
         baseline = dict(ion_a=measured['ion_a'] / 1.01, ioff_a=measured['ioff_a'] / 1.20,
                         vth_v=measured['vth_v'] - 0.005)
         self.assert_reasons(baseline=baseline)
+
+
+class HvtSupplyLimitTests(unittest.TestCase):
+    def test_hvt_max_v_equals_nominal(self):
+        matrix = qualification.load_matrix()
+        for device in ('nfet_hvt', 'pfet_hvt'):
+            with self.subTest(device=device):
+                row = matrix['devices'][device]
+                self.assertEqual((row['nominal_v'], row['max_v']), (1.0, 1.0))
+                for bad in (1.1, 0.9, True):
+                    mutated = json.loads(json.dumps(matrix))
+                    mutated['devices'][device]['max_v'] = bad
+                    with self.assertRaisesRegex(qualification.QualificationError, 'supply limits'):
+                        qualification.qualification_row(mutated, device)
+        for device, temp, vdd in (('nfet_hvt', 27, 1.1), ('nfet_hvt', 27, 0.01),
+                                  ('nfet_thkox', 26.0, 1.8), ('nfet_thkox', 25, 0.01)):
+            with self.subTest(device=device, temp=temp, vdd=vdd), self.assertRaises(qualification.QualificationError):
+                qualification.require_qualified(device, corner='tt', temperature_c=temp, vdd_v=vdd, matrix=matrix)
 
 
 class DiagnosticReportTests(unittest.TestCase):

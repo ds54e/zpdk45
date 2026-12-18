@@ -46,6 +46,14 @@ def contained(root, path):
     return path
 
 
+def reject_symlinks(root, path):
+    current = root
+    for part in path.relative_to(root).parts:
+        current /= part
+        if current.is_symlink():
+            raise ValueError('archive path traverses symlink: ' + str(current.relative_to(root)))
+
+
 def remove(path):
     if path.is_symlink() or path.is_file():
         path.unlink()
@@ -54,29 +62,49 @@ def remove(path):
 
 
 def link_target(name, target, hard=False):
-    # Absolute image links are interpreted in the image, never on the host.
+    if not target:
+        raise ValueError('empty archive link target: ' + name)
+    # Strip the image root before normalization to retain any leading '..'.
     if target.startswith('/'):
         target = target.lstrip('/')
-        if target.startswith('lib/'):
-            target = 'usr/' + target
     elif not hard:
         target = posixpath.join(posixpath.dirname(name), target)
-    target = posixpath.normpath(target)
-    safe_name(target)
+    target = safe_name(posixpath.normpath(target))
+    if target.startswith('lib/'):
+        target = 'usr/' + target
     if not selected(target):
         raise ValueError('link leaves selected runtime: ' + name)
     return target
+
+
+def resolve_runtime_link(root, path):
+    seen = set()
+    while True:
+        reject_symlinks(root, path.parent)
+        if not path.is_symlink():
+            return path
+        name = path.relative_to(root).as_posix()
+        if path in seen:
+            raise ValueError('cyclic runtime link: ' + name)
+        seen.add(path)
+        recorded = os.readlink(path)
+        destination = root / link_target(name, recorded)
+        # Installed aliases use canonical relative paths within the image.
+        if recorded != os.path.relpath(destination, path.parent):
+            raise ValueError('unsafe runtime symlink target: ' + name)
+        path = destination
 
 
 def apply_layer(archive, root):
     """Whiteouts affect lower layers only; never extract ownership or devices."""
     members = [(safe_name(m.name), m) for m in archive.getmembers()]
     # Reject unsafe names even in omitted trees, but never open their payloads.
-    for name, member in members:
+    for name, _ in members:
         leaf = posixpath.basename(name)
         if not leaf.startswith('.wh.'):
             continue
-        parent = contained(root, root / posixpath.dirname(name))
+        parent = root / posixpath.dirname(name)
+        reject_symlinks(root, parent)
         if leaf == '.wh..wh..opq':
             if parent.is_dir():
                 for child in parent.iterdir():
@@ -84,15 +112,13 @@ def apply_layer(archive, root):
         else:
             if leaf[4:] in ('', '.', '..'):
                 raise ValueError('unsafe whiteout target')
-            target = parent / leaf[4:]
-            contained(root, target.parent)
-            remove(target)
+            remove(parent / leaf[4:])
     pending = []
     for name, member in members:
         if not selected(name) or posixpath.basename(name).startswith('.wh.'):
             continue
         target = root / name
-        contained(root, target.parent)
+        reject_symlinks(root, target.parent)
         target.parent.mkdir(parents=True, exist_ok=True)
         if member.isdir():
             if target.is_symlink() or (target.exists() and not target.is_dir()):
@@ -108,12 +134,17 @@ def apply_layer(archive, root):
             remove(target)
             if member.issym():
                 target.symlink_to(os.path.relpath(root / destination, target.parent))
-                contained(root, target)
+                try:
+                    resolve_runtime_link(root, target)
+                except ValueError:
+                    target.unlink()
+                    raise
             else:
                 pending.append((target, root / destination))
         # Device nodes, FIFOs and other special files are deliberately omitted.
     for target, source in pending:
-        contained(root, source)
+        reject_symlinks(root, source)
+        reject_symlinks(root, target)
         if not source.is_file():
             raise ValueError('missing hard-link target')
         shutil.copyfile(source, target)
@@ -133,10 +164,8 @@ def unpack(archive_path, root):
     for directory in LIBRARIES:
         (root / directory).mkdir(parents=True, exist_ok=True)
     for path in root.rglob('*'):
-        if path.is_symlink():
-            contained(root, path)
-            if not path.exists():
-                raise ValueError('dangling runtime link: ' + str(path.relative_to(root)))
+        if path.is_symlink() and not resolve_runtime_link(root, path).exists():
+            raise ValueError('dangling runtime link: ' + str(path.relative_to(root)))
 
 
 def image_inventory(root, identity):

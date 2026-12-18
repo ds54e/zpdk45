@@ -46,10 +46,12 @@ class BootMosSOATests(unittest.TestCase):
                 first, *stack = boot.switches(**args)
                 geo = boot.boot_mos(**args)
                 self.assertEqual((first.device, first.W, first.L), (boot.CORE, w, 50))
-                self.assertEqual(set(geo.terminals), {"IN", "G", "OUT", "CAS"} if cascode else {"IN", "G", "OUT"})
+                self.assertEqual(set(geo.terminals), {"IN", "G", "OUT", "DNW"} | ({"CAS", "MID"} if cascode else set()))
                 if stack:
                     self.assertEqual((first.nodes[0], stack[0].nodes[2], stack[0].device, stack[0].L),
                                      ("MID", "MID", device, l))
+                    self.assertEqual(geo.terminals["MID"], tuple(
+                        r for r in geo.rectangles if (r.layer, r.datatype) == boot._layer(inputs, "metal2")))
                 for r in geo.rectangles:
                     self.assertTrue(r.x1 < r.x2 and r.y1 < r.y2 and all(v % inputs.grid == 0 for v in boot._box(r)))
 
@@ -73,13 +75,18 @@ class BootMosSOATests(unittest.TestCase):
         gds = self.work / "switch.gds"
         with patch.object(boot, "Inputs", return_value=writer_inputs):
             boot.write_views(gds, self.work / "switch.cdl", cascode=True)
-        _, pins = boot._layout(inputs, boot.switches(cascode=True))
+        pins = boot._layout(inputs, boot.switches(cascode=True)).terminals
         layout.read(str(gds))
-        layer = layout.layer(*boot._layer(inputs, "metal1", "label"))
-        labels = [(s.text.string, s.text.trans.disp) for s in layout.top_cell().shapes(layer).each()]
-        self.assertCountEqual((pin for pin, _ in labels), tuple(pins))
-        for pin, point in labels:
-            self.assertTrue(point.x % 10 == point.y % 10 == 0 and db.Box(*boot._box(pins[pin][0])).contains(point), pin)
+        for metal in ("metal1", "metal2"):
+            layer = layout.layer(*boot._layer(inputs, metal, "label"))
+            labels = [(s.text.string, s.text.trans.disp) for s in layout.top_cell().shapes(layer).each()]
+            expected = [pin for pin in pins if (pin == "MID") == (metal == "metal2")]
+            self.assertCountEqual((pin for pin, _ in labels), expected)
+            for pin, point in labels:
+                with self.subTest(pin=pin, metal=metal):
+                    r, = pins[pin]
+                    self.assertEqual((point.x % inputs.grid, point.y % inputs.grid), (0, 0))
+                    self.assertTrue(r.x1 < point.x < r.x2 and r.y1 < point.y < r.y2)
 
     def test_mismatch_factor_and_units(self):
         first, clamp = boot.switches(W=1000, device=boot.THKOX, cascode=True)
@@ -137,12 +144,16 @@ class BootMosSOATests(unittest.TestCase):
                 m = nominal["metrics"]
                 self.assertLess(m["flat_boot"], .35 * m["flat_unboot"])
                 self.assertGreater(m["flat_boot_disabled"], m["flatness_limit"])
+                self.assertNotEqual(m["flat_boot_disabled"], m["flat_unboot"])
+                self.assertEqual(m["boot_disabled_cas_peak_v"], boot.VDD)
+                self.assertGreater(m["bootstrap_disabled_soa_margin_v"], 0)
                 self.assertEqual(m["Mcascode_limit_v"], 1.15 if device == boot.CORE else 2.05)
                 self.assertTrue(0 < m["soa_margin_v"] <= m["linearity_soa_margin_v"])
                 for i in range(1, 8):
                     self.assertAlmostEqual(m[f"vin_{i}_v"], i/10)
                     self.assertGreater(min(m[f"ron_{tag}_{i}_ohm"] for tag in ("boot", "unboot")), 0)
-                for trace, part in product((*boot.CASES, "linearity"), ("Msample", "Mcascode")):
+                traces = (*boot.CASES, "linearity", "bootstrap_disabled")
+                for trace, part in product(traces, ("Msample", "Mcascode")):
                     self.assertGreaterEqual(min(m[f"{trace}_{part}_{pair}_peak_v"] for pair in ("Vgs", "Vds", "Vgd", "Vgb")), 0)
                 self.assertEqual(m["bypass_Mcascode_Vds_peak_v"], 0)
                 worst = fault["violations"][0]
@@ -159,31 +170,71 @@ class BootMosSOATests(unittest.TestCase):
     def test_saved_views_match_isolate_bodies_and_detect_spacing_fault(self):
         from klayout import db
         from checks.mixed.substrate_erc import analyze, load
+        from generators.klayout.pdk import netgen_setup
         from tools.zpdk45_drc import generate, report_counts, run
-        from tools.zpdk45_lvs import run_mixed
+        from tools.zpdk45_lvs import run_mixed, run_netgen, scalar_port_map
 
         inputs, doc, combined = Inputs(), generate.load_tech(), db.Layout()
         gds, cdl, report, lvs = (self.work / f"switch.{ext}" for ext in ("gds", "cdl", "lyrdb", "lvsdb"))
+        app = executable("klayout")
+        setup = self.work / "setup.tcl"
+        setup.write_text(netgen_setup())
+        routed = self.work / "routed.rpt"
         combined.dbu = float(inputs.dbu_nm / 1000)
         top = combined.create_cell("switches")
-        for i, (w, family, length, cascode) in enumerate(CORNERS):
+        notch_band = [(w, boot.CORE, 50, c) for w in (135, 150, 257.5) for c in (False, True)]
+        for i, (w, family, length, cascode) in enumerate(CORNERS + notch_band):
             args = dict(W=w, device=family, L=length, cascode=cascode)
             boot.write_views(gds, cdl, **args)
             expected = gds.read_bytes(), cdl.read_bytes()
             boot.write_views(gds, cdl, **args)
             self.assertEqual((gds.read_bytes(), cdl.read_bytes()), expected)
-            findings, metrics, *_ = analyze(*load(gds))
-            self.assertEqual((findings, metrics["isolated_regions"], metrics["tap_nets"]), ([], 1 + cascode, 1 + cascode))
             layout = db.Layout()
             layout.read(str(gds))
-            self.assertEqual(run_mixed(gds, cdl, lvs, executable("klayout"), layout.top_cell().name, timeout=60), 0)
+            switch = layout.top_cell()
+            name = switch.name
             cell = combined.create_cell(f"switch_{i}")
-            cell.copy_tree(layout.top_cell())
+            cell.copy_tree(switch)
             top.insert(db.CellInstArray(cell.cell_index(), db.Trans(int(i * 20000 / inputs.dbu_nm), 0)))
+            ports = cdl.read_text().splitlines()[0].split()[2:]
+            self.assertEqual(ports, ("IN G OUT CAS DNW MID" if cascode else "IN G OUT DNW").split(), args)
+            mid_layer = layout.layer(*boot._layer(inputs, "metal2", "label"))
+            labels = [shape.text.string for layer in layout.layer_indexes()
+                      for shape in switch.shapes(layer).each() if shape.is_text()]
+            self.assertEqual(scalar_port_map(ports, labels), {pin: pin for pin in ports}, args)
+            mid_labels = list(switch.shapes(mid_layer).each())
+            if cascode:
+                strap, = switch.shapes(layout.layer(*boot._layer(inputs, "metal2"))).each()
+                self.assertEqual([shape.text for shape in mid_labels],
+                                 [db.Text("MID", db.Trans(strap.bbox().center()))], args)
+            else:
+                self.assertEqual(mid_labels, [], args)
+            findings, metrics, *_ = analyze(*load(gds))
+            self.assertEqual(findings, [], args)
+            self.assertEqual((metrics["isolated_regions"], metrics["tap_nets"]), (1 + cascode, 1 + cascode), args)
+            if family == boot.CORE:
+                with self.subTest(**args):
+                    self.assertEqual(run_netgen(gds, cdl, routed, app, name, setup=setup, timeout=60), 0)
+            if cascode and w == 135:
+                swapped = self.work / "swapped.cdl"
+                swapped.write_text(cdl.read_text().replace("Mcascode IN CAS MID MID", "Mcascode IN CAS MID OUT"))
+                self.assertEqual(run_netgen(gds, swapped, routed, app, name, setup=setup, timeout=60), 1)
+
+            self.assertEqual(run_mixed(gds, cdl, lvs, app, name, timeout=60), 0, args)
+            if cascode and w == 90:
+                broken_gds = self.work / "missing-mid.gds"
+                mid_labels[0].delete()
+                layout.write(str(broken_gds))
+                findings, metrics, *_ = analyze(*load(broken_gds))
+                self.assertEqual([(row["rule"], row["kind"]) for row in findings],
+                                 [("PRJ.DNW34.2", "unlabelled_tap")], args)
+                self.assertEqual((metrics["isolated_regions"], metrics["tap_nets"]), (2, 1), args)
+                self.assertEqual(run_mixed(broken_gds, cdl, lvs, app, name, timeout=60), 1, args)
 
         def violations():
-            combined.write(str(gds))
-            run(gds, report, executable("klayout"), timeout=60)
+            combined_gds = self.work / "switches.gds"
+            combined.write(str(combined_gds))
+            run(combined_gds, report, app, timeout=60)
             return set(report_counts(report, doc)[0]) - {"PRJ.DENSITY.1"}
 
         self.assertEqual(violations(), set())
@@ -197,3 +248,72 @@ class BootMosSOATests(unittest.TestCase):
             for x in (left, int(left + pitch)):
                 metal.insert(db.Box(x, 0, x + width, length))
         self.assertEqual(violations(), {"METAL1.5", "METAL2.5"})
+
+    def test_bootstrap_disabled_rejects_flatness_collapses_and_stress(self):
+        for unboot, disabled, peak, expected, rejected in (
+            (2, 1, .9, "PASS", True), (0, 0, .9, "FAIL", False),
+            (0, 1, .9, "FAIL", False), (2, 0, .9, "FAIL", False),
+            (2, .7, .9, "FAIL", False), (2, 1, 1.2, "FAIL", True),
+        ):
+            with self.subTest(unboot=unboot, disabled=disabled, peak=peak):
+                metrics = dict(flat_unboot=unboot, flat_boot=.1, flat_boot_disabled=disabled)
+                peaks = {("Msample", "Vgs"): (.9, 1e-9)}
+                stresses = dict.fromkeys((*boot.CASES, "linearity"), peaks)
+                stresses["bypass"] = {("Msample", "Vgd"): (1.25, 1e-9)}
+                stresses["bootstrap_disabled"] = {("Msample", "Vgs"): (peak, 1e-9)}
+                with patch.object(card, "measure_switch", return_value=(metrics, stresses)):
+                    record = card.soa_card()
+                self.assertEqual(record["verdict"], expected)
+                control = next(row for row in record["negative_controls"] if row["control_id"] == "bootstrap_disabled")
+                self.assertEqual(control["passed"], rejected)
+                if peak > 1.15:
+                    self.assertEqual(record["violations"][0]["waveform"], "bootstrap_disabled")
+
+    def test_receipt_rejects_missing_empty_and_nonfinite_measurements(self):
+        metrics = dict(flat_unboot=2, flat_boot=.1, flat_boot_disabled=1)
+        peaks = {("Msample", "Vgs"): (.9, 1e-9)}
+        stresses = dict.fromkeys((*boot.CASES, "linearity", "bootstrap_disabled"), peaks)
+        stresses["bypass"] = {("Msample", "Vgd"): (1.25, 1e-9)}
+        for measured, waveforms in (
+            ({}, stresses), (metrics, {}), (metrics, dict(stresses, bootstrap_disabled={})),
+            (dict(metrics, flat_boot_disabled=math.inf), stresses),
+            (metrics, dict(stresses, bootstrap_disabled={("Msample", "Vgs"): (.9, math.nan)})),
+            (metrics, dict(stresses, nominal={("Msample", "Vgs"): (math.nan, 1e-9)})),
+        ):
+            with self.subTest(measured=measured, waveforms=waveforms):
+                with patch.object(card, "measure_switch", return_value=(measured, waveforms)):
+                    record = card.soa_card()
+                self.assertEqual(record["verdict"], "FAIL")
+                self.assertEqual(record["negative_controls"], [])
+
+    @unittest.skipUnless(NATIVE and LAYOUT, "Requires pinned KLayout outside fast mode")
+    def test_saved_views_expose_only_cdl_ports_and_bias_each_ring(self):
+        from klayout import db
+        from tools.zpdk45_lvs import scalar_port_map
+
+        inputs = Inputs()
+        gds, cdl = (self.work / f"bias.{ext}" for ext in ("gds", "cdl"))
+        for cascode in (False, True):
+            with self.subTest(cascode=cascode):
+                boot.write_views(gds, cdl, cascode=cascode)
+                layout = db.Layout()
+                layout.read(str(gds))
+                cell = layout.top_cell()
+                ports = cdl.read_text().splitlines()[0].split()[2:]
+                labels = cell.shapes(layout.layer(*boot._layer(inputs, "metal1", "label")))
+                all_labels = [shape.text.string for layer in layout.layer_indexes()
+                              for shape in cell.shapes(layer).each() if shape.is_text()]
+                self.assertEqual(scalar_port_map(ports, all_labels), {pin: pin for pin in ports})
+                bias, = (shape.text.trans.disp for shape in labels.each() if shape.text.string == "DNW")
+
+                def region(layer):
+                    return db.Region(cell.shapes(layer)).merged()
+
+                active, implant, cut, metal, nwell = (region(layout.layer(*boot._layer(inputs, name)))
+                                                      for name in ("active", "nimplant", "contact", "metal1", "nwell"))
+                pad, = (polygon for polygon in metal.each() if polygon.inside(db.Point(bias.x, bias.y)))
+                taps = cut.inside(active & implant & nwell & db.Region(pad))
+                tubs = region(layout.layer(34, 0))
+                self.assertEqual(len(taps), 1 + cascode)
+                for tub in tubs.each():
+                    self.assertEqual(len(taps.inside(db.Region(tub))), 1)

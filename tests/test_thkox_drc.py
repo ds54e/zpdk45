@@ -7,6 +7,9 @@ from functools import lru_cache
 from math import gcd, isqrt
 from random import Random
 import unittest
+from unittest.mock import patch
+
+from generators.klayout import release
 
 
 # Reference geometry. Vertices are integer DBU. Split each original boundary
@@ -189,6 +192,11 @@ def bevel(left, right):
             [(2200, right[1]), right, left, (left[0], 4200), (-1600, 4200)])
 
 
+def untapped_opposite_well_rules():
+    """Active crossing into an untapped opposite well also violates both well boundaries."""
+    return {'ACTIVE.3', 'ACTIVE.4', 'PRJ.WELL.TAP.2'} if release.kit_version() >= (6, 0) else set()
+
+
 def drawing_verdicts():
     return {
         'absolute-mag-case': {'PRJ.THKOX.7'}, 'absolute-angle-case': {'PRJ.THKOX.7'},
@@ -205,7 +213,8 @@ def drawing_verdicts():
         'point-square-path-short': {'PRJ.THKOX.7'}, 'point-square-box-short': {'PRJ.THKOX.2'},
         'nested-array-touch': {'PRJ.THKOX.7'}, 'nested-array-clear': set(),
         'composed-angle': {'PRJ.THKOX.7'}, 'mirror-raw': {'PRJ.THKOX.7'},
-        'well-chain': {'PRJ.THKOX.7'}, 'active-chain': {'PRJ.THKOX.7'}, 'margin-touch': {'PRJ.THKOX.7'},
+        'well-chain': {'PRJ.THKOX.7'}, 'active-chain': {'PRJ.THKOX.7'} | untapped_opposite_well_rules(),
+        'margin-touch': {'PRJ.THKOX.7'},
         'margin-clear': {'PRJ.THKOX.5'}, 'refused-shape': {'PRJ.THKOX.7'},
         **{'scaled-'+layer: {'PRJ.THKOX.7'} for layer in
            ('thkox', 'vtg', 'vth', 'poly', 'active', 'nwell', 'pwell', 'nimplant', 'pimplant')},
@@ -333,6 +342,7 @@ def well_and_contour_cases():
 
 def implant_cases():
     rng = Random(31906)
+    crossing_rules = untapped_opposite_well_rules()
     for i, (dx, dy) in enumerate(rng.sample([(5*x, 5*y) for x in range(14, 23) for y in range(12, 21)], 72)):
         well = 'nwell' if i % 2 else 'pwell'
         channel, wrong = ('pimplant', 'nimplant') if well == 'nwell' else ('nimplant', 'pimplant')
@@ -348,8 +358,12 @@ def implant_cases():
             # carry their native rules independently of the threshold marker.
             opposite = 'pwell' if well == 'nwell' else 'nwell'
             overlap = {'PRJ.VT.1'} if positive_overlap(active, triangle) else set()
+            well_rules = {'WELL.1', 'WELL.4'}
+            # Only a positive-area crossing puts active in the untapped opposite well.
+            if overlap:
+                well_rules.update(crossing_rules)
             for family, layer, rules in (('overlay', wrong, {'IMPLANT.3', 'IMPLANT.5'}),
-                                         ('oppositewell', opposite, {'WELL.1', 'WELL.4'})):
+                                         ('oppositewell', opposite, well_rules)):
                 yield f'{family}-{i:02d}-{step+1}', shapes+[(layer, triangle)], overlap | rules
             # No opposite implant near the drain. Truncate the channel at a
             # slanted line through the same corner, leaving its contact clear.
@@ -525,6 +539,36 @@ class ExactReferenceTests(unittest.TestCase):
         self.assertEqual(len(groups), 18)
         for (_, _, step), verdicts in groups.items():
             self.assertEqual(verdicts, [step == 0]*36)
+
+    def test_opposite_well_markers_at_release_six(self):
+        extra = {'ACTIVE.3', 'ACTIVE.4', 'PRJ.WELL.TAP.2'}
+        for selected in ((5, 5), (6, 0)):
+            with patch.object(release, 'kit_version', return_value=selected):
+                crossing = extra if selected == (6, 0) else set()
+                streams = drawing_verdicts()
+                self.assertEqual(streams['active-chain'], {'PRJ.THKOX.7'} | crossing)
+                self.assertEqual(streams['well-chain'], {'PRJ.THKOX.7'})
+                for name, _, expected in implant_cases():
+                    if not name.startswith('oppositewell-'):
+                        self.assertTrue(expected.isdisjoint(extra), (selected, name))
+                        continue
+                    rules = {'WELL.1', 'WELL.4'}
+                    if name.endswith('-0'):
+                        rules.update({'PRJ.VT.1'} | crossing)
+                    self.assertEqual(expected, rules, (selected, name))
+
+    def test_stored_path_widths_at_release_six(self):
+        from checks.drc.thkox import stored_path_rules
+        from generators.klayout.generate import load_tech
+
+        for selected in ((5, 5), (6, 0)):
+            doc = load_tech(projection=release.Projection(selected=selected))
+            for layer, width, rules in (
+                    ('vtg', 140, set()), ('vtg', 142, {'GRID.1'}), ('vtg', 145, {'GRID.1'}),
+                    ('thkox', 200, {'PRJ.THKOX.1'}), ('thkox', 300, {'PRJ.THKOX.1'}),
+                    ('thkox', 398, {'GRID.1', 'PRJ.THKOX.1'}), ('thkox', 400, set())):
+                with self.subTest(selected=selected, layer=layer, width=width):
+                    self.assertEqual(stored_path_rules(doc, layer, width), rules if selected == (6, 0) else set())
 
     def test_seeded_reference_covers_both_verdicts(self):
         outcomes = defaultdict(dict)

@@ -18,6 +18,7 @@ import shutil
 import stat
 import sys
 import tempfile
+from unittest.mock import patch
 from uuid import uuid4
 
 sys.dont_write_bytecode = True
@@ -40,6 +41,67 @@ GRID_CONTROLS = {'narrow_trunk': 'ir_drop', 'starved_via': 'via_count', 'missed_
                  'cross_domain_short': 'domain_isolation'}
 PHYSICAL_DIGESTS = {'top.gds': 'top.gds', 'top.cdl': 'top.cdl',
                     'reference.cdl': 'reference_cdl', 'placement.json': 'placement_json'}
+CHECKOUT_FILES = (
+    'examples/mixed/single_die/pin_plan.toml',
+    'examples/mixed/single_die/reference.cdl',
+    'checks/digital/ramp/check.py',
+    'checks/examples/ldo/spec.json',
+    'checks/examples/ldo/measure.py',
+    'examples/analog/design/comparator.json',
+    'examples/analog/ldo/bench.py',
+    'examples/analog/ldo/design.json',
+    'examples/digital/ramp_ctrl/ramp_ctrl.v',
+    'examples/digital/ramp_ctrl/ramp_ctrl.sdc',
+    'generators/pex/corners.py',
+    'generators/pex/extract.py',
+    'generators/pex/layout_ports.py',
+    'generators/pex/layout_rc.py',
+    'generators/pex/rules.json',
+    # Native LDO extraction checks the section cache qualification against these sources.
+    'generators/pex/coefficients.py',
+    'generators/pex/field_solver.py',
+    'generators/pex/qualification.json.gz',
+    'generators/pex/section_store.py',
+    'generators/sram/macro.json',
+    'models/lib/zpdk45_corner.lib',
+    'models/lib/zpdk45_mc.lib',
+    'models/lib/zpdk45_passive.lib',
+    'sources/openroad-orfs-26Q2.json',
+)
+# Local imports of the controller flow command. Keep the inventory independent
+# of the modules loaded by the process verifying the handoff.
+CONTROLLER_FLOW_MODULES = (
+    'tools/zpdk45_flow.py',
+    'tools/zpdk45_drc.py',
+    'checks/common.py',
+    'generators/digital/library.py',
+    'generators/digital/liberty/__init__.py',
+    'generators/digital/liberty/config.py',
+    'generators/digital/liberty/characterize/__init__.py',
+    'generators/digital/liberty/characterize/config.py',
+    'generators/digital/platform/choices.py',
+    'generators/digital/platform/routing.py',
+    'generators/digital/stdcells/__init__.py',
+    'generators/digital/stdcells/architecture.py',
+    'generators/digital/stdcells/candidate_topology.py',
+    'generators/digital/stdcells/generate.py',
+    'generators/digital/stdcells/junction.py',
+    'generators/digital/stdcells/rail.py',
+    'generators/digital/stdcells/scan.py',
+    'generators/digital/techlef/generate.py',
+    'generators/klayout/generate.py',
+    'generators/klayout/manifest.py',
+    'generators/klayout/release.py',
+    'generators/klayout/thin/__init__.py',
+    'generators/klayout/thin/hvt_rules.py',
+    'generators/pcells/__init__.py',
+    'generators/pcells/contracts.py',
+    'generators/pcells/hvt_rules.py',
+    'generators/pcells/mos.py',
+    'generators/pcells/passive.py',
+    'generators/pcells/tapvia.py',
+    'generators/sram/timing/view_guard.py',
+)
 DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 REGULAR_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
 NEW_FILE_FLAGS = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
@@ -159,16 +221,11 @@ def read_handoff(directory_fd):
 
 @contextmanager
 def output_lock(parent_fd):
-    name = '.v20-single-die-closure.lock'
-    fd = os.open(name, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600, dir_fd=parent_fd)
+    fcntl.flock(parent_fd, fcntl.LOCK_EX)
     try:
-        actual = os.fstat(fd)
-        if not stat.S_ISREG(actual.st_mode) or identity(actual) != identity(entry_stat(parent_fd, name)):
-            raise PathError('invalid output lock')
-        fcntl.flock(fd, fcntl.LOCK_EX)
         yield
     finally:
-        os.close(fd)
+        fcntl.flock(parent_fd, fcntl.LOCK_UN)
 
 
 def atomic_write(path, data):
@@ -247,12 +304,21 @@ def installed_pdk(pdk):
     return pdk
 
 
+def checkout_inputs(root):
+    # The controller flow declares its own package and the tool identity modules.
+    patterns = ('tech/*.json', 'devices/**/*.json', 'generators/digital/flow/*.py', 'env/*.py')
+    return {*CHECKOUT_FILES, *CONTROLLER_FLOW_MODULES,
+            *(path.relative_to(root).as_posix() for pattern in patterns for path in root.glob(pattern))}
+
+
 def input_digests(pdk):
     with open_directory(pdk) as directory_fd:
         hashes = tree_files(directory_fd, lambda stream: hashlib.file_digest(stream, 'sha256').hexdigest())
     require(bool(hashes), 'installed PDK is empty')
+    checkout = {name: sha256_file(ROOT/name) for name in sorted(checkout_inputs(ROOT))}
     return {'pdk_sha256': hashlib.sha256(canonical_json(hashes)).hexdigest(),
-            'tool_lock_sha256': sha256_file(ROOT/'env/tools.lock.json')}
+            'tool_lock_sha256': sha256_file(ROOT/'env/tools.lock.json'),
+            'checkout_inputs_sha256': hashlib.sha256(canonical_json(checkout)).hexdigest()}
 
 
 def new_output(path):
@@ -540,7 +606,8 @@ def ldo_measurements(case, spec):
     headroom = measured(case, 'minimum_headroom_v')
     require(dc == max(abs(load - spec['interface']['vref_v']) for load, _, _ in operating_points)
             and dc <= native.MAX_DC_ERROR_V, f'{label}: DC error failed native limits or disagrees with AC records')
-    require(max(vout - load for load, vout, _ in operating_points) <= analog <= native.IR_BUDGET_V['analog'],
+    require(0 <= analog
+            and max(vout - load for load, vout, _ in operating_points) <= analog <= native.IR_BUDGET_V['analog'],
             f'{label}: analog droop failed native limits or disagrees with AC records')
     require(core == native.CORE_SUPPLY_V - headroom and core <= native.IR_BUDGET_V['core']
             and native.MIN_HEADROOM_V <= headroom <= min(voltage for _, _, voltage in operating_points),
@@ -557,7 +624,8 @@ def ldo_gate(report, grid):
             'ldo_coupled: a PVT/ESR case failed')
     require(all(type(case['esr_ohm']) in (int, float) for case in cases)
             and {(case['corner'], case['temperature_c'], case['esr_ohm']) for case in cases} == PVT_ESR
-            and all(case['cout_f'] == 200e-12 for case in cases), 'ldo_coupled: unexpected PVT/ESR matrix or capacitance')
+            and all(case['cout_f'] == 200e-12 for case in cases),
+            'ldo_coupled: unexpected PVT/ESR matrix or capacitance')
     spec = bench.load_spec()
     for case in cases:
         ldo_measurements(case, spec)
@@ -568,7 +636,8 @@ def ldo_gate(report, grid):
     require(report['ngspice'] == '44.2', 'ldo_coupled: unexpected ngspice version')
 
     power = report['power_grid']
-    require(canonical_json(power['domains']) == canonical_json(grid['domains']), 'power_ir/ldo_coupled: power domains disagree')
+    require(canonical_json(power['domains']) == canonical_json(grid['domains']),
+            'power_ir/ldo_coupled: power domains disagree')
     require(power['rc_corner'] == 'high' and power['corner_monotonic'] is True and power['domain_isolation'] is True,
             'ldo_coupled: power grid did not establish the high RC corner, monotonicity and isolation')
     loads = {net: domain['corners']['high']['load'] for domain in grid['domains'].values() for net in domain['rails']}
@@ -605,6 +674,32 @@ def write_manifest(directory, inputs):
     atomic_write(directory/MANIFEST, manifest_bytes(files, inputs))
 
 
+def verify_layout_payloads(files):
+    from examples.mixed.single_die.assemble import TOP as DIE_TOP
+    from generators.klayout.netlist_ref import subcircuits
+    from generators.top.v20_floorplan import TOP as FLOORPLAN_TOP
+    from klayout import db
+
+    for name, expected in (('floorplan/floorplan.gds', FLOORPLAN_TOP), ('die_lvs/top.gds', DIE_TOP)):
+        raw = files[name]
+        require(raw.startswith(b'\x00\x06\x00\x02'), f'{name}: invalid GDSII header')
+        layout = db.Layout()
+        try:
+            layout.read_bytes(raw)
+        except RuntimeError as error:
+            raise ClosureError(f'{name}: invalid GDSII: {error}') from error
+        tops = layout.top_cells()
+        require(len(tops) == 1 and tops[0].name == expected and not tops[0].bbox().empty(),
+                f'{name}: expected one nonempty GDSII top cell named {expected}')
+    for name in ('die_lvs/top.cdl', 'die_lvs/reference.cdl'):
+        try:
+            definitions, _ = subcircuits(files[name].decode('utf-8'))
+        except ValueError as error:
+            raise ClosureError(f'{name}: invalid CDL: {error}') from error
+        top = definitions.get(DIE_TOP.lower())
+        require(top is not None and top[2], f'{name}: expected nonempty CDL subcircuit {DIE_TOP}')
+
+
 def verify_handoff(directory_fd, inputs):
     files = read_handoff(directory_fd)
     require(files.keys() == PAYLOAD | {MANIFEST}, 'unexpected sealed file inventory')
@@ -619,6 +714,7 @@ def verify_handoff(directory_fd, inputs):
     for relative, digest in hashes.items():
         require(digest == manifest['files'][relative], f'{relative}: manifest digest mismatch')
     summary = summarize(files, hashes)
+    verify_layout_payloads(files)
     require(canonical_json(parse_json_bytes(files[SUMMARY], SUMMARY)) == canonical_json(summary),
             'closure summary disagrees with stage receipts')
     return summary
@@ -650,6 +746,22 @@ def write_payload(directory_fd, files):
             os.close(child)
 
 
+@contextmanager
+def electrical_work_directories(pdk, scratch):
+    """Redirect the native electrical checks' checkout-local allocations."""
+    from checks.top import v20_ldo_ir_signoff, v20_power_ir_check
+
+    def grid_directory(*, dir):
+        return tempfile.TemporaryDirectory(dir=scratch if dir == pdk.parent else dir)
+
+    def ldo_directory(*, prefix, dir):
+        return tempfile.mkdtemp(prefix=prefix, dir=scratch if dir == pdk.parent else dir)
+
+    with (patch.object(v20_power_ir_check, 'TemporaryDirectory', grid_directory),
+          patch.object(v20_ldo_ir_signoff, 'mkdtemp', ldo_directory)):
+        yield
+
+
 def run_stages(pdk, directory_fd, scratch):
     from checks.top import v20_floorplan_check, v20_ldo_ir_signoff, v20_power_ir_check, v20_single_die_physical
     from generators.pex.corners import load_corner
@@ -659,10 +771,13 @@ def run_stages(pdk, directory_fd, scratch):
     report = v20_floorplan_check.run(floorplan)
     files = {'floorplan/floorplan.gds': artifact_bytes(floorplan/'floorplan.gds'),
              'floorplan/result.json': canonical_json(normalized_evidence(report))}
-    floor = floorplan_gate(files, {'floorplan/floorplan.gds': hashlib.sha256(files['floorplan/floorplan.gds']).hexdigest()})
+    floor = floorplan_gate(files, {'floorplan/floorplan.gds':
+                                  hashlib.sha256(files['floorplan/floorplan.gds']).hexdigest()})
 
     print('die_lvs: checking assembled die DRC and dual LVS', flush=True)
-    with tempfile.TemporaryDirectory(prefix='v20-physical-', dir=scratch) as temporary:
+    # The physical check reports a work path relative to the checkout.
+    physical_parent = scratch if scratch.is_relative_to(ROOT) else ROOT
+    with tempfile.TemporaryDirectory(prefix='v20-physical-', dir=physical_parent) as temporary:
         physical = Path(temporary)
         report = v20_single_die_physical.run(physical)
         work = safe_path(ROOT/report['work'])
@@ -677,15 +792,16 @@ def run_stages(pdk, directory_fd, scratch):
         files['die_lvs/result.json'] = canonical_json(normalized_evidence(report))
     die = physical_gate(files, hashes)
 
-    print('power_ir: checking three-corner IR drop on the representative grid', flush=True)
-    selections = {corner: load_corner(corner, kit_root=pdk) for corner in ('low', 'typ', 'high')}
-    files['power_ir/result.json'] = canonical_json(normalized_evidence(v20_power_ir_check.run_check(selections)))
-    grid = stage_json(files, 'power_ir/result.json')
-    grid_summary = grid_gate(grid)
+    with electrical_work_directories(pdk, scratch):
+        print('power_ir: checking three-corner IR drop on the representative grid', flush=True)
+        selections = {corner: load_corner(corner, kit_root=pdk) for corner in ('low', 'typ', 'high')}
+        files['power_ir/result.json'] = canonical_json(normalized_evidence(v20_power_ir_check.run_check(selections)))
+        grid = stage_json(files, 'power_ir/result.json')
+        grid_summary = grid_gate(grid)
 
-    print('ldo_coupled: simulating the stand-alone extracted LDO on the representative grid', flush=True)
-    files['ldo_coupled/result.json'] = canonical_json(normalized_evidence(v20_ldo_ir_signoff.run()))
-    ldo = ldo_gate(stage_json(files, 'ldo_coupled/result.json'), grid)
+        print('ldo_coupled: simulating the stand-alone extracted LDO on the representative grid', flush=True)
+        files['ldo_coupled/result.json'] = canonical_json(normalized_evidence(v20_ldo_ir_signoff.run()))
+        ldo = ldo_gate(stage_json(files, 'ldo_coupled/result.json'), grid)
     write_payload(directory_fd, files)
     return {'schema_version': 1, 'status': 'pass',
             'stages': {'floorplan': floor, 'die_lvs': die, 'power_ir': grid_summary, 'ldo_coupled': ldo}}
@@ -737,7 +853,7 @@ def run(pdk, out, *, run_controls=False):
     with open_directory(out.parent, create=True) as parent_fd:
         require_new_output(parent_fd, out.name)
         with staged_directory(parent_fd) as (staged_name, directory_fd):
-            with tempfile.TemporaryDirectory(prefix='v20-closure-work-', dir=pdk.parent) as work:
+            with tempfile.TemporaryDirectory(prefix='v20-closure-work-', dir=out.parent) as work:
                 scratch = Path(work)
                 with without_openmp_limits():
                     summary = run_stages(pdk, directory_fd, scratch)
@@ -748,7 +864,8 @@ def run(pdk, out, *, run_controls=False):
                     exercise_controls(files, scratch, inputs)
             with output_lock(parent_fd):
                 require_new_output(parent_fd, out.name)
-                require(input_digests(pdk) == inputs, 'installed PDK or tool lock changed during closure')
+                require(input_digests(pdk) == inputs,
+                        'installed PDK, tool lock or checkout inputs changed during closure')
                 summary = verify_handoff(directory_fd, inputs)
                 verified = identity(os.fstat(directory_fd))
                 if identity(entry_stat(parent_fd, staged_name)) != verified:

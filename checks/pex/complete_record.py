@@ -4,6 +4,7 @@
 from collections import Counter
 import gzip
 from hashlib import sha256
+from io import BytesIO
 import json
 import os
 import time
@@ -13,14 +14,17 @@ import traceback
 import zlib
 
 from checks.pex.qualification import canonical
+from generators.klayout import release
 from generators.pex.rules import ROOT
 
 RECORD = ROOT/'generators/pex/complete_qualification.json.gz'
 COMMAND = 'python -m generators.pex.qualify_complete --stage all --work build/complete-qualification'
 
 
-def identities(root=ROOT):
+def identities(root=ROOT, *, kit_version=None):
     root = Path(root)
+    if kit_version is None:
+        kit_version = release.kit_version(root/'tech')
     # Only measured code, frozen reference data, and the technology fields
     # used to construct these drawings and their field equations are inputs.
     paths = {
@@ -42,6 +46,7 @@ def identities(root=ROOT):
     stack_layers = {r.get('layer',r.get('via_layer')) for r in stack['rows']}
     names = stack_layers | {'active','contact','metal1','metal2','poly'}
     fields = {
+        'tech/kit.json': dict(version=kit_version),
         'tech/stack.json': dict(rows=[{k:v.get('value') if isinstance(v,dict) else v
                                 for k,v in r.items() if k in ('name','type','layer','via_layer',
                                 'thickness_nm','bottom_nm','top_nm','eps_r','sheet_res_ohm_sq',
@@ -58,8 +63,8 @@ def identities(root=ROOT):
     return result
 
 
-def load_record(path=RECORD, root=ROOT, *, require_pass=True):
-    """Verify all measurement bytes and their inventory before exposing the evidence."""
+def load_record(path=RECORD, root=ROOT, *, require_pass=True, check_inputs=True, kit_version=None):
+    """Verify the manifest and measurements. Only a pinned archive can omit live input checks."""
     try:
         with gzip.open(path,'rb') as stream:
             header = json.loads(stream.readline())
@@ -70,14 +75,15 @@ def load_record(path=RECORD, root=ROOT, *, require_pass=True):
                 raise ValueError('invalid manifest')
             if not isinstance(header['inputs'],dict):
                 raise ValueError('invalid input identities')
-            try:
-                current = identities(root)
-            except FileNotFoundError as exc:
-                raise ValueError(f'missing qualification input: {Path(exc.filename).relative_to(root)}') from exc
-            changed = sorted(k for k in current.keys() | header['inputs'].keys()
-                             if current.get(k) != header['inputs'].get(k))
-            if changed:
-                raise ValueError('changed inputs: '+', '.join(changed))
+            if check_inputs:
+                try:
+                    current = identities(root, kit_version=kit_version)
+                except FileNotFoundError as exc:
+                    raise ValueError(f'missing qualification input: {Path(exc.filename).relative_to(root)}') from exc
+                changed = sorted(k for k in current.keys() | header['inputs'].keys()
+                                 if current.get(k) != header['inputs'].get(k))
+                if changed:
+                    raise ValueError('changed inputs: '+', '.join(changed))
             if header['schema'] != 1:
                 raise ValueError('unsupported schema')
             if (header['counts'] != expected_counts() or type(header['passed']) is not bool
@@ -102,13 +108,46 @@ def load_record(path=RECORD, root=ROOT, *, require_pass=True):
         raise ValueError(f'Complete wire qualification unavailable: {reason}. Regenerate with {COMMAND}') from exc
 
 
-def installed_record(root=ROOT):
-    folder = Path(root)/'build/pdk/libs.tech/pex'
+def load_frozen_record(data):
+    """The published digest binds these measurements to the original sources."""
+    from generators.pex.generate import FROZEN_COMPLETE_SHA256
+    if sha256(data).hexdigest() != FROZEN_COMPLETE_SHA256:
+        raise ValueError('Complete wire qualification unavailable: frozen record digest differs')
+    return load_record(BytesIO(data), check_inputs=False)
+
+
+def load_snapshot(path, root=ROOT, *, frozen=False, kit_version=None):
+    """Return the validated header and the exact compressed bytes it describes."""
+    try:
+        data = Path(path).read_bytes()
+    except OSError as exc:
+        if frozen:
+            raise ValueError('Complete wire qualification unavailable: cannot read frozen record') from exc
+        reason = 'missing record' if isinstance(exc, FileNotFoundError) else 'unreadable record'
+        raise ValueError(f'Complete wire qualification unavailable: {reason}. Regenerate with {COMMAND}') from exc
+    header = load_frozen_record(data) if frozen else load_record(BytesIO(data), root, kit_version=kit_version)
+    return header, data
+
+
+def installed_record(root=ROOT, *, return_bytes=False, return_snapshot=False):
+    """Optionally include the compressed bytes and the release validated with them."""
+    kit = Path(root)/'build/pdk'
+    folder = kit/'libs.tech/pex'
     path = folder/RECORD.name
     reason = folder/'complete-unavailable.txt'
     if not path.exists() and reason.is_file():
         raise ValueError(reason.read_text().strip())
-    return load_record(path,root)
+    # kit_version otherwise falls back to the checkout for a missing marker.
+    if not (kit/'tech/kit.json').is_file():
+        raise ValueError('Complete wire qualification unavailable: missing installed kit version')
+    selected = release.kit_version(kit/'tech')
+    if selected != release.kit_version(Path(root)/'tech'):
+        raise ValueError('Complete wire qualification unavailable: installed and selected kit versions differ; '
+                         'rebuild the kit')
+    header, data = load_snapshot(path, root, frozen=selected < (6, 0), kit_version=selected)
+    if return_snapshot:
+        return header, data, selected
+    return (header, data) if return_bytes else header
 
 
 def expected_counts():

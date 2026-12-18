@@ -2,10 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """Flat predictive metal/via PEX, with lazy native KLayout execution.
 
-SquareCounting attaches polygon ports at their bounding-box centres.
-Terminal nodes are landing centres; pin nodes are within one grid of pin text.
-Metal1 R within a landing up to its drop is included (at most half a landing
-in squares); no correction is applied. Nothing below these ports is extracted:
+SquareCounting samples polygon ports at their bounding-box centres.
+From 6.0, layers with shorted, disjoint ports retry with tessellation.
+Pin nodes are within one grid of pin text. Nothing below these ports is extracted:
 no poly, contact, active or well R. Wire C includes poly, area, fringe,
 lateral coupling and the field-region substrate reference.
 """
@@ -14,9 +13,11 @@ from dataclasses import dataclass, replace
 import json
 import math
 from pathlib import Path
+import re
 
 from examples.analog.layout import build as layouts
 from examples.analog.sim import netlist
+from generators.klayout.release import kit_version as selected_version
 from generators.pcells import mos, tap
 from generators.pcells.tapvia import Inputs, Rectangle, ROOT
 from generators.pex import extract
@@ -113,8 +114,8 @@ def terminal_ports(design, layout=None, root=ROOT, rectangles=None):
     return ports
 
 
-def metal_technology(tech=None):
-    tech = extract.technology() if tech is None else tech
+def metal_technology(tech=None, *, kit_version=None):
+    tech = extract.technology(kit_version=kit_version) if tech is None else tech
     # Select by the generated technology, retaining native IDs and stack links.
     return {**tech, 'layers': {n: v for n, v in tech['layers'].items()
                               if n.startswith('metal') or n.startswith('via')}}
@@ -267,7 +268,7 @@ def merge_network(nodes, edges, ports):
     return merged, {k: root(v) for k, v in ports.items()}
 
 
-def native_network(geo, ports, tech):
+def native_network(geo, ports, tech, *, kit_version=None):
     pya = extract._pya()
     native_ports, keys = defaultdict(list), {}
     for port in ports:
@@ -276,9 +277,7 @@ def native_network(geo, ports, tech):
         layer = tech['layers'][port.layer]['id']
         keys[port.key] = (layer, len(native_ports[layer]))
         native_ports[layer].append(pya.Polygon(pya.Box(*port.rect)))
-    network = pya.RNetExtractor(tech['dbu_nm']/1000).extract(
-        extract.native_technology(tech), {tech['layers'][n]['id']: r for n, r in geo.items()},
-        {}, dict(native_ports))
+    network, by_port = extract.native_port_nodes(geo, native_ports, tech, kit_version=kit_version)
     nodes = list(network.each_node())
     # No process-specific pointer IDs enter ordering or the written netlist.
     def key(n):
@@ -287,14 +286,10 @@ def native_network(geo, ports, tech):
                 box.left, box.bottom, box.right, box.top)
     nodes.sort(key=key)
     ids = {n.object_id(): j for j, n in enumerate(nodes)}
-    by_port = {(n.layer(), n.port_index()): ids[n.object_id()] for n in nodes
-               if n.type() == pya.RNode.PolygonPort}
-    if any(k not in by_port for k in keys.values()):
-        raise extract.OpenCircuit('native network omitted a port')
     edges = [(ids[e.a().object_id()], ids[e.b().object_id()], e.resistance())
              for e in network.each_element()]
     edges, port_nodes = merge_network(range(len(nodes)), edges,
-                                      {k: by_port[v] for k, v in keys.items()})
+                                      {k: ids[by_port[v]] for k, v in keys.items()})
     adjacency = defaultdict(set)
     for a, b, _ in edges:
         adjacency[a].add(b)
@@ -336,10 +331,26 @@ def capacitor_lines(caps):
     return [f'C{k} {r["a"]} {r["b"]} {r["farads"]:.17g}' for k, r in enumerate(caps)]
 
 
-def render(design, networks, caps, root=ROOT):
-    """Pure serializer; device mapping comes only from instance_line."""
+def _device_cards(design, root):
+    """Resolve the shared schematic and symbol readers before validating PEX.
+
+    The layout supports core MOS only. Keep the symbol's pin order and
+    parameter expansion, leaving the extracted node names to be filled in.
+    """
     expected = netlist.specification(design)
     cs = {c['name']: c for c in contracts(root)}
+    cards = []
+    for dev in expected['devices']:
+        terminals = {t: t for t in dev['terminals']}
+        line = instance_line(cs[dev['device']], dev['parameters'], root, terminals)
+        _, *pins, suffix = line.split(' ', len(terminals)+1)
+        cards.append((dev['name'], pins, suffix))
+    return expected['circuit'], cards
+
+
+def render(design, networks, caps, root=ROOT, *, kit_version=None, device_cards=None):
+    """Pure serializer; device mapping comes only from instance_line."""
+    circuit, cards = device_cards if device_cards is not None else _device_cards(design, root)
     aliases, edges = {}, []
     used = {n.casefold() for n in design['nets']}
     def node_name(net_index, node):
@@ -354,74 +365,93 @@ def render(design, networks, caps, root=ROOT):
                  for v in {n for a, b, _ in rs for n in (a, b)} | set(ps.values())}
         aliases.update({k: names[v] for k, v in ps.items()})
         edges.extend((names[a], names[b], r) for a, b, r in rs)
-    lines = ['* Predictive metal/via R and wire C; landing-centre ports',
-             '.subckt '+' '.join([expected['circuit']]+design['pins'])]
-    for dev in expected['devices']:
-        terminals = {t: aliases[dev['name']+'.'+t] for t in dev['terminals']}
-        line = instance_line(cs[dev['device']], dev['parameters'], root, terminals)
-        lines.append('X'+dev['name']+line[len('X1'):])
+    if kit_version is None:
+        kit_version = selected_version(Path(root)/'tech')
+    port_model = 'polygon ports' if kit_version >= (6, 0) else 'landing-centre ports'
+    lines = [f'* Predictive metal/via R and wire C; {port_model}',
+             '.subckt '+' '.join([circuit]+design['pins'])]
+    for name, pins, suffix in cards:
+        nodes = [aliases[name+'.'+t] for t in pins]
+        if any(not re.fullmatch(r'[A-Za-z_][A-Za-z_0-9]*', node) for node in nodes):
+            raise ValueError('invalid net')
+        lines.append(' '.join(['X'+name, *nodes, suffix]))
     lines.extend(f'R{k} {a} {b} {r:.17g}' for k, (a, b, r) in enumerate(edges))
     lines.extend(capacitor_lines(caps))
-    lines.extend(['.ends '+expected['circuit'], ''])
+    lines.extend(['.ends '+circuit, ''])
     return '\n'.join(lines), aliases
 
 
 def validate_wire_model(wire_model, *, installed_root=None):
     if wire_model not in ('present','complete'):
         raise ValueError(f'Unknown wire model {wire_model!r}')
-    if wire_model == 'complete' and installed_root is not None:
+    if installed_root is None:
+        return
+    if wire_model == 'complete':
         from checks.pex.complete_record import installed_record
-        installed_record(installed_root)
+        _, _, kit_version = installed_record(installed_root, return_snapshot=True)
+        return kit_version
+    return selected_version(Path(installed_root)/'tech')
 
 
 def write(design, gds, destination, tech=None, root=ROOT, *, section_limit=5000, area_only=False, section_store=None, wire_model='present'):
     """Validate/extract everything before opening destination; return audit data."""
-    validate_wire_model(wire_model, installed_root=root)
+    cards = _device_cards(design, root) if design.get('devices') else None
+    kit_version = validate_wire_model(wire_model, installed_root=root)
     if area_only and wire_model != 'present':
         raise ValueError('Area-only extraction requires the present wire model')
     substrate=None if area_only else substrate_net(design)
-    audit, rectangles = _prepare(design, gds, tech, root)
+    audit, rectangles = _prepare(design, gds, tech, root, kit_version=kit_version)
     if area_only:
         caps=capacitances(audit['nets'],extract.load_stack(Path(root)/'tech/stack.json'),audit['tech'])
         report={}
     else:
         caps,report=field_capacitances(audit['nets'],audit['tech'],substrate,root,
-                                     rectangles,section_limit,section_store,wire_model)
-    return _write_netlist(design,destination,audit,caps,report,root)
+                                     rectangles,section_limit,section_store,wire_model,
+                                     work=Path(destination).parent,kit_version=kit_version)
+    return _write_netlist(design,destination,audit,caps,report,root,kit_version=kit_version,device_cards=cards)
 
 
 def write_many(layouts, root=ROOT, *, audit_area=False, section_store=None, audit_sections=False, wire_model='present'):
     """Write several layouts in one numerical process with a shared section cache."""
-    validate_wire_model(wire_model, installed_root=root)
+    layouts = [(design, gds, destination, _device_cards(design, root))
+               for design, gds, destination in layouts]
+    kit_version = validate_wire_model(wire_model, installed_root=root)
     prepared=[]
     requests=[]
-    for design,gds,destination in layouts:
+    for design,gds,destination,cards in layouts:
         substrate=substrate_net(design)
-        audit,rectangles=_prepare(design,gds,None,root)
-        request=field_request(audit['nets'],audit['tech'],substrate,root,rectangles,wire_model=wire_model)
+        audit,rectangles=_prepare(design,gds,None,root,kit_version=kit_version)
+        request=field_request(audit['nets'],audit['tech'],substrate,root,rectangles,
+                              wire_model=wire_model,kit_version=kit_version)
         request['audit_area']=audit_area
         if audit_sections:
             request['audit_sections']=True
-        prepared.append((design,destination,audit))
+        prepared.append((design,destination,audit,cards))
         requests.append(request)
-    results=solve_field_requests(requests,root,section_store)
-    return [_write_netlist(design,destination,audit,result['caps'],result['report'],root)
-            for (design,destination,audit),result in zip(prepared,results)]
+    work = Path(prepared[0][1]).parent if prepared else None
+    results=solve_field_requests(requests,root,section_store,work=work)
+    return [_write_netlist(design,destination,audit,result['caps'],result['report'],root,
+                           kit_version=kit_version,device_cards=cards)
+            for (design,destination,audit,cards),result in zip(prepared,results)]
 
 
-def _prepare(design, gds, tech, root):
-    tech = metal_technology(tech)
+def _prepare(design, gds, tech, root, *, kit_version=None):
+    if kit_version is None:
+        kit_version = selected_version(Path(root)/'tech')
+    tech = metal_technology(tech, kit_version=kit_version)
     geo, labels, pins, rectangles = read_layout(gds, tech, root)
     nets = connected_nets(geo, labels, design, tech)
     ports = terminal_ports(design, root=root, rectangles=rectangles)
     ports = pin_ports(design, labels, pins, tech)+ports
-    networks = {n: native_network(nets[n], [p for p in ports if p.net == n], tech)
+    networks = {n: native_network(nets[n], [p for p in ports if p.net == n], tech,
+                                  kit_version=kit_version)
                 for n in design['nets']}
     return dict(nets=nets,ports=ports,networks=networks,tech=tech),rectangles
 
 
-def _write_netlist(design, destination, audit, caps, report, root):
-    text, aliases = render(design, audit['networks'], caps, root)
+def _write_netlist(design, destination, audit, caps, report, root, *, kit_version, device_cards):
+    text, aliases = render(design, audit['networks'], caps, root, kit_version=kit_version,
+                           device_cards=device_cards)
     write_text(destination,text,report)
     return dict(audit,caps=caps,aliases=aliases,capacitance_report=report)
 
@@ -476,22 +506,25 @@ def field_geometry(nets, rectangles, tech, root=ROOT):
     return connected,regions['active'].merged(),count
 
 
-def field_capacitances(nets,tech,substrate,root=ROOT,rectangles=(),section_limit=5000,section_store=None,wire_model='present'):
+def field_capacitances(nets,tech,substrate,root=ROOT,rectangles=(),section_limit=5000,section_store=None,
+                       wire_model='present',*,work=None,kit_version=None):
     """Rectangular wire coefficients, with device capacitances left to models."""
-    request=field_request(nets,tech,substrate,root,rectangles,section_limit,wire_model)
-    result,=solve_field_requests([request],root,section_store)
+    request=field_request(nets,tech,substrate,root,rectangles,section_limit,wire_model,kit_version=kit_version)
+    result,=solve_field_requests([request],root,section_store,work=work)
     return result['caps'],result['report']
 
 
-def field_request(nets,tech,substrate,root=ROOT,rectangles=(),section_limit=5000,wire_model='present'):
+def field_request(nets,tech,substrate,root=ROOT,rectangles=(),section_limit=5000,wire_model='present',
+                  *,kit_version=None):
     if not rectangles:
         raise ValueError('Field extraction requires the actual drawn poly, contacts and active regions')
     nets,active,poly_count=field_geometry(nets,rectangles,tech,root)
-    return region_request(nets,active,poly_count,tech,substrate,root,section_limit,wire_model)
+    return region_request(nets,active,poly_count,tech,substrate,root,section_limit,wire_model,
+                          kit_version=kit_version)
 
 
 def region_request(nets, active, poly_count, tech, substrate, root=ROOT, section_limit=5000,
-                   wire_model='present'):
+                   wire_model='present', *, kit_version=None):
     """Describe labelled KLayout conductor regions in the numerical process units."""
     validate_wire_model(wire_model)
     from generators.pex.capacitance import polygon_rectangles
@@ -509,6 +542,10 @@ def region_request(nets, active, poly_count, tech, substrate, root=ROOT, section
             shapes.extend(dict(net=net,layer=layer,rect=r) for r in rects(region))
     order=[r['name'] for r in extract.load_stack(Path(root)/'tech/stack.json')['rows'] if r['type']=='conductor']
     extra = {}
+    if kit_version is None:
+        kit_version = selected_version(Path(root)/'tech')
+    if kit_version >= (6, 0):
+        extra['kit_version'] = kit_version
     if wire_model == 'complete':
         device_poly = []
         for geo in nets.values():
@@ -519,21 +556,22 @@ def region_request(nets, active, poly_count, tech, substrate, root=ROOT, section
                 section_limit=section_limit,poly_count=poly_count)
 
 
-def solve_field_requests(requests,root,section_store=None):
+def solve_field_requests(requests,root,section_store=None,*,work=None):
     # KLayout embeds its own Python. Numerical processes use the pinned Python
     # executable, so NumPy/SciPy versions and process startup are controlled.
     import os, subprocess, tempfile
     from generators.klayout.manifest import executable
     python=Path(executable('klayout')).parent/'python'
-    work=Path(root)/'build'
-    work.mkdir(exist_ok=True)
+    if work is not None:
+        work = Path(work).resolve()
+        work.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='pex-field-',dir=work) as folder:
         request=Path(folder)/'request.json'; output=Path(folder)/'result.json'
         complete = any(r.get('wire_model') == 'complete' for r in requests)
         request.write_text(json.dumps(dict(layouts=requests, monitor_memory=complete)))
         argv = [str(python),'-m','generators.pex.solve_layout',
                 '--input',str(request),'--output',str(output),
-                *(['--section-store',str(section_store)] if section_store is not None else [])]
+                *(['--section-store',str(Path(section_store).resolve())] if section_store is not None else [])]
         env = {**os.environ,'OPENBLAS_NUM_THREADS':'1','OMP_NUM_THREADS':'1','MKL_NUM_THREADS':'1'}
         if complete:
             from generators.pex.complete_memory import GuardReached, monitored_run

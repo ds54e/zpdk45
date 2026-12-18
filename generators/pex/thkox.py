@@ -1,14 +1,13 @@
 # SPDX-FileCopyrightText: 2026 The ZPDK45 contributors
 # SPDX-License-Identifier: Apache-2.0
 """Bind isolated thick-oxide MOS from routed LVS to the saved-layout RC engine."""
-from collections import defaultdict, deque
+from collections import Counter, defaultdict, deque
 from contextlib import redirect_stdout
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from fractions import Fraction
 from hashlib import sha256
 import io
 import json
-import math
 import os
 from pathlib import Path
 import shutil
@@ -17,7 +16,7 @@ import tempfile
 from generators.klayout import netlist_ref
 from generators.pcells.tapvia import Inputs
 from generators.pcells.thkox import DEVICES
-from generators.pex import corners, extract, layout_ports, layout_rc, spice_writer
+from generators.pex import extract, layout_ports, layout_rc, spice_writer
 from generators.pex.rules import NETLIST_BYTE_LIMIT
 from models.fit.junction_geometry import dimensions
 
@@ -28,6 +27,7 @@ SUBSTRATE = 'VSS'
 METALS = ('metal1', 'metal2')
 CUT = 'via1'
 TERMINALS = 'DGSB'
+BIND_LIMIT = 5000
 
 
 def io_contracts(kit):
@@ -38,8 +38,8 @@ def io_contracts(kit):
 def read_reference(text, cell, kit):
     """Read one flat, guarded-X IO subcircuit with exact instance and net names."""
     cards = [line.split() for line in layout_ports._cards(text)]
-    if (len(cards) < 3 or cards[0][:2] != ['.subckt', cell] or len(cards[0]) < 3
-            or cards[-1] not in (['.ends', cell], ['.ends'])):
+    if (len(cards) < 3 or len(cards[0]) < 3 or cards[0][0].lower() != '.subckt' or cards[0][1] != cell
+            or cards[-1][0].lower() != '.ends' or cards[-1][1:] not in ([], [cell])):
         raise ValueError('IO_PEX_REFERENCE: expected one selected .subckt with ordered ports')
     pins = tuple(cards[0][2:])
     wrappers = {c['spice_wrapper'] for c in io_contracts(kit).values()}
@@ -109,7 +109,7 @@ def compare_lvs(gds, reference, report, cell, kit, app, *, timeout=None):
 
 
 def read_masks(db, path, cell, inputs):
-    """Read transformed rectangles and top metal labels from the LVS snapshot."""
+    """Read transformed rectangles and metal labels from the LVS snapshot."""
     layout = db.Layout()
     try:
         layout.read(str(path))
@@ -135,11 +135,13 @@ def read_masks(db, path, cell, inputs):
             continue
         name, purpose = allowed.get((info.layer, info.datatype), ('', ''))
         if purpose == 'label':
-            for shape in top.shapes(index).each():
-                if not shape.is_text() or shape.text.x % inputs.grid or shape.text.y % inputs.grid:
-                    raise ValueError('IO_PEX_GEOMETRY: expected an on-grid top metal label')
-                text = shape.text
+            while not iterator.at_end():
+                shape = iterator.shape()
+                text = shape.text.transformed(iterator.trans()) if shape.is_text() else None
+                if text is None or text.x % inputs.grid or text.y % inputs.grid:
+                    raise ValueError('IO_PEX_GEOMETRY: expected an on-grid metal label')
                 labels.append((text.string, name, text.x, text.y))
+                iterator.next()
             continue
         if purpose != 'drawing':
             raise ValueError('IO_PEX_GEOMETRY: unsupported GDS layer or purpose')
@@ -159,18 +161,174 @@ def read_masks(db, path, cell, inputs):
     return {name: mask.merged() for name, mask in masks.items()}, labels, markers
 
 
-def metal_regions(db, masks, labels, inputs, expected, tech):
-    """Map labelled access points to conductor components through via1."""
-    if len(labels) != len(expected) or {label[0] for label in labels} != expected:
-        raise ValueError('IO_PEX_TOPOLOGY: expected one top metal label per schematic net')
+def components(db, masks, tech):
+    """Return every connected metal1/via1/metal2 component, with layout_rc's connectivity rules."""
+    layers = {name: masks[name].dup() for name in (*METALS, CUT)}
+    graph = db.LayoutToNetlist('IO metal components', tech['dbu_nm'] / 1000)
+    for name, region in layers.items():
+        graph.register(region, name)
+        graph.connect(region)
+    for side in ('bottom', 'top'):
+        graph.connect(layers[CUT], layers[tech['layers'][CUT][side]])
+    graph.extract_netlist()
+    graph.check_extraction_errors()
+    circuit = graph.netlist().top_circuit()
+    return [{name: db.Region(list(graph.shapes_of_net(net, region).merged().each()))
+             for name, region in layers.items()} for net in (circuit.each_net() if circuit else ())]
+
+
+def metal_regions(db, masks, labels, inputs, formal, internal, tech):
+    """Bind port labels to metal components and leave the unlabelled internal components."""
+    if len(labels) != len(formal) or {label[0] for label in labels} != formal:
+        raise ValueError('IO_PEX_TOPOLOGY: expected one top metal label per schematic port')
     for name in METALS:
         if not (masks[CUT] - masks[name]).is_empty():
             raise ValueError(f'IO_PEX_GEOMETRY: {CUT} requires coverage by {name}')
     anchors = {net: dict(net=net, layer=layer,
                          rect=layout_ports._label_rect(db, masks[layer], x, y, int(inputs.grid)))
                for net, layer, x, y in labels}
-    geo = {layer: masks[layer] for layer in (*METALS, CUT) if not masks[layer].is_empty()}
-    return anchors, layout_rc.named_regions(geo, anchors, tech)
+    free, metal = [], {}
+    for comp in components(db, masks, tech):
+        bound = [net for net, anchor in anchors.items() if anchor['layer'] in comp
+                 and (db.Region(db.Box(*anchor['rect'])) - comp[anchor['layer']]).is_empty()]
+        if bound:
+            metal[bound[0]] = comp
+        else:
+            free.append(comp)
+    if len(metal) != len(formal) or len(free) != len(internal):
+        raise ValueError('IO_PEX_TOPOLOGY: metal components differ from the schematic ports and internal nets')
+    return anchors, {**metal, **dict(enumerate(free))}
+
+
+def bind_internal(landed, devices, internal, limit=BIND_LIMIT):
+    """Map each unlabelled component (an int) to the internal net of the same wiring.
+
+    Devices on named nets only are compared as a multiset. The others are grouped by the internal nets they share
+    and refined by their neighbours' colours, so each group is matched alone and the wiring spelling is irrelevant.
+    Identical groups pair in layout order with the schematic names in sorted order.
+    """
+    rows = sorted(landed, key=lambda row: (row[0], row[1]['W'], row[1]['L'],
+                                           [row[2][term].rect for term in TERMINALS]))
+    drawn = [device_key(kind, parameters, (landings[term].net for term in TERMINALS))
+             for kind, parameters, landings in rows]
+    wanted = [device_key(d['device'], d['parameters'], (d['terminals'][term] for term in TERMINALS))
+              for d in devices]
+    drawn = [(key[:3], tuple(('n', net) if isinstance(net, int) else net for net in key[3:])) for key in drawn]
+    wanted = [(key[:3], tuple(('n', net) if net in internal else net for net in key[3:])) for key in wanted]
+    differs = ValueError('IO_PEX_TOPOLOGY: internal metal wiring differs from the schematic')
+    inner = lambda row: [net for net in row[1] if isinstance(net, tuple)]
+    fixed = [Counter(row for row in side if not inner(row)) for side in (drawn, wanted)]
+    drawn, wanted = ([row for row in side if inner(row)] for side in (drawn, wanted))
+    color = {net: 0 for row in drawn + wanted for net in inner(row)}
+    color.update((('n', name), 0) for name in internal)
+
+    def view(row, shade):
+        return tuple((0, shade[net]) if isinstance(net, tuple) else (1, net) for net in row[1])
+
+    def refine(rows, shade):
+        seen, names = defaultdict(list), {}
+        for row in rows:
+            for role, net in enumerate(row[1]):
+                if isinstance(net, tuple):
+                    seen[net].append((role, row[0], view(row, shade)))
+        return {net: names.setdefault((old, tuple(sorted(seen[net]))), len(names)) for net, old in shade.items()}
+
+    def settle(mine, theirs, shade):
+        """Refine the colours until they are stable. None as soon as the drawn and schematic sides differ."""
+        stable = False
+        while not stable:
+            new = refine(mine + theirs, shade)
+            if Counter(new[net] for net in new if isinstance(net[1], int)) != Counter(
+                    new[net] for net in new if isinstance(net[1], str)):
+                return None
+            stable = len(set(new.values())) == len(set(shade.values()))
+            shade = new
+        same = Counter((row[0], view(row, shade)) for row in mine) == Counter(
+            (row[0], view(row, shade)) for row in theirs)
+        return shade if same else None
+
+    color = settle(drawn, wanted, color)
+    if color is None or fixed[0] != fixed[1]:
+        raise differs
+
+    def split(side):
+        parent = {net: net for row in side for net in inner(row)}
+
+        def root(net):
+            while parent[net] != net:
+                net = parent[net]
+            return net
+
+        for row in side:
+            first, *others = {root(net) for net in inner(row)}
+            parent.update((other, first) for other in others)
+        parts = {}
+        for row in side:
+            parts.setdefault(root(inner(row)[0]), []).append(row)
+        return list(parts.values())
+
+    def signature(part):
+        return tuple(sorted((row[0], view(row, color)) for row in part))
+
+    groups = [defaultdict(list), defaultdict(list)]
+    for table, parts in zip(groups, (split(drawn), sorted(split(wanted), key=lambda part: min(
+            net[1] for row in part for net in inner(row))))):
+        for part in parts:
+            table[signature(part)].append(part)
+    if {key: len(parts) for key, parts in groups[0].items()} != {key: len(parts) for key, parts in groups[1].items()}:
+        raise differs
+    work = 0
+
+    def match(part, target):
+        """Return a net map from the drawn part onto the target, or None.
+
+        Individualise the first drawn net of the smallest tied colour class against each schematic net of that
+        class, one at a time, and refine again. A class of one net on each side is a binding.
+        """
+        nets = list(dict.fromkeys(net for row in part for net in inner(row)))
+        goal = sorted({net for row in target for net in inner(row)}, key=lambda net: net[1])
+
+        def solve(shade):
+            nonlocal work
+            work += 1
+            if work > limit:
+                raise ValueError('IO_PEX_TOPOLOGY: internal wiring search exceeded its work limit')
+            shade = settle(part, target, shade)
+            if shade is None:
+                return None
+            size = Counter(shade[net] for net in nets)
+            tied = [net for net in nets if size[shade[net]] > 1]
+            if not tied:
+                back = {shade[net]: net for net in goal}
+                return {net: back[shade[net]] for net in nets}
+            first = min(tied, key=lambda net: size[shade[net]])
+            fresh = max(shade.values()) + 1
+            for choice in [net for net in goal if shade[net] == shade[first]]:
+                found = solve({**shade, first: fresh, choice: fresh})
+                if found is not None:
+                    return found
+            return None
+
+        try:
+            return solve({net: color[net] for net in (*nets, *goal)})
+        except RecursionError:
+            raise ValueError('IO_PEX_TOPOLOGY: internal wiring search exceeded its work limit') from None
+
+    mapping = {}
+    for key, parts in groups[0].items():
+        free = list(groups[1][key])
+        for part in parts:
+            for target in free:
+                found = match(part, target)
+                if found is not None:
+                    mapping.update((net[1], name[1]) for net, name in found.items())
+                    free.remove(target)
+                    break
+            else:
+                raise differs
+    if set(mapping.values()) != set(internal):
+        raise differs
+    return mapping
 
 
 def only_box(region, where):
@@ -232,6 +390,13 @@ def contact_port(db, region, contacts, metal):
     return layout_ports.Port(candidates[0], 'metal1', layout_ports._box_tuple(rect))
 
 
+def pin_rect(db, rect):
+    """The terminal's 2 DBU port box: the pin must coincide with it and not add square counting."""
+    x0, y0, x1, y1 = rect
+    point = db.Box(*rect).center()
+    return max(x0, point.x - 1), max(y0, point.y - 1), min(x1, point.x + 1), min(y1, point.y + 1)
+
+
 def device_key(device, parameters, nets):
     return device, Fraction(parameters['W']), Fraction(parameters['L']), *nets
 
@@ -252,12 +417,13 @@ def bind_layout(gds, reference, report, evidence, schematic, inputs, tech):
     if len(markers) != gates.count() or len(markers) != len(devices):
         raise ValueError('IO_PEX_DEVICE_INVENTORY: expected one marked gate per reference unit')
     remaining = gates.dup()
-    expected = {name for name, in schematic.reference['expected_nets']}
-    anchors, metal = metal_regions(db, masks, labels, inputs, expected, tech)
+    formal = set(schematic.pins)
+    internal = {name for name, in schematic.reference['expected_nets']} - formal
+    anchors, metal = metal_regions(db, masks, labels, inputs, formal, internal, tech)
 
     contracts = io_contracts(inputs.root)
     wrapper = dimensions(inputs.root)
-    discovered = defaultdict(deque)
+    landed = []
     for marker in sorted(markers, key=layout_ports._box_tuple):
         gate_region = remaining.overlapping(db.Region(marker))
         gate = only_box(gate_region, 'unclaimed gate at the marker')
@@ -271,7 +437,9 @@ def bind_layout(gds, reference, report, evidence, schematic, inputs, tech):
         contract = contracts[kind]['layout']
         well = masks[contract['well']].overlapping(gate_region)
         island = active.overlapping(gate_region)
-        tap = active.overlapping(well) - island
+        tap = active.overlapping(well).not_overlapping(poly)
+        if not (tap - (well & masks[contract['tap_implant']])).is_empty():
+            raise ValueError('IO_PEX_GEOMETRY: local body tap requires its well and implant')
         drain, source, width, length = junctions(db, only_box(island, 'channel island'), gate,
                                                   only_box(tap, 'local body tap'))
         require_junction_geometry(drain, source, width, inputs.dbu_nm, wrapper['end'], wrapper['lobe'])
@@ -281,6 +449,15 @@ def bind_layout(gds, reference, report, evidence, schematic, inputs, tech):
         # Span and junction terms come from the drawing. The shared renderer
         # forwards W, L, NF and M to the audited installed wrapper.
         parameters = dict(W=float(width * inputs.dbu_nm), L=float(length * inputs.dbu_nm), NF=1, M=1)
+        landed.append((kind, parameters, landings))
+
+    mapping = bind_internal(landed, devices, internal)
+    discovered = defaultdict(deque)
+    for kind, parameters, landings in landed:
+        landings = {term: replace(port, net=mapping.get(port.net, port.net)) for term, port in landings.items()}
+        for port in landings.values():
+            if port.net in internal:
+                anchors.setdefault(port.net, dict(net=port.net, layer=port.layer, rect=pin_rect(db, port.rect)))
         key = device_key(kind, parameters, (port.net for port in landings.values()))
         discovered[key].append(layout_ports.InstancePorts(kind, parameters, landings))
 
@@ -294,39 +471,26 @@ def bind_layout(gds, reference, report, evidence, schematic, inputs, tech):
     return layout_ports.LayoutPorts(cell, inputs.dbu_nm, schematic.pins, SUBSTRATE, anchors, instances)
 
 
-def selected_inputs(kit, selector):
-    from generators.symbols.schematic import thkox_library_source
-
+def selected_inputs(kit, selector, library=None):
+    """Check the installed inputs. The application cannot import the model sources, so the host passes the digest."""
     corner = layout_rc.selected_corner(kit, selector)
     for relative in (MODULE, *(f'devices/thkox/{kind}.json' for kind in DEVICES)):
         if (kit/relative).read_bytes() != (ROOT/relative).read_bytes():
             raise ValueError(f'stale installed IO extraction input: {relative}')
-    if (kit/LIBRARY).read_bytes() != thkox_library_source(ROOT).read_bytes():
+    if library is None:
+        from generators.symbols.schematic import thkox_library_source
+        library = digest(thkox_library_source(ROOT))
+    if digest(kit/LIBRARY) != library:
         raise ValueError('stale installed thick-oxide library')
     return corner
 
 
 def write_rc(job):
     """Expose the two sides of isolated vias as ports to the shared RC engine."""
-    from generators.pex.coefficients import Coefficients
-
     kit = Path(job['kit'])
-    corner = selected_inputs(kit, job['corner'])
-    tech = layout_rc.scaled_technology(extract.technology(), corner)
+    corner = selected_inputs(kit, job['corner'], job['library'])
     bindings = job['ports']
-    if bindings['dbu_nm'] != tech['dbu_nm']:
-        raise ValueError('verified port DBU differs from the extraction technology')
-    geo, _, _, rectangles = spice_writer.read_layout(job['layout'], tech, kit)
-    provider = Coefficients(section_limit=job['section_limit'])
-    limits = {name: 512 * provider.environment(name)[0]['minimum_width']
-              for name in ('poly', *METALS)}
-    mapping = spice_writer.layer_mapping(kit)
-    for rect in rectangles:
-        name, _ = mapping[rect.layer, rect.datatype]
-        if name in limits and min(rect.x2 - rect.x1, rect.y2 - rect.y1) * tech['dbu_nm'] > limits[name]:
-            raise ValueError(f'{name}: width beyond verified extrapolation range')
-    nets = layout_rc.named_regions(geo, bindings['nets'], tech)
-    ports = layout_rc.wire_ports(bindings)
+    tech, nets, ports, rectangles = layout_rc.read_wires(job, kit, corner, METALS)
     cuts = {}
     for name, regions in nets.items():
         via = regions.get(CUT)
@@ -337,22 +501,7 @@ def write_rc(job):
         for layer in METALS:
             ports[name].append(spice_writer.Port('via1.' + layer, name, layer, (x - 1, y - 1, x + 1, y + 1)))
         cuts[name] = layout_ports._box_tuple(cut)
-    networks = {name: spice_writer.native_network(regions, ports[name], tech)
-                for name, regions in nets.items()}
-    caps, report = spice_writer.field_capacitances(
-        nets, tech, bindings['substrate'], ROOT, rectangles, job['section_limit'], job['section_store'])
-    outside = [notice for notice in report['notices'] if 'width beyond' in notice]
-    if outside:
-        raise ValueError(', '.join(outside))
-    caps = layout_rc.scale_capacitances(caps, corner)
-    if any(not math.isfinite(cap['farads']) or cap['farads'] <= 0 for cap in caps):
-        raise ValueError('invalid scaled wire capacitance')
-    report['components'] = layout_rc.scale_capacitances(report['components'], corner)
-    totals = dict.fromkeys(nets, 0.0)
-    for cap in caps:
-        for name in (cap['a'], cap['b']):
-            totals[name] += cap['farads']
-
+    networks, caps, report = layout_rc.solve_wires(job, kit, corner, tech, nets, ports, rectangles)
     text = layout_rc.render(bindings, networks, caps, corner, kit)
     series = []
     written = [line.split() for line in text.splitlines() if line.startswith('R')]
@@ -366,13 +515,7 @@ def write_rc(job):
                     nodes = [first, second] if a == m1 else [second, first]
                     series.append(dict(net=name, cut_dbu=cuts[name], element=element, metal_nodes=nodes))
         offset += len(edges)
-    report.update(rc_corner=corner.selector, reference_temperature_c=corners.REFERENCE_TEMPERATURE_C,
-                  units=dict(resistance='ohm', capacitance='F', dbu='nm'),
-                  dbu_nm=tech['dbu_nm'], substrate=bindings['substrate'], net_totals_F=totals,
-                  resistor_count=len(written), series_via1=series,
-                  scope=dict(sheet_resistance=list(layout_ports.METALS), cut_resistance=list(layout_ports.VIAS),
-                             wire_capacitance=['area', 'fringe', 'mutual', 'field_substrate'],
-                             device_capacitance='guarded device models'))
+    report['series_via1'] = series
     spice_writer.write_text(job['output'], text, report)
     return report
 
@@ -393,34 +536,26 @@ def native(request):
 def run(layout, cell, netlist, output, application, section_limit, section_store, selector, *, timeout=None):
     """Run routed LVS and the shared RC engine on one private input snapshot."""
     from tools.zpdk45_drc import run_tool
-    from tools.zpdk45_lvs import report_aliases_input, selected_kit
+    from tools.zpdk45_lvs import selected_kit
 
     if type(section_limit) is not int or section_limit < 1:
         raise ValueError('--section-limit must be a positive integer')
+    from generators.symbols.schematic import thkox_library_source
+
     kit = (selected_kit() or ROOT/'build/pdk').resolve()
-    corner = selected_inputs(kit, selector)
-    layout, netlist, output, app = (Path(path).resolve() for path in (layout, netlist, output, application))
-    for path in (layout, netlist):
-        if not path.is_file():
-            raise ValueError('layout and reference inputs must be regular files')
-        if report_aliases_input(output, path):
-            raise ValueError('output must differ from the saved inputs')
-    if not app.is_file():
-        raise ValueError('set TOOLS_PREFIX or --klayout to the pinned application')
-    ancestor = output.parent
-    while not ancestor.exists():
-        ancestor = ancestor.parent
-    if not ancestor.is_dir():
-        raise ValueError('output parent must be a directory')
+    # The selected library digest is taken once here. The application checks the installed file against it.
+    library = digest(thkox_library_source(ROOT))
+    corner = selected_inputs(kit, selector, library)
+    inputs, output, app, ancestor = layout_rc.extraction_paths(output, application, layout=layout, netlist=netlist)
 
     with tempfile.TemporaryDirectory(prefix='zpdk45-io-pex-', dir=ancestor) as directory:
         folder = Path(directory)
         gds, reference, lvs_report = (folder/name for name in ('layout.gds', 'reference.spice', 'match.rpt'))
-        shutil.copyfile(layout, gds)
-        shutil.copyfile(netlist, reference)
+        shutil.copyfile(inputs['layout'], gds)
+        shutil.copyfile(inputs['netlist'], reference)
         schematic = read_reference(reference.read_text(), cell, kit)
         evidence = compare_lvs(gds, reference, lvs_report, cell, kit, app, timeout=timeout)
-        tech = layout_rc.scaled_technology(extract.technology(), corner)
+        tech = layout_rc.scaled_technology(layout_rc.kit_technology(kit), corner)
         try:
             ports = asdict(bind_layout(gds, reference, lvs_report, evidence, schematic, Inputs(kit), tech))
         except RuntimeError as exc:
@@ -429,15 +564,13 @@ def run(layout, cell, netlist, output, application, section_limit, section_store
         destination, report, error, request = (folder/name for name in
                                               ('rc.spice', 'report.json', 'error.json', 'request.json'))
         request.write_text(json.dumps(dict(layout=str(gds), kit=str(kit),
-                                          corner=corner.selector, ports=ports, output=str(destination),
-                                          report=str(report), error=str(error), section_limit=section_limit,
-                                          section_store=str(Path(section_store).resolve())
+                                          corner=corner.selector, library=library, ports=ports,
+                                          output=str(destination), report=str(report), error=str(error),
+                                          section_limit=section_limit, section_store=str(Path(section_store).resolve())
                                           if section_store else None)))
         script = folder/'run.py'
-        script.write_text('import sys\n'
-                          f'sys.path.insert(0, {str(ROOT)!r})\n'
-                          'from generators.pex.thkox import native\n'
-                          'native(request)\n')
+        script.write_text(f'import sys\nsys.path.insert(0, {str(ROOT)!r})\n'
+                          'from generators.pex.thkox import native\nnative(request)\n')
         result = run_tool([str(app), '-b', '-r', str(script),
                                  '-rd', f'request={request}'], capture_output=True, text=True, timeout=timeout,
                                 env={**os.environ, 'QT_QPA_PLATFORM': 'offscreen'})

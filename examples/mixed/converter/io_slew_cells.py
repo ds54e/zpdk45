@@ -307,18 +307,20 @@ def install(library, *, root=ROOT):
     """Replace the three masters in the private IO library used by the die."""
     path = library/'libs.ref'/active.LIBRARY
     cells = {name: master(name, root=root) for name in NAMES}
+    cdls = {}
     for view in ('gds', 'cdl', 'spice', 'lef'):
         aggregate = path/view/f'{active.LIBRARY}.{view}'
         if view == 'lef':
             all_cells = (cells[name] if name in cells else active.master(name, root=root) for name in active.SPECS)
-            aggregate.write_text(lef(all_cells, root=root, specs=active.DIMENSIONS, uses=active.USES))
+            aggregate.write_text(lef(all_cells, root=root, specs=active.DIMENSIONS, uses=active.USES, cdls=cdls))
         for name, cell in cells.items():
             dest = path/view/f'{name}.{view}'
             if view == 'gds':
                 write_gds(cell, dest, root=root, library=active.LIBRARY)
             elif view == 'lef':
-                dest.write_text(lef((cell,), root=root, specs=active.DIMENSIONS, uses=active.USES))
+                dest.write_text(lef((cell,), root=root, specs=active.DIMENSIONS, uses=active.USES, cdls=cdls))
             else:
                 dest.write_text(cards(name, root, spice=view == 'spice'))
         if view == 'cdl':
-            aggregate.write_text(''.join((path/view/f'{name}.cdl').read_text() for name in active.SPECS))
+            cdls = {name: (path/view/f'{name}.cdl').read_text() for name in active.SPECS}
+            aggregate.write_text(''.join(cdls.values()))

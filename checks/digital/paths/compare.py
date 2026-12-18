@@ -398,32 +398,62 @@ class MacroLiberty(Liberty):
     """
     def __init__(self, text):
         super().__init__(text)
-        self.macros = set()
+        self.macro_cap_scale = {}
 
     def add_macros(self, text):
         library = parse(text)
-        types = {group.args[0]: group.attrs for group in library.children('type')}
+        unit = library.attrs.get('capacitive_load_unit')
+        scales = {'pf': 1000., 'ff': 1.}
+        if not isinstance(unit, tuple) or len(unit) != 2 or unit[1] not in scales:
+            raise ValueError('Expected macro Liberty capacitive_load_unit in pf or ff')
+        scale = float(unit[0]) * scales[unit[1]]
+        if not math.isfinite(scale) or scale <= 0:
+            raise ValueError('Expected a finite positive macro Liberty capacitive_load_unit')
+        type_groups = library.children('type')
+        types = {group.args[0]: group.attrs for group in type_groups}
+        if len(types) != len(type_groups):
+            raise ValueError('A macro Liberty view repeats the type name')
+        macros = {}
         for cell in library.children('cell'):
             name = cell.args[0]
-            if name in self.cells:
+            if name in self.cells or name in macros:
                 raise ValueError(f'A macro Liberty view repeats the cell {name}')
-            pins = {pin.args[0]: pin for pin in cell.children('pin')}
+            pin_groups = cell.children('pin')
+            pins = {pin.args[0]: pin for pin in pin_groups}
+            if len(pins) != len(pin_groups):
+                raise ValueError(f'A macro Liberty view repeats the pin name in {name}')
+            buses = set()
             for bus in cell.children('bus'):
+                bus_name = bus.args[0]
+                if bus_name in buses or bus_name in pins:
+                    raise ValueError(f'A macro Liberty view repeats the bus name {name}/{bus_name}')
+                buses.add(bus_name)
                 kind = types.get(bus.attrs.get('bus_type'))
                 if kind is None or kind.get('base_type') != 'array':
-                    raise ValueError(f'Unknown bus type on {name}/{bus.args[0]}')
+                    raise ValueError(f'Unknown bus type on {name}/{bus_name}')
                 low, high = sorted(int(kind[key]) for key in ('bit_from', 'bit_to'))
-                for bit in range(low, high+1):
-                    pins[f'{bus.args[0]}[{bit}]'] = Group('pin', (f'{bus.args[0]}[{bit}]',), dict(bus.attrs))
-            self.cells[name] = pins
-            self.macros.add(name)
+                bits = dict.fromkeys(f'{bus_name}[{bit}]' for bit in range(low, high+1))
+                for child in bus.children('pin'):
+                    if len(child.args) != 1 or child.args[0] not in bits or bits[child.args[0]] is not None:
+                        raise ValueError(f'Invalid or duplicate bus child pin on {name}/{bus_name}: {child.args}')
+                    bits[child.args[0]] = child.attrs
+                for bit, attrs in bits.items():
+                    if bit in pins or bit in buses:
+                        raise ValueError(f'A macro Liberty view repeats the pin {name}/{bit}')
+                    pins[bit] = Group('pin', (bit,), {**bus.attrs, **(attrs or {})})
+            macros[name] = pins
+        self.cells.update(macros)
+        self.macro_cap_scale.update(dict.fromkeys(macros, scale))
 
     def pin_load_ff(self, master, pin, rising):
-        if master not in self.macros:
+        if master not in self.macro_cap_scale:
             return super().pin_load_ff(master, pin, rising)
         attrs = self.pin(master, pin).attrs
         key = 'rise_capacitance' if rising else 'fall_capacitance'
-        return 1000 * float(attrs.get(key, attrs.get('capacitance', 0)))
+        load = self.macro_cap_scale[master] * float(attrs.get(key, attrs.get('capacitance', 0)))
+        if not math.isfinite(load):
+            raise ValueError(f'Expected a finite macro Liberty capacitance on {master}/{pin}')
+        return load
 
 
 def merged_liberty(texts):

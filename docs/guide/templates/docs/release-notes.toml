@@ -8,6 +8,37 @@ text = '''
 '''
 
 [[blocks]]
+when = "release_60"
+text = '''
+## 6.0
+
+Release 6.0 is predictive only. All six commands in `bin/zprobe` work
+after you move the installed kit. They are `match-audit`, `sta-audit`,
+`lut-size`, `ms-check`, `view-audit` and `pex-audit`.
+
+- **Parasitic extraction.** This release fixes extraction for thick-oxide
+  devices and IO cells. Stage 2 qualification of the complete extractor
+  passed with zero stage failures. The corpus covered 707 layouts and
+  5,527 complete sections. One layout used fallback extraction. The run
+  also checked 20,879 groupings and 12,202 preservation cases.
+- **Layout and circuit checks.** This release tightens DRC, LVS, Liberty
+  parsing and timing checks. It improves Monte Carlo interpolation across
+  transistor lengths, analog sizing and replay, and static noise margin
+  and readback sensing in the single-bank `v45_sram_kib` checks.
+- **Running the tools.** First-run diagnostics are clearer. Command-line
+  tools restrict where they write temporary files. Static checks cover
+  module loading and isolation from the source tree.
+
+The `pex-audit` test structures have no 3D field-solver baseline. The
+64×32 SRAM layout shows placement only and remains unrouted. See the
+[measurement limits](limits.md) and [check results](status.md).
+
+Run `make kit-version VERSION=6.0 && make pdk` to build this release.
+For an earlier kit, replace `6.0` with `4.5`, `5.0` or `5.5`.
+
+'''
+
+[[blocks]]
 when = "release_55"
 text = '''
 ## 5.5
@@ -126,20 +157,25 @@ and are not part of `make check`.
   against 20.41 mV. The coupon is a lumped circuit of project values, not an
   extraction of a layout.
 
-Rerun a bench from the top of the source tree or of the installed kit, into a
-new path under `build/`. The benches need Python 3.12 or later, NumPy, SciPy,
-and ngspice 44.2.
+Rerun a bench from the top of the source tree or the installed kit. The
+benches need Python 3.12 or later, NumPy, SciPy and ngspice 44.2.
 In the installed kit, set `TOOLS_PREFIX` to the absolute path of the tool
 installation. The installed copies of `examples/analog/schematic.py`,
 `tools/clkbuf_handoff.py` and `tools/release_closure.py` hold only the
 functions the benches use. The substrate check has no command-line entry point,
 so call its `main` function.
 
+Save results in a new private directory outside the installed kit. Writing
+files inside the kit invalidates its inventory and changes its digest.
+If you set `TMPDIR`, make sure it points outside the kit before running
+`mktemp`. Run the commands in the same shell so they share `$OUT`.
+
 ```sh
-mkdir -p -m 700 build
-python3 -B generators/mixed/v45_sar10b.py simulate --corner tt --out build/sar10b-tt.json
-python3 -B generators/sram/v45_sram_kib.py simulate --size 128x64 --out build/sram-kib
-python3 -B -c "from checks.mixed.v45_dnwell_sub import main; raise SystemExit(main(['simulate', '--out', 'build/dnwell.json']))"
+OUT=$(mktemp -d)
+chmod 700 "$OUT"
+python3 -B generators/mixed/v45_sar10b.py simulate --corner tt --out "$OUT/sar10b-tt.json"
+python3 -B generators/sram/v45_sram_kib.py simulate --size 128x64 --out "$OUT/sram-kib"
+python3 -B -c 'from checks.mixed.v45_dnwell_sub import main; raise SystemExit(main())' simulate --out "$OUT/dnwell.json"
 ```
 
 See the [4.5 circuit bench limits](limits.md#release-45-circuit-benches).

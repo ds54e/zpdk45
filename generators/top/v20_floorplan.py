@@ -229,6 +229,9 @@ def _geometry(plan, frame, slots):
     contracts = macro_terminals()
     if macros.keys() != contracts.keys() or any(p.cell != p.instance for p in macros.values()):
         raise ValueError('Expected the ldo, comparator, sram and controller macros')
+    _unique(((name(item).upper(), None)
+             for item in chain((slot.pad.instance for slot in slots), macros,
+                               (shifter.instance for shifter in plan.pad_ring.shifters))), 'placement')
     for item in plan.pad_ring.shifters:
         spec = ACTIVE_CELLS.get(item.cell)
         if spec is None or spec.kind != Kind.SHIFTER:
@@ -236,13 +239,10 @@ def _geometry(plan, frame, slots):
         contracts[item.instance] = {pin.name: Terminal(BANKS[pin.bank].rails[1],
                 pin.direction.value.lower(), pin.rail) for pin in spec.terminals}
     pads = {slot.pad.instance: slot.bbox_dbu for slot in slots}
-    _unique(((item, None) for item in (*[s.pad.instance for s in slots], *macros,
-                                      *(s.instance for s in plan.pad_ring.shifters))), 'placement')
     keepouts = {}
     access = {}
     for item in (*plan.macros, *plan.pad_ring.shifters):
         owner, box, halo = item.instance, item.bbox_dbu, item.halo_dbu
-        name(owner)
         _grid(box, 4, grid, owner)
         _grid((halo,), 1, grid, f'{owner} halo')
         if box[0] >= box[2] or box[1] >= box[3] or halo < 0: raise ValueError(f'{owner}: invalid box or halo')

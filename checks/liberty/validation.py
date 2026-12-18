@@ -1,16 +1,19 @@
 """Liberty mutations, cross-corner comparisons and trial libraries."""
 import re
 import math
+from collections import deque
 from itertools import product
 
 from generators.digital.liberty import writer
 from generators.digital.liberty.config import GRIDS
-from generators.digital.liberty.parse import parse
+from generators.digital.liberty.parse import LEX, parse, unquote
 from generators.digital.stdcells.generate import topology
 
 
+# Trial inputs are checked against the writer's canonical bytes before slicing.
 CELL_BLOCK = re.compile(r'^  cell \((\w+)\) \{\n.*?^  \}\n', re.M | re.S)
 TEMPLATE = re.compile(r'^  lu_table_template \((delay|constraint)\) \{.*?^  \}\n', re.M | re.S)
+_EULER_V2_ONLY = ('FA_X1', 'SDFFR_X1')
 
 
 def trial_library(shipped, pilot, corner, names):
@@ -37,13 +40,33 @@ def trial_library(shipped, pilot, corner, names):
     return trial
 
 
-def switch_function(name, state):
+def _cell_topology(name):
+    """Return ordered ports, output pins and switch devices for either catalog."""
+    if name in _EULER_V2_ONLY:
+        from generators.digital.stdcells.euler_v2 import source_cell
+
+        source = source_cell(name)
+        devices = [(fet.identity, fet.polarity, fet.right, fet.gate, fet.left)
+                   for fet in source.fets]
+        return source.ports, source.outputs, devices
+    # Legacy cells place their single output immediately before the supply pins.
+    ports, devices = topology(name)
+    return ports, ports[-3:-2], devices
+
+
+def switch_function(name, state, output='Y'):
     """Independent connected-component solution of the cell's switch circuit.
 
     Only the generated topology is shared with the producer. Rebuild conducting
     components on each iteration so internal inverter nodes can settle too.
     """
-    _, devices = topology(name)
+    _, outputs, devices = _cell_topology(name)
+    if output not in outputs:
+        raise ValueError(f'Unknown switch output {output} on {name}')
+    return _switch_output(devices, state, output)
+
+
+def _switch_output(devices, state, output):
     fixed = dict(state, VDD=1, VSS=0)
     known = fixed.copy()
     for _ in range(len(devices) + 1):
@@ -65,9 +88,9 @@ def switch_function(name, state):
             if rails:
                 resolved.update(dict.fromkeys(component, next(iter(rails))))
         if resolved == known:
-            if 'Y' not in resolved:
+            if output not in resolved:
                 raise ValueError('Independent switch output is undriven')
-            return resolved['Y']
+            return resolved[output]
         known = resolved
     raise ValueError('Independent switch circuit did not settle')
 
@@ -77,36 +100,46 @@ def sensitizing_states(lib):
     count = 0
     for cell in lib.children('cell'):
         name, = cell.args
-        ports, _ = topology(name)
-        if 'Y' not in ports or not ports[:-3]:
-            continue
-        inputs = ports[:-3]
-        output, = [p for p in cell.children('pin') if p.args == ('Y',)]
-        expected = set()
-        for source in inputs:
-            sides = [p for p in inputs if p != source]
-            for bits in product((0, 1), repeat=len(sides)):
-                state = dict(zip(sides, bits))
-                before = switch_function(name, dict(state, **{source: 0}))
-                after = switch_function(name, dict(state, **{source: 1}))
-                if before != after:
-                    sense = 'positive_unate' if after > before else 'negative_unate'
-                    expected.add((source, tuple(sorted(state.items())), sense))
-        actual = []
-        for arc in output.children('timing'):
-            if arc.attrs['timing_type'] != 'combinational':
-                raise ValueError('Unexpected combinational timing type')
-            terms = arc.attrs.get('when', '').split(' & ')
-            state = {}
-            for term in filter(None, terms):
-                if not re.fullmatch(r'!?[A-Za-z_][A-Za-z_0-9]*', term) or term.lstrip('!') in state:
-                    raise ValueError('Invalid independent side-input condition')
-                state[term.lstrip('!')] = int(not term.startswith('!'))
-            actual.append((arc.attrs['related_pin'], tuple(sorted(state.items())), arc.attrs.get('timing_sense')))
-        if len(actual) != len(expected) or set(actual) != expected:
-            raise ValueError('Incomplete or extra sensitizing states or senses: ' + name)
-        count += len(expected)
+        ports, outputs, devices = _cell_topology(name)
+        inputs = ports[:-(len(outputs) + 2)]
+        if name in _EULER_V2_ONLY:
+            if 'Q' in outputs or not inputs:
+                continue
+        else:
+            if 'Y' not in ports or not ports[:-3]:
+                continue
+        for output in outputs:
+            pin, = (p for p in cell.children('pin') if p.args == (output,))
+            count += _check_sensitizing_states(name, pin, inputs, devices)
     return count
+
+
+def _check_sensitizing_states(name, pin, inputs, devices):
+    output, = pin.args
+    expected = set()
+    for source in inputs:
+        sides = [p for p in inputs if p != source]
+        for bits in product((0, 1), repeat=len(sides)):
+            state = dict(zip(sides, bits))
+            before = _switch_output(devices, dict(state, **{source: 0}), output)
+            after = _switch_output(devices, dict(state, **{source: 1}), output)
+            if before != after:
+                sense = 'positive_unate' if after > before else 'negative_unate'
+                expected.add((source, tuple(sorted(state.items())), sense))
+    actual = []
+    for arc in pin.children('timing'):
+        if arc.attrs.get('timing_type') != 'combinational':
+            raise ValueError('Unexpected combinational timing type')
+        terms = arc.attrs['when'].split(' & ') if 'when' in arc.attrs else ()
+        state = {}
+        for term in terms:
+            if not re.fullmatch(r'!?[A-Za-z_][A-Za-z_0-9]*', term) or term.lstrip('!') in state:
+                raise ValueError('Invalid independent side-input condition')
+            state[term.lstrip('!')] = int(not term.startswith('!'))
+        actual.append((arc.attrs.get('related_pin'), tuple(sorted(state.items())), arc.attrs.get('timing_sense')))
+    if len(actual) != len(expected) or set(actual) != expected:
+        raise ValueError(f'Incomplete or extra sensitizing states or senses: {name}/{output}')
+    return len(expected)
 
 
 def sequential_timing_groups(lib):
@@ -114,50 +147,57 @@ def sequential_timing_groups(lib):
     count = 0
     for cell in lib.children('cell'):
         name, = cell.args
-        ports, _ = topology(name)
-        if 'Q' not in ports:
-            continue
+        ports, outputs, _ = _cell_topology(name)
+        if name in _EULER_V2_ONLY:
+            if 'Q' not in outputs:
+                continue
+        else:
+            if 'Q' not in ports:
+                continue
         cell_kind = name.split('_X')[0]
-        if cell_kind not in ('DFF', 'DFFR', 'DLH', 'SDFF'):
+        if cell_kind not in ('DFF', 'DFFR', 'DLH', 'SDFF', 'SDFFR'):
             raise ValueError('Unknown independent sequential cell kind: ' + name)
         latch = cell_kind == 'DLH'
+        scan = cell_kind in ('SDFF', 'SDFFR')
+        reset = cell_kind in ('DFFR', 'SDFFR')
+        reset_condition = ' & RN' if reset else ''
         clock = 'G' if latch else 'CLK'
         state_kind = 'latch' if latch else 'ff'
         state = {'data_in': 'D', 'enable': 'G'} if latch else {'clocked_on': clock, 'next_state': 'D'}
-        if cell_kind == 'SDFF':
+        if scan:
             state['next_state'] = '(!SE & D) | (SE & SI)'
-        if cell_kind == 'DFFR':
+        if reset:
             state['clear'] = '!RN'
         groups = [group for group in cell.groups if group.name in ('ff', 'latch')]
         if [(g.name, g.args, g.attrs) for g in groups] != [(state_kind, ('IQ', 'IQN'), state)]:
             raise ValueError('Incorrect sequential state description: ' + name)
         expected = set()
-        def require(target, source, timing, edges=('rise', 'fall'), sense='non_unate', when=''):
+        def require(target, source, timing, edges=('rise', 'fall'), sense='non_unate', when=None):
             constraint = timing.split('_')[0] in ('setup', 'hold', 'recovery', 'removal')
             tables = tuple(sorted(edge + '_constraint' for edge in edges)) if constraint else tuple(sorted(
                 table for edge in edges for table in ('cell_' + edge, edge + '_transition')))
             expected.add((target, source, timing, when, None if constraint else sense, tables))
-        if cell_kind == 'SDFF':
+        if scan:
             for condition in ('!SE', 'SE'):
-                require('Q', clock, 'rising_edge', when=condition)
+                require('Q', clock, 'rising_edge', when=condition + reset_condition)
         else:
             require('Q', clock, 'rising_edge')
         if latch:
             require('Q', 'D', 'combinational', sense='positive_unate')
         for axis in ('setup', 'hold'):
             timing = axis + ('_falling' if latch else '_rising')
-            if cell_kind == 'SDFF':
+            if scan:
                 for pin, condition in (('D', '!SE'), ('SI', 'SE'),
                                        ('SE', '!D & SI'), ('SE', 'D & !SI')):
-                    require(pin, clock, timing, when=condition)
+                    require(pin, clock, timing, when=condition + reset_condition)
             else:
                 require('D', clock, timing)
-        if cell_kind == 'DFFR':
+        if reset:
             require('Q', 'RN', 'clear', ('fall',), 'positive_unate')
             for axis in ('recovery', 'removal'):
                 require('RN', clock, axis + '_rising', ('rise',))
         actual = [(pin.args[0], arc.attrs.get('related_pin'), arc.attrs.get('timing_type'),
-                   arc.attrs.get('when', ''), arc.attrs.get('timing_sense'),
+                   arc.attrs.get('when'), arc.attrs.get('timing_sense'),
                    tuple(sorted(g.name for g in arc.groups)))
                   for pin in cell.children('pin') for arc in pin.children('timing')]
         if len(actual) != len(expected) or set(actual) != expected:
@@ -178,19 +218,35 @@ def terminal_order(cell, netlist):
         raise ValueError('Independent netlist terminal order mismatch: ' + name)
 
 
-def scan_test_cell(lib):
-    """Check every test-cell group against the independent scan pin contract."""
+def _validated_scan_cells(lib):
     scan = [cell for cell in lib.children('cell') if cell.args == ('SDFF_X1',)]
-    if len(scan) != 1 or len(scan[0].children('test_cell')) != 1:
-        raise ValueError('Expected one SDFF_X1 test cell')
-    test, = scan[0].children('test_cell')
+    cells = lib.children('cell')
+    name = 'SDFFR_X1'
+    matching = [cell for cell in cells if cell.args == (name,)]
+    candidates = [('SDFF_X1', scan)]
+    if matching:
+        candidates.append((name, matching))
+    scans = []
+    tests = set()
+    for name, matching in candidates:
+        if len(matching) != 1 or len(matching[0].children('test_cell')) != 1:
+            raise ValueError(f'Expected one {name} test cell')
+        cell, = matching
+        test, = cell.children('test_cell')
+        _check_scan_test_cell(name, test)
+        scans.append(cell)
+        tests.add(id(test))
+
     pending = [lib]
     while pending:
         group = pending.pop()
-        if group.name == 'test_cell' and group is not test:
+        if group.name == 'test_cell' and id(group) not in tests:
             raise ValueError('Unexpected Liberty test cell group')
         pending.extend(group.groups)
+    return scans
 
+
+def _check_scan_test_cell(name, test):
     pins = {
         ('D',): {'direction': 'input'},
         ('SI',): {'direction': 'input', 'signal_type': 'test_scan_in'},
@@ -199,63 +255,136 @@ def scan_test_cell(lib):
         ('Q',): {'direction': 'output', 'function': 'IQ', 'signal_type': 'test_scan_out'},
     }
     state = {'clocked_on': 'CLK', 'next_state': 'D'}
+    if name == 'SDFFR_X1':
+        pins[('RN',)] = {'direction': 'input'}
+        state['clear'] = '!RN'
     storage = [(g.name, g.args, g.attrs) for g in test.groups if g.name != 'pin']
     actual_pins = test.children('pin')
     if (test.args or test.attrs or any(group.groups for group in test.groups)
             or storage != [('ff', ('IQ', 'IQN'), state)]
             or len(actual_pins) != len(pins)
             or {pin.args: pin.attrs for pin in actual_pins} != pins):
-        raise ValueError('Incorrect SDFF_X1 test cell description')
-    return scan[0]
+        raise ValueError(f'Incorrect {name} test cell description')
+
+
+def scan_test_cell(lib):
+    """Validate all scan test groups and return SDFF_X1."""
+    return _validated_scan_cells(lib)[0]
+
+
+def _check_sdff_signal_pins(signal_pins):
+    pins = [(pin.args, pin.attrs.get('direction')) for pin in signal_pins]
+    if pins != [((pin,), 'input') for pin in ('D', 'SI', 'SE', 'CLK')] + [(('Q',), 'output')]:
+        raise ValueError('Incorrect SDFF_X1 signal pin inventory')
 
 
 def scan_structure(lib, netlist):
-    scan = scan_test_cell(lib)
-    pins = [(pin.args, pin.attrs.get('direction')) for pin in scan.children('pin')]
-    if pins != [((pin,), 'input') for pin in ('D', 'SI', 'SE', 'CLK')] + [(('Q',), 'output')]:
-        raise ValueError('Incorrect SDFF_X1 signal pin inventory')
-    clock, output = scan.children('pin')[-2:]
-    if clock.attrs.get('clock') != 'true' or output.attrs.get('function') != 'IQ':
-        raise ValueError('Incorrect SDFF_X1 clock or output function')
-    if [pin.args for pin in scan.children('pg_pin')] != [('VDD',), ('VSS',)]:
-        raise ValueError('Incorrect SDFF_X1 supply pin inventory')
-    terminal_order(scan, netlist)
+    for scan in _validated_scan_cells(lib):
+        name, = scan.args
+        ports, _, _ = _cell_topology(name)
+        pins = scan.children('pin')
+        if name == 'SDFF_X1':
+            _check_sdff_signal_pins(pins)
+        else:
+            expected = [((pin,), 'input') for pin in ports[:-3]] + [(('Q',), 'output')]
+            if [(pin.args, pin.attrs.get('direction')) for pin in pins] != expected:
+                raise ValueError(f'Incorrect {name} signal pin inventory')
+        clock, output = pins[ports.index('CLK')], pins[-1]
+        if clock.attrs.get('clock') != 'true' or output.attrs.get('function') != 'IQ':
+            raise ValueError(f'Incorrect {name} clock or output function')
+        if [pin.args for pin in scan.children('pg_pin')] != [('VDD',), ('VSS',)]:
+            raise ValueError(f'Incorrect {name} supply pin inventory')
+        terminal_order(scan, netlist)
     return sequential_timing_groups(lib)
 
 
+def _tokens(text, start, end):
+    return (token for token in LEX.finditer(text, start, end)
+            if not token[0].startswith(('/*', '//', '\\')))
+
+
+def _group_spans(text, group, arg, depth):
+    """Yield the header, body and closing offsets of matching Liberty groups."""
+    header = [group, '(', arg, ')'] if arg else [group, '(', ')']
+    recent = deque(maxlen=len(header))
+    level = 0
+    start = None
+    for token in _tokens(text, 0, len(text)):
+        if token[0] == '{':
+            if level == depth:
+                parts = [part[0] for part in recent]
+                if arg and len(parts) == len(header):
+                    parts[2] = unquote(parts[2])
+                if parts == header:
+                    start, body = recent[0].start(), token.end()
+            level += 1
+        elif token[0] == '}':
+            level -= 1
+            if level == depth and start is not None:
+                yield start, body, token.end()
+                start = None
+        recent.append(token)
+    if level:
+        raise ValueError('Unbalanced Liberty group braces')
+
+
+def _group_lines(text, start, end):
+    line = text.rfind('\n', 0, start) + 1
+    if text[line:start].strip():
+        return start, end
+    return line, end + int(text.startswith('\n', end))
+
+
 def change_cell(text, name, change):
-    cell, = (m for m in CELL_BLOCK.finditer(text) if m[1] == name)
-    updated = change(cell[0])
-    if updated == cell[0]:
+    matches = list(_group_spans(text, 'cell', name, depth=1))
+    if len(matches) != 1:
+        raise ValueError('Expected one Liberty control cell: ' + name)
+    (start, _, end), = matches
+    start, end = _group_lines(text, start, end)
+    cell = text[start:end]
+    updated = change(cell)
+    if updated == cell:
         raise ValueError('Missing Liberty control target: ' + name)
-    return text[:cell.start()] + updated + text[cell.end():]
+    return text[:start] + updated + text[end:]
 
 
 def change_condition(text, name, pin, timing, old, new):
+    condition = re.compile(r'timing_type\s*:\s*' + re.escape(timing)
+                           + r'\s*;\s*when\s*:\s*("' + re.escape(old) + r'")\s*;')
+
     def change(cell):
-        pattern = rf'(    pin \({pin}\) \{{.*?)(?=^    \}})'
-        match = re.search(pattern, cell, re.M | re.S)
-        condition = '        timing_type : '+timing+';\n        when : "'+old+'";'
-        updated = match[0].replace(condition, condition.replace('"'+old+'"', '"'+new+'"'), 1)
-        return cell[:match.start()] + updated + cell[match.end():]
+        span = next(_group_spans(cell, 'pin', pin, depth=1), None)
+        if span is None:
+            return cell
+        start, _, end = span
+        target = cell[start:end]
+        for _, body, stop in _group_spans(target, 'timing', '', depth=1):
+            for token in _tokens(target, body, stop):
+                match = condition.match(target, token.start(), stop)
+                if match:
+                    first, last = match.span(1)
+                    return cell[:start + first] + '"' + new + '"' + cell[start + last:]
+        return cell
+
     return change_cell(text, name, change)
 
 
 def remove_timing_group(text, name, source, *, condition=None):
-    cell = text.index('  cell (' + name + ')')
-    pattern = r'      timing \(\) \{\s*related_pin : "' + re.escape(source) + '";'
+    """Remove the first matching timing group from the named cell."""
+    pattern = r'\s*related_pin : "' + re.escape(source) + '";'
     if condition is not None:
-        pattern += r'\s*timing_type : \w+;\s*when : "' + re.escape(condition) + '";'
-    match = re.search(pattern, text[cell:])
-    if match is None:
+        # Shipped delay and constraint arcs place `when` on either side of `timing_type`.
+        pattern += r'\s*(?:timing_type : \w+;\s*)?when : "' + re.escape(condition) + '";'
+    related = re.compile(pattern)
+
+    def change(cell):
+        for start, body, end in _group_spans(cell, 'timing', '', depth=2):
+            if related.match(cell, body, end):
+                start, end = _group_lines(cell, start, end)
+                return cell[:start] + cell[end:]
         raise ValueError('Missing timing-group control input')
-    start = cell + match.start()
-    depth = 0
-    for end in range(text.index('{', start), len(text)):
-        depth += (text[end] == '{') - (text[end] == '}')
-        if depth == 0:
-            return text[:start] + text[end+2:]
-    raise ValueError('Unterminated timing group')
+
+    return change_cell(text, name, change)
 
 
 def remove_conditional_arc(text):

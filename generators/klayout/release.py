@@ -274,6 +274,10 @@ class Ownership:
                 tag = group["min_release"] if "min_release" in group else group.get("release")
             checked_release(tag, owner or "inherited declarations")
             if group in config["components"]:
+                if "max_release" in group:
+                    maximum = checked_release(group["max_release"], group["label"])
+                    if version(maximum) < version(tag):
+                        raise ValueError(f"{group['label']}: maximum release precedes ownership")
                 self.groups.append(dict(group, release=tag))
                 if "range_data" in group:
                     path = group["range_data"]
@@ -373,6 +377,7 @@ class Ownership:
         """Return mandatory installed paths for the selected release."""
         return {name for group in self.groups
                 if group.get("required") and reached(group["release"], selected)
+                and ("max_release" not in group or selected <= version(group["max_release"]))
                 and (source is None or source in group["files"])
                 for name in group["installed"]}
 
@@ -516,10 +521,18 @@ def installed_text(path, selected=None, *, omitted=None, root=None):
     text = ((ROOT if root is None else root) / path).read_text()
     if omitted is None:
         omitted = later_components(kit_version() if selected is None else selected)
+    edits = []
     for group in omitted:
         for edit in group.get("fragments", []):
             if edit["path"] == path:
-                start = text.index(edit["start"])
-                end = text.index(edit["end"], start) if "end" in edit else start + len(edit["start"])
-                text = text[:start] + edit.get("replacement", "") + text[end:]
+                edits.append(edit)
+    return project_fragments(text, edits)
+
+
+def project_fragments(text, edits):
+    """Apply ordered text fragments to a source or staged installation."""
+    for edit in edits:
+        start = text.index(edit["start"])
+        end = text.index(edit["end"], start) if "end" in edit else start + len(edit["start"])
+        text = text[:start] + edit.get("replacement", "") + text[end:]
     return text

@@ -213,6 +213,10 @@ warnings separately in its summary and `die/drc.lyrdb`.
 The full mixed check also compares each named pad's position and orientation
 with the pin plan and reads back the instances from GDS.
 
+With the 6.0 controller, the 480 × 300 µm die has 24 top-level instances, including 14 pads.
+Whole-die DRC found zero violations and 433 density warnings. Both LVS
+comparisons matched 730 MOSFETs and 24 clamp diodes.
+
 With the 5.0 controller, the 480 × 300 µm die has 24 top-level instances, including 14 pads.
 Whole-die DRC found zero violations and 433 density warnings. Both LVS
 comparisons matched 722 MOSFETs and 24 clamp diodes.
@@ -259,6 +263,12 @@ on the two pad-ring rails measure the magnitude of the time average and
 the largest instantaneous magnitude over 0–60.5 ns. The table rounds the
 largest reading of each kind up to a whole µA. Each rail has a separate
 top wire from the supply pad's core contact to each block.
+
+The [6.0 current record](currents-v60.toml) gives peak VDD current bounds of
+100 µA at the comparator and 1,066 µA at the controller. With both peaks
+coincident, the comparator VDD drop is 2.125 mV along the top route and
+4.028 mV across the shared pad landing, for 6.153 mV from plate to block.
+
 The table below uses the [4.5 current measurements and path resistances](currents.toml).
 The [5.0 current record](currents-v50.toml) uses routed pins on the south and
 west edges of the controller and the corresponding wire loads.
@@ -281,7 +291,8 @@ below 20% of a code (6.25 mV). Controller peak drops stay below 50 mV.
 <!-- end supply table -->
 
 VDD uses metal1 and metal7 at eight times their minimum widths (0.52
-and 3.20 µm), with six parallel cuts at each via level. The controller's
+and 3.20 µm). Each via level has eight parallel cuts in 6.0 and six
+in earlier releases. The controller's
 VDD branch jogs above the controller to clear its metal1. VSS uses the
 same layers at four times their minimum widths (0.26 and 1.60 µm), with
 four parallel cuts at each level. The nominal minimum-width resistances
@@ -324,7 +335,8 @@ above cover only the block currents. The pad-cell drops have no budget.
 To repeat the current measurement, use the directory containing `die.json`,
 `die/placement.json`, `comparator.cdl` and `flow/routed.cdl` from a mixed
 check as `$run`. With the 5.0 kit, set the output to
-`examples/mixed/converter/currents-v50.toml`. These commands refresh the 4.5
+`examples/mixed/converter/currents-v50.toml`. With 6.0, use
+`examples/mixed/converter/currents-v60.toml`. These commands refresh the 4.5
 record and the table above.
 
 ```sh

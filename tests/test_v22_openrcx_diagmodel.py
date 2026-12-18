@@ -23,7 +23,7 @@ import unittest
 from unittest.mock import patch
 
 from checks.common import single_thread_env
-from tools import _receipt_io
+from tools import _receipt_io, strict_io
 from tools import openrcx_diagmodel as diag
 from tools import openrcx_rules as base
 
@@ -168,10 +168,9 @@ class UnitTests(unittest.TestCase):
     def test_spef_coupling_and_unit_conversion(self):
         neighbors = {'a': {'b'}, 'b': {'a'}}
         data = diag._read_live_spef(SPEF, neighbors)
-        self.assertAlmostEqual(data['a'][0], 10)
-        self.assertAlmostEqual(data['b'][0], 12)
-        self.assertAlmostEqual(data['a'][1].total * 1e15, 3)
-        self.assertAlmostEqual(data['b'][1].total * 1e15, 5)
+        for name, resistance, total in (('a', 10, 3), ('b', 12, 5)):
+            self.assertAlmostEqual(data[name][0], resistance)
+            self.assertAlmostEqual(data[name][1].total * 1e15, total)
         self.assertAlmostEqual(data['a'][1].mutual * 1e15, 2)
         self.assertEqual(data['a'][1].mutual, data['b'][1].mutual)
         for changed in (SPEF.replace('b_z a_z 0.002', 'b_z a_z 0.003').replace('*2 0.005', '*2 0.006'),
@@ -216,7 +215,8 @@ class UnitTests(unittest.TestCase):
     def test_strict_json_probes_detect_a_lenient_parser(self):
         payload = self.payload()
         evidence = diag._seal_receipt(payload, diagmodel_report(self.tech, rules=self.on))
-        with patch.object(diag, 'strict_json', side_effect=lambda raw, label: json.loads(raw)):
+        with patch.object(diag, 'strict_json', side_effect=lambda raw, _: json.JSONDecoder().decode(
+                raw.decode(json.detect_encoding(raw)))):
             hardening = diag._file_controls(payload, evidence)['hardening_probes']
         self.assertFalse(hardening['passed'])
         self.assertEqual(hardening['status'], 0)
@@ -252,10 +252,10 @@ class UnitTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Symlink'), diag.stage_output(alias / '..' / 'output'):
             self.fail('publication reached a symlink ancestor')
         parent.chmod(0o770)
-        with patch.object(_receipt_io, 'private_group', return_value=False):
-            with self.assertRaisesRegex(ValueError, 'group is not a private user group'):
-                with diag.stage_output(parent / 'output'):
-                    self.fail('publication reached a group-writable parent')
+        with (patch.object(_receipt_io, 'private_group', return_value=False),
+              self.assertRaisesRegex(ValueError, 'group is not a private user group'),
+              diag.stage_output(parent / 'output')):
+            self.fail('publication reached a group-writable parent')
         self.assertEqual(list(parent.iterdir()), [])
 
     def test_cli_seal_deterministic_across_hash_seeds(self):
@@ -264,12 +264,9 @@ from tools.openrcx_diagmodel import _seal_receipt
 payload = {name: name.encode() for name in {'receipt-rules', 'manifest'}}
 print(_seal_receipt(payload, {'measurements': {key: len(key) for key in {'a', 'ab', 'abc'}}}).decode())
 '''
-        results = []
-        for seed in ('1', '42'):
-            result = subprocess.run([sys.executable, '-B', '-c', fixture], cwd=base.ROOT, check=True,
-                                    env=single_thread_env(extra={'PYTHONHASHSEED': seed}), capture_output=True,
-                                    timeout=30)
-            results.append(result.stdout)
+        results = [subprocess.check_output([sys.executable, '-B', '-c', fixture], cwd=base.ROOT,
+                                           env=single_thread_env(extra={'PYTHONHASHSEED': seed}),
+                                           stderr=subprocess.PIPE, timeout=30) for seed in ('1', '42')]
         self.assertEqual(*results)
 
     def test_tool_error_is_refusal(self):
@@ -378,10 +375,9 @@ class ReceiptVerdictTests(unittest.TestCase):
     def test_receipt_rejects_resealed_on_rules_digests(self):
         record = self.capture_fixture()
         for corner in diag.CORNER_RULES:
-            with self.subTest(corner=corner):
-                message = f'{corner} on_rules_sha256 disagrees with bundled rules'
-                with patch.dict(record['corners'][corner], on_rules_sha256='0' * 64):
-                    self.assert_resealed_refusal(record, message, cli=True)
+            message = f'{corner} on_rules_sha256 disagrees with bundled rules'
+            with self.subTest(corner=corner), patch.dict(record['corners'][corner], on_rules_sha256='0' * 64):
+                self.assert_resealed_refusal(record, message, cli=True)
 
     def test_receipt_rejects_resealed_raw_gate_changes(self):
         report = self.capture_fixture()
@@ -483,7 +479,7 @@ class DiagSweepShardTests(unittest.TestCase):
 def edit_cached_sweep(store, tech, series, filename, row, value):
     key = base._sweep_cache_key(tech, series[0], extra_paths=(Path(diag.__file__),))
     shard = Path(store) / key / filename
-    rows = json.loads(shard.read_bytes())
+    rows = strict_io.parse_strict_json(shard.read_bytes(), str(shard))
     rows[row][1] = value
     shard.write_text(json.dumps(rows), encoding='utf-8')
 
@@ -545,8 +541,7 @@ class SweepStoreTests(unittest.TestCase):
         with (patch.dict(os.environ, {'ZPDK45_TEST_MODE': 'fast'}),
               patch.object(diag, 'solve_diag_sweep_shard') as solve):
             suite = unittest.defaultTestLoader.loadTestsFromTestCase(DiagSweepShardTests)
-            result = unittest.TestResult()
-            suite.run(result)
+            result = suite.run(unittest.TestResult())
         self.assertTrue(result.wasSuccessful())
         self.assertEqual(len(result.skipped), diag.DIAG_SWEEP_SHARDS)
         solve.assert_not_called()
@@ -556,18 +551,18 @@ class LiveTests(unittest.TestCase):
     def test_live_three_corner_capture(self):
         if os.environ.get('ZPDK45_TEST_MODE') == 'fast':
             self.skipTest('live OpenROAD/FVM capture is skipped in fast test mode')
-        work = Path(self.enterContext(TemporaryDirectory(prefix='openrcx-diagmodel-test-')))
-        out = work / 'receipt'
+        out = Path(self.enterContext(TemporaryDirectory(prefix='openrcx-diagmodel-test-'))) / 'receipt'
         with redirect_stdout(StringIO()) as capture:
             self.assertEqual(diag.main(['capture', '--out', str(out), '--run-controls']), 1)
         receipt = diag.verify_receipt(out)
         with redirect_stdout(StringIO()) as verify:
             self.assertEqual(diag.main(['verify', '--receipt', str(out)]), 1)
         self.assertEqual(capture.getvalue(), verify.getvalue())
-        for record in (json.loads(capture.getvalue()), receipt):
-            for field, expected in (('status', 1), ('total_cap_gate_status', 1), ('mutual_cap_gate_status', 0),
-                                    ('qualification_outcome', 'negative_binary_additive_cgnd')):
-                self.assertEqual(record[field], expected)
+        for record in (strict_io.parse_strict_json(capture.getvalue().encode(), 'capture stdout'), receipt):
+            self.assertEqual(record['status'], 1)
+            self.assertEqual(record['total_cap_gate_status'], 1)
+            self.assertEqual(record['mutual_cap_gate_status'], 0)
+            self.assertEqual(record['qualification_outcome'], 'negative_binary_additive_cgnd')
         controls = receipt['controls']
         self.assertEqual({name: control['status'] for name, control in controls.items()},
                          dict(corrupted_diagunder_live=1, diagmodel_off_regression_control=1,
@@ -668,3 +663,292 @@ class LiveTests(unittest.TestCase):
                        and s.lower_width == tech.metals[a - 1].widths[0])
             independent = diag._field(tech, sample, 24)[0].mutual
             self.assertLessEqual(abs(base._bias(values[sample], independent)), 1.0)
+
+
+class ExtractionRegressionTests(unittest.TestCase):
+    def test_grid_shift_receipt_and_truncation_precedence(self):
+        from checks.digital import pex_card
+        def parallel(model, layer, spacing=None):
+            cc = pex_card.BASELINE_CC[layer] * (factor if spacing is not None else 1)
+            return dict(cc=cc, layer=layer, ground=cc, total=2 * cc, maxwell_total=2 * cc, row_sum=0, reciprocity=0,
+                        spacing_nm=spacing or 70, truncation_pct=pex_card.DEFAULT_TRUNC_PCT + truncation)
+
+        self.enterContext(patch.multiple(pex_card, parallel_run=parallel, CROSSOVERS=()))
+        for factor, truncation, shift_ok, verdict in ((1.01, 0, False, 'FAIL'), (1, 1, False, 'FAIL'),
+                (0.9995, 0, False, 'FAIL'), (0.99, 0, True, 'PASS'), (0.99, 1, True, 'INCONCLUSIVE')):
+            with self.subTest(factor=factor, truncation=truncation):
+                card = pex_card.validate_receipt(pex_card.pex_card())
+                control = next(c for c in card['negative_controls'] if c['control_id'] == 'metal2_grid_shift')
+                self.assertEqual((control['passed'], card['verdict']), (shift_ok, verdict))
+                self.assertEqual(card['failed_checks'], dict.fromkeys(pex_card.LAYERS, ['truncation']) if truncation else {})
+                self.assertEqual(card['next_best_probe'] is None, verdict != 'INCONCLUSIVE')
+                self.assertEqual(bool(card['indistinguishable_candidates']), verdict == 'INCONCLUSIVE')
+
+    def test_escaped_ports_and_comma_declarations(self):
+        from generators.digital.rcx import geometry
+        text = (r'module top(\x$[1] , VDD, VSS); input \x$[1] ; inout VDD, VSS; wire n1, n2; wire x, \a+b ; '
+                r'wire [1:0] a, b; CELL u (.A(a[1]),.B(\b [0]),.C(\a+b ),.D(\x$[1] )); wire \n$0 , \wire ; endmodule')
+        nets = {name: geometry.Net('pg', {name: ('B', [])}) for name in ('VDD', 'VSS')}
+        for net, pins in (('x$[1]', ('x$[1]', 'u/D')), ('a[1]', ('u/A',)), ('b[0]', ('u/B',)), ('a+b', ('u/C',))):
+            nets[net] = geometry.Net('signal', {pin: ('I', []) for pin in pins})
+        route = geometry.Route('top', 1000, {'u': ('CELL', 'R0', 0, 0)}, nets)
+        masters = {'CELL': dict.fromkeys('ABCD', ('I', 'SIGNAL'))}
+        self.assertEqual(geometry.logical_inventory(text, masters, route).nets.keys(), nets.keys())
+        for source, bad in (('n1, n2', 'n1, n1'), ('n1, n2', 'n1,'), ('n1, n2', 'n1,,n2'), ('n1, n2', 'n1, 2bad'),
+                            ('VDD, VSS)', 'VDD, VDD, VSS)'), ('VDD, VSS)', 'VDD,,VSS)'), (r'\x$[1] ,', r'\x$[1],'),
+                            (r'\a+b ;', r'\a+b;'), ('wire x,', 'wire q+r,'), ('wire x,', 'wire [3:0] w, x; wire x,'),
+                            (r'\a+b )', 'a+b)'), (r'\wire ;', 'wire;'), (r'\wire ;', r'\wire '), ('a[1])', r'\a[1] )'),
+                            ('n1, n2', ', '.join(rf'\n{i}    ' for i in range(16)) + ','),
+                            (r'\x$[1] )', 'x$[1])'), (r'\x$[1] )', r'\x$ [1])')):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                geometry.logical_inventory(text.replace(source, bad), masters, route)
+
+    def test_supply_named_vector_does_not_absorb_signal_pin(self):
+        from generators.digital.rcx import geometry
+        text = 'module top(); CELL u (.A({connection}), .Y({bus}[0])); wire [0:0] unused, {bus}; endmodule'
+        masters = {'CELL': {'A': ('I', 'SIGNAL'), 'Y': ('O', 'SIGNAL'), 'VDD': ('B', 'POWER'), 'VSS': ('B', 'GROUND')}}
+        for supply, bare in (('VDD', 'VDD'), ('VDD', r'\VDD '), ('VSS', 'VSS')):
+            with self.subTest(supply=supply, connection=bare):
+                nets = {name: geometry.Net('pg', dict.fromkeys((name, f'u/{name}'), ('B', [])))
+                        for name in ('VDD', 'VSS')}
+                route = geometry.Route('top', 1000, {'u': ('CELL', 'R0', 0, 0)}, nets)
+                nets[supply].pins['u/A'] = ('I', [])
+                nets['w[0]'] = geometry.Net('signal', {'u/Y': ('O', [])})
+                geometry.logical_inventory(text.format(connection=supply, bus='w'), masters, route)
+                bit = f'{supply}[0]'
+                nets[bit] = nets.pop('w[0]')
+                with self.assertRaisesRegex(ValueError, 'Unsupported bare routed Verilog vector'):
+                    geometry.logical_inventory(text.format(connection=bare, bus=supply), masters, route)
+                nets[bit].pins['u/A'] = nets[supply].pins.pop('u/A')
+                geometry.logical_inventory(text.format(connection=bit, bus=supply), masters, route)
+
+
+class CouponAndRoutedCapacitanceTests(unittest.TestCase):
+    @staticmethod
+    def regions(coupon):
+        from klayout.db import Box, Region
+        return {layer: Region([Box(*rect) for rect in rects]).merged()
+                for layer, rects in coupon.layers.items()}
+
+    def test_mom_passive_contract_and_shorted_plates(self):
+        from collections import Counter
+        from models.passive.generate import Inputs as PassiveInputs
+        from tools import analog_pex_ext as analog
+
+        inputs = analog.Inputs()
+        table, stack = analog.extract.load_inputs()
+        tech = analog.extract.technology(table)
+        corners = analog.extraction_corners()
+        passive = PassiveInputs()
+        for count in (2, 3, 5, 16, 127, 128):
+            with self.subTest(count=count):
+                coupon = analog.mom_coupon(inputs, count)
+                section = analog.mom_section(coupon, self.regions(coupon), tech, count)
+                teeth = Counter((pin, layer) for pin, layer, *_ in section['wires'])
+                for layer in analog.MOM_METALS:
+                    self.assertEqual((teeth['PLUS', layer], teeth['MINUS', layer]), ((count + 1) // 2, count // 2))
+                expected = passive.capacitance(bottom='metal2', top=4, fingers=count, L=analog.MOM_L)
+                caps = analog.mom_capacitances(section, stack, corners, count)
+                self.assertEqual(caps['min'], caps['typ'])
+                self.assertEqual(caps['typ'], caps['max'])
+                self.assertTrue(isclose(caps['typ']['capacitance_f'], expected, rel_tol=1e-14))
+                self.assertTrue(isclose(caps['typ']['per_finger_f'], expected / (count - 1), rel_tol=1e-14))
+        shorted = analog.mom_coupon(inputs, 4, shorted=True)
+        with self.assertRaises(analog.MomShortError):
+            analog.mom_section(shorted, self.regions(shorted), tech, 4)
+
+    def test_mos_requires_body_tap_and_each_diffusion_contact(self):
+        from klayout.db import Box, Region
+        from tools import analog_pex_ext as analog
+
+        tech = analog.extract.technology()
+        for device in analog.MOS_DEVICES:
+            coupon = analog.mos_coupon(analog.Inputs(), device, 4)
+            for pin in ('B', *(f'sd{i}' for i in range(5))):
+                with self.subTest(device=device, missing_contact=pin):
+                    saved = self.regions(coupon)
+                    pad = Region(Box(*coupon.anchors[pin][1]))
+                    if pin == 'B':
+                        pad = saved['metal1'].interacting(pad)
+                    contacts = saved['contact'].interacting(pad)
+                    self.assertFalse(contacts.is_empty())
+                    saved['contact'] -= contacts
+                    with self.assertRaisesRegex(analog.extract.OpenCircuit, 'missing body-tap or diffusion contact'):
+                        analog.mos_network(coupon, saved, tech, device, 4)
+
+    def test_mos_requires_each_channel_face_to_reach_its_landing(self):
+        from klayout.db import Box, Region
+        from tools import analog_pex_ext as analog
+
+        tech = analog.extract.technology()
+        for device in analog.MOS_DEVICES:
+            coupon = analog.mos_coupon(analog.Inputs(), device, 4)
+            for i, (left, _, right, _) in enumerate(coupon.layers['poly'][:4]):
+                for x, pin in ((left - 100, i), (right, i + 1)):
+                    with self.subTest(device=device, channel=i, landing=pin):
+                        saved = self.regions(coupon)
+                        saved['active'] -= Region(Box(x, 0, x + 100, 2000))
+                        with self.assertRaisesRegex(analog.extract.OpenCircuit, f'sd{pin} does not reach channel {i}'):
+                            analog.mos_network(coupon, saved, tech, device, 4)
+
+    def test_stub_coupling_and_weighted_return_plane_use_relocated_kit(self):
+        from shutil import copyfile
+        from generators.digital.rcx import allocation, routed, spef, wire
+        from generators.klayout import release
+        from generators.pex import coefficients
+
+        source = Path(__file__).resolve().parents[1]
+        nominal = routed.extract.technology()
+        path_open = Path.open
+
+        def relocated_open(path, *args, **kwargs):
+            if path.is_relative_to(source / 'tech') or path == source / 'generators/pex/rules.json':
+                raise FileNotFoundError('Checkout technology unavailable during extraction')
+            return path_open(path, *args, **kwargs)
+
+        with TemporaryDirectory() as folder:
+            pdk = Path(folder)
+            (pdk / 'tech').mkdir()
+            for name in ('rules.json', 'layers.json'):
+                copyfile(source / 'tech' / name, pdk / 'tech' / name)
+            (pdk / 'libs.tech/pex').mkdir(parents=True)
+            copyfile(source / 'generators/pex/rules.json', pdk / 'libs.tech/pex/rules.json')
+            stack = release.read(source / 'tech/stack.json')
+            stack['field_oxide_reference']['depth_nm']['value'] *= 2
+            (pdk / 'tech/stack.json').write_text(routed.json_text(stack))
+            shapes = [dict(net=n, layer=layer, rect=rect) for n, layer, rect in (
+                ('signal', 'metal2', (0, 0, 2000, 70)),
+                ('VSS', 'metal1', (0, 0, 1000, 70)),
+                ('stub', 'metal2', (0, 140, 200, 210)))]
+            request = dict(shapes=shapes, substrate='VSS', order=['metal1', 'metal2'], poly_count=0)
+            cache = pdk / 'cache'
+            with patch.object(Path, 'open', relocated_open):
+                self.assertEqual(wire.installed_technology(pdk), nominal)
+                field = routed.solve_field(request, pdk=pdk)
+                cached = routed.solve_field(request, cache, pdk=pdk)
+                self.assertEqual(cached['caps'], field['caps'])
+                self.assertEqual(cached['report']['section_store']['status'], 'bypassed')
+                self.assertFalse(cache.exists())
+                with self.assertRaisesRegex(ValueError, 'requires conductor geometry'):
+                    routed.solve_field(dict(request, shapes=[]), pdk=pdk)
+            report = field['report']
+            planes = coefficients.Coefficients(pdk)
+            expected = {kind: planes.environment('metal2', lower)[2].plates(1000)[0] * 70e-9
+                        for kind, lower in (('area', 'metal1'), ('substrate_area', 'substrate'))}
+            pair = ('VSS', 'signal')
+            plane_terms = {row['kind']: row['farads'] for row in report['components'] if (row['a'], row['b']) == pair}
+            for kind, value in expected.items():
+                self.assertTrue(isclose(plane_terms[kind], value, rel_tol=1e-14))
+            spans = allocation.cap_spans(request, report, pdk=pdk)[pair]
+            tiles = {positions['signal'][1]: share for share, positions in spans if 'VSS' in positions}
+            self.assertTrue(isclose(tiles[500] / tiles[1500],
+                                    expected['area'] / expected['substrate_area'], rel_tol=1e-14))
+            self.assertGreater(sum(share for share, positions in spans if 'VSS' not in positions), 0)
+
+            terms = (spef.Terminal('a', 'I'), spef.Terminal('z', 'O'))
+            inventory = spef.Inventory('top', {'signal': spef.LogicalNet('signal', terms),
+                                              'stub': spef.LogicalNet('signal', (spef.Terminal('s', 'I'),)),
+                                              'VSS': spef.LogicalNet('pg', ())})
+            graph = {'signal': dict(points={'1': (0, 35, 'metal2'), '2': (2000, 35, 'metal2')},
+                                    landings={'a': 1, 'z': 2}, resistors=[(1, 2, 10.0)],
+                                    anchors=[(1, (0, 35, 'metal2')), (2, (2000, 35, 'metal2'))])}
+            from tools.analog_pex_ext import extraction_corners
+            corner = extraction_corners()['typ']
+            nets, mutual, ledger = wire.assemble(inventory, graph, request, field, corner, 1, pdk=pdk)
+            stub, = (cap for cap in ledger if (cap['a'], cap['b']) == ('signal', 'stub'))
+            self.assertEqual(stub['treatment'], 'ground')
+            self.assertGreater(stub['farads'], 0)
+            self.assertEqual(nets['stub'].exclusion, 'one-terminal-stub')
+            self.assertFalse(mutual)
+            self.assertTrue(isclose(sum(cap.farads for cap in nets['signal'].ground),
+                                    plane_terms['area'] + plane_terms['substrate_area']
+                                    + plane_terms['fringe'] + stub['farads'], rel_tol=1e-14))
+
+            connected = replace(inventory, nets={**inventory.nets, 'stub': spef.LogicalNet('signal', terms)})
+            graph['stub'] = graph['signal']
+            nets, mutual, _ = wire.assemble(connected, graph, request, field, corner, 1, pdk=pdk)
+            self.assertTrue(isclose(sum(cap.farads for cap in mutual), stub['farads'], rel_tol=1e-14))
+            for label in ('one-terminal-stub', 'power-ground'):
+                mislabeled = {**nets, 'stub': replace(nets['stub'], exclusion=label)}
+                with self.subTest(label=label), patch.object(wire, 'network_elements', return_value=mislabeled):
+                    with self.assertRaisesRegex(ValueError, 'exclusion differs from the logical inventory'):
+                        wire.assemble(connected, graph, request, field, corner, 1, pdk=pdk)
+
+    def test_mos_tap_cut_must_overlap_doped_active(self):
+        from klayout.db import Box, Region
+        from tools import analog_pex_ext as analog
+
+        inputs, tech = analog.Inputs(), analog.extract.technology()
+        for device, kind in zip(analog.MOS_DEVICES, ('ptap', 'ntap'), strict=True):
+            with self.subTest(device=device):
+                coupon = analog.mos_coupon(inputs, device, 4)
+                saved = self.regions(coupon)
+                pad = saved['metal1'].interacting(Region(Box(*coupon.anchors['B'][1])))
+                cuts = saved['contact'].interacting(pad)
+                layer = inputs.tap_layers(kind)['implant']
+                implant = saved[layer].bbox()
+                implant.left = cuts.bbox().right
+                saved[layer] &= Region(implant)
+                self.assertFalse(cuts.interacting(saved[layer]).is_empty())
+                self.assertTrue((cuts & saved[layer]).is_empty())
+                with self.assertRaisesRegex(analog.extract.OpenCircuit, 'missing body-tap or diffusion contact'):
+                    analog.mos_network(coupon, saved, tech, device, 4)
+
+    def test_routed_cli_uses_kit_for_both_extraction_processes(self):
+        from collections import Counter
+        from shutil import copyfile
+        from klayout import db
+        from generators.digital.rcx import geometry, routed, spef
+        from generators.klayout import release
+        from generators.pex import corners
+
+        source = Path(__file__).resolve().parents[1]
+        build = source / 'build'
+        build.mkdir(exist_ok=True)
+        with TemporaryDirectory(dir=build) as folder:
+            work = Path(folder)
+            pdk, flow, out = (work / name for name in ('relocated', 'flow', 'out'))
+            (pdk / 'tech').mkdir(parents=True)
+            (pdk / 'tech/kit.json').write_text('{"version": "5.5"}')
+            for name in ('layers.json', 'rules.json', 'stack.json'):
+                copyfile(source / 'tech' / name, pdk / 'tech' / name)
+            (pdk / corners.INSTALLED).parent.mkdir(parents=True)
+            copyfile(source / 'tech' / corners.FILENAME, pdk / corners.INSTALLED)
+            copyfile(source / 'generators/pex/rules.json', pdk / 'libs.tech/pex/rules.json')
+            for name in routed.layout_rc.READERS:
+                (pdk / name).parent.mkdir(parents=True, exist_ok=True)
+                copyfile(source / name, pdk / name)
+
+            records = [('metal2', 0, 0, 4000, 140)]
+            stub_box = ('metal2', 0, 280, 400, 420)
+            route = geometry.Route('top', 2000, {}, {
+                'signal': geometry.Net('signal', {'a': ('I', []), 'z': ('O', [])}, records),
+                'stub': geometry.Net('signal', {'s': ('I', [stub_box])})})
+            inventory = spef.Inventory('top', {'signal': spef.LogicalNet('signal', (
+                spef.Terminal('a', 'I'), spef.Terminal('z', 'O'))),
+                'stub': spef.LogicalNet('signal', (spef.Terminal('s', 'I'),))})
+            regions = {name: geometry.mask_regions(boxes, db)
+                       for name, boxes in (('signal', records), ('stub', [stub_box]))}
+            contacts = {'signal': {pin: [('metal2', db.Point(x, 70))]
+                                   for pin, x in (('a', 100), ('z', 3900))}}
+            path_open = Path.open
+
+            def without_checkout_tech(path, *args, **kwargs):
+                if path.is_relative_to(source / 'tech'):
+                    raise FileNotFoundError('Checkout technology unavailable during extraction')
+                return path_open(path, *args, **kwargs)
+
+            with (patch.object(Path, 'open', without_checkout_tech),
+                  patch.object(routed, 'completed_flow', return_value=('top', {}, 'a' * 64, {})),
+                  patch.object(routed, 'snapshot_route', return_value=flow),
+                  patch.object(routed, 'get_geometry', return_value=(route, inventory, regions, contacts, {}, Counter()))):
+                self.assertEqual(routed.main(['--pdk', str(pdk), '--flow-dir', str(flow),
+                                              '--rc-corner', 'high', '--out', str(out)]), 0)
+            receipt = release.read(out / 'extraction.json')
+            self.assertEqual(receipt['annotations'], {'signal': ['a', 'z']})
+            self.assertEqual(receipt['exclusions'], {'stub': 'one-terminal-stub'})
+            self.assertEqual(receipt['sheet_r_factor'], 1.10)
+            self.assertGreater(receipt['net_totals']['signal']['resistance_edge_sum_ohm'], 0)
+            ledger = {(row['a'], row['b']): row for row in receipt['physical_capacitance']}
+            self.assertEqual(ledger['signal', 'stub']['treatment'], 'ground')
+            self.assertEqual(ledger['VSS', 'stub']['treatment'], 'reference-only')

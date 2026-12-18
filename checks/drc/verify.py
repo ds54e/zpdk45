@@ -1,11 +1,15 @@
 # SPDX-FileCopyrightText: 2026 The ZPDK45 contributors
 # SPDX-License-Identifier: Apache-2.0
 """Report oracle: category and geometric location, with no category suppression."""
-import re
 import json
-from collections import Counter
+import math
+import re
+from collections import Counter, defaultdict
 from decimal import Decimal
 from checks.drc.expectations import validate_expected
+
+_NUMBER = r'[+-]?(?:\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|(?i:inf(?:inity)?|nan))'
+_POINT = re.compile(rf'({_NUMBER}),\s*({_NUMBER})')
 
 # Hand-computed physical facing edges for implementer self-injection regressions.
 # These are test oracles, not generator parameters or rule replacements.
@@ -33,8 +37,8 @@ def verify_regression_edges(items, rule, delta_nm):
     for item in items:
         if item['rule']!=rule or len(item['values'])!=1 or not item['values'][0].startswith('edge-pair:'):
             raise AssertionError('Regression expects exactly its rule and edge-pair markers')
-        points = [tuple(Decimal(c) for c in pair) for pair in re.findall(r'(-?\d+(?:\.\d+)?),\s*(-?\d+(?:\.\d+)?)',item['values'][0])]
-        if len(points)!=4:
+        points = [tuple(Decimal(c) for c in pair) for pair in _POINT.findall(item['values'][0])]
+        if len(points)!=4 or any(not c.is_finite() for point in points for c in point):
             raise AssertionError('Unreadable regression edge-pair geometry')
         measured = (points[:2],points[2:])
         if not any(all(all(on_segment(point,expected[index]) for point in measured[slot])
@@ -44,47 +48,94 @@ def verify_regression_edges(items, rule, delta_nm):
 
 
 def marker_center(item):
-    points = []
-    for value in item['values']:
-        points += [(float(x), float(y)) for x, y in re.findall(r'(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?),\s*(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)', value)]
-    if not points:
+    points = [(Decimal(x), Decimal(y))
+              for value in item['values'] for x, y in _POINT.findall(value)]
+    if not points or any(not math.isfinite(c) for point in points for c in point):
         raise AssertionError('Native marker has no readable geometric location: ' + str(item))
-    return ((min(x for x, _ in points)+max(x for x, _ in points))/2,
-            (min(y for _, y in points)+max(y for _, y in points))/2)
+    # Round only the midpoint, so a point and an edge pair at the same
+    # location compare identically with the float box boundaries.
+    return tuple(float((min(axis) + max(axis)) / 2) for axis in zip(*points))
+
+
+def in_box(point, box, *, closed=False):
+    x, y = point
+    left, bottom, right, top = box
+    return (left <= x <= right and bottom <= y <= top if closed
+            else left <= x < right and bottom <= y < top)
 
 
 def verify(items, locations):
-    seen = {}
+    """Check categories, optional exact counts, and marker centers in µm.
+
+    Locations may supply closed exclusion boxes through control_boxes,
+    forbidden_boxes, or forbidden_bboxes_um. A closed target_bbox_um
+    bounds markers for the location's target rule.
+    """
+    locations = list(locations)
+    if not locations:
+        raise AssertionError('No DRC case locations to verify')
+    cases = {}
+    by_cell = defaultdict(list)
     for location in locations:
         validate_expected(location['expected'])
         identity = location.get('case_id', location['rule'])
-        if identity in seen:
+        if identity in cases:
             raise AssertionError(f'Duplicate DRC case identity: {identity!r}')
-        seen[identity] = set()
+        cases[identity] = []
+        if location.get('cell'):
+            by_cell[location['cell']].append(location)
+    right = max(location['bbox_um'][2] for location in locations)
+    top = max(location['bbox_um'][3] for location in locations)
     outside = []
     unreadable = []
     for item in items:
         try:
-            x, y = marker_center(item)
+            point = marker_center(item)
         except AssertionError as error:
             unreadable.append(str(error))
             continue
-        matches = [location for location in locations if location['bbox_um'][0] <= x < location['bbox_um'][2]
-                   and location['bbox_um'][1] <= y < location['bbox_um'][3]]
-        if len(matches) != 1:
-            outside.append(item)
+        named = by_cell.get(item.get('cell'))
+        if named:
+            matches = [location for location in named if in_box(point, location['bbox_um'], closed=True)]
+            # A reused cell name can identify two tiles at their shared edge.
+            if len(matches) > 1:
+                matches = [location for location in matches if in_box(point, location['bbox_um'])]
         else:
-            identity = matches[0].get('case_id', matches[0]['rule'])
-            seen[identity].add(item['rule'])
+            matches = [location for location in locations if in_box(point, location['bbox_um'])]
+            if not matches and (point[0] == right or point[1] == top):
+                matches = [location for location in locations if in_box(point, location['bbox_um'], closed=True)]
+        if len(matches) != 1:
+            outside.append({**item, 'center_um': point})
+        else:
+            location = matches[0]
+            identity = location.get('case_id', location['rule'])
+            cases[identity].append({'rule': item['rule'], 'cell': item.get('cell'), 'center_um': point})
     mismatches = []
+    seen = {}
     for location in locations:
         identity = location.get('case_id', location['rule'])
+        markers = cases[identity]
+        counts = Counter(marker['rule'] for marker in markers)
+        seen[identity] = sorted(counts)
         expected = set(location['expected'])
-        if seen[identity] != expected:
+        observed = set(counts)
+        count_mismatches = {
+            rule: {'expected': count, 'observed': counts[rule],
+                   'centers_um': [m['center_um'] for m in markers if m['rule'] == rule]}
+            for rule, count in location.get('expected_counts', {}).items() if counts[rule] != count
+        }
+        forbidden = tuple(box for key in ('control_boxes', 'forbidden_boxes', 'forbidden_bboxes_um')
+                          for box in location.get(key, ()))
+        target = location.get('target_bbox_um')
+        misplaced = [m for m in markers
+                     if any(in_box(m['center_um'], box, closed=True) for box in forbidden)
+                     or (target is not None and m['rule'] == location['rule']
+                         and not in_box(m['center_um'], target, closed=True))]
+        if observed != expected or count_mismatches or misplaced:
             mismatches.append({'case': identity, 'target': location['rule'], 'expected': sorted(expected),
-                               'observed': sorted(seen[identity]),
-                               'missing': sorted(expected-seen[identity]),
-                               'unexpected': sorted(seen[identity]-expected)})
+                               'observed': seen[identity], 'missing': sorted(expected-observed),
+                               'unexpected': sorted(observed-expected), 'count_mismatches': count_mismatches,
+                               'misplaced_markers': misplaced})
     if outside or unreadable or mismatches:
         # Inspect every item before failing. Keep the complete reports in the build output;
         # bound examples in the short result without suppressing any category.
@@ -92,4 +143,4 @@ def verify(items, locations):
                              'outside_by_rule': dict(Counter(item['rule'] for item in outside)),
                              'outside_examples': outside[:3], 'unreadable': unreadable,
                              'case_mismatches': mismatches}, sort_keys=True))
-    return {rule: sorted(ids) for rule, ids in seen.items()}
+    return seen

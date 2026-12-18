@@ -32,6 +32,142 @@ from generators.klayout import release
 
 ROOT = release.ROOT
 STOP_SIGNALS = {signal.SIGINT, signal.SIGTERM}
+GITIGNORE_CLASSES = {
+    b'alnum': b'A-Za-z0-9', b'alpha': b'A-Za-z', b'blank': b' \t',
+    b'cntrl': b'\x00-\x1f\x7f', b'digit': b'0-9', b'graph': b'!-~',
+    b'lower': b'a-z', b'print': b' -~', b'punct': rb'!-\/:-@\[-`{-~',
+    b'space': b' \t\n\r', b'upper': b'A-Z', b'xdigit': b'A-Fa-f0-9',
+}
+
+
+def checkout_bracket(pattern, index):
+    """Translate a Git bracket expression over filename bytes."""
+    negated = pattern[index:index + 1] in (b'!', b'^')
+    index += negated
+    members = []
+    previous = b''
+    while index < len(pattern):
+        char = pattern[index:index + 1]
+        index += 1
+        if char == b'\\':
+            char = pattern[index:index + 1]
+            index += 1
+            members.append(re.escape(char))
+        elif char == b'-' and previous and pattern[index:index + 1] not in (b'', b']'):
+            index += pattern[index:index + 1] == b'\\'
+            end = pattern[index:index + 1]
+            index += 1
+            if previous <= end:
+                members.append(re.escape(previous) + b'-' + re.escape(end))
+            char = b''
+        elif char == b'[' and pattern[index:index + 1] == b':':
+            end = pattern.find(b']', index + 1)
+            if end < 0:
+                break
+            if pattern[end - 1:end] == b':':
+                name = pattern[index + 1:end - 1]
+                if name not in GITIGNORE_CLASSES:
+                    raise ValueError('Unknown Git ignore character class')
+                members.append(GITIGNORE_CLASSES[name])
+                char = b''
+                index = end + 1
+            else:
+                members.append(rb'\[')
+        else:
+            members.append(re.escape(char))
+        if pattern[index:index + 1] == b']':
+            return (b'[^' if negated else b'[') + b''.join(members) + b']', index + 1
+        previous = char
+    raise ValueError('Unclosed Git ignore character class')
+
+
+def checkout_component(tokens):
+    if len(tokens) > 1 and all(token == b'*' for token in tokens):
+        return None  # A whole globstar component can cross slashes.
+    chunks = [b'']
+    for token in tokens:
+        if token == b'*':
+            if len(chunks) == 1 or chunks[-1]:
+                chunks.append(b'')
+        else:
+            chunks[-1] += token
+    prefix, *rest = chunks
+    if rest:
+        # Commit to the earliest match for each interior star and its suffix.
+        prefix += b''.join(b'(?>.*?' + chunk + b')' for chunk in rest[:-1])
+        prefix += b'.*' + rest[-1]
+    return re.compile(prefix, re.DOTALL).fullmatch
+
+
+def checkout_pattern(pattern):
+    tokens = []
+    index = 0
+    while index < len(pattern):
+        char = pattern[index:index + 1]
+        index += 1
+        escaped = char == b'\\'
+        if escaped:
+            char = pattern[index:index + 1]
+            if not char:
+                raise ValueError('Trailing escape in Git ignore pattern')
+            index += 1
+        if char == b'/':
+            yield checkout_component(tokens)
+            tokens = []
+        elif not escaped and char == b'[':
+            bracket, index = checkout_bracket(pattern, index)
+            tokens.append(bracket)
+        elif not escaped and char in (b'*', b'?'):
+            tokens.append(b'.' if char == b'?' else char)
+        else:
+            tokens.append(re.escape(char))
+    yield checkout_component(tokens)
+
+
+def checkout_ignore_rules(lines):
+    for line in lines:
+        # A backslash can protect a trailing space or a special character.
+        line = re.sub(rb'(?<!\\)((?:\\\\)*) +$', rb'\1', line.removesuffix(b'\r'))
+        if not line or line.startswith(b'#'):
+            continue
+        include = line.startswith(b'!')
+        rule = line.removeprefix(b'!')
+        directory_only = rule.endswith(b'/')
+        rule = rule.removesuffix(b'/')
+        anchored = b'/' in rule
+        pattern = rule.removeprefix(b'/')
+        if pattern:
+            try:
+                selectors = tuple(checkout_pattern(pattern))
+            except ValueError:
+                continue  # An invalid Git pattern never matches.
+            yield selectors, anchored, directory_only, include
+
+
+def matches_checkout_glob(parts, pattern):
+    # Track how many path components each prefix of the pattern can consume.
+    positions = {0}
+    for index, selector in enumerate(pattern):
+        if not positions:
+            return False
+        if selector is None:
+            # A trailing /** requires a descendant. Elsewhere **/ can be empty.
+            start = min(positions) + (index == len(pattern) - 1)
+            positions = range(start, len(parts) + 1)
+        else:
+            positions = {pos + 1 for pos in positions
+                         if pos < len(parts) and selector(parts[pos])}
+    return len(parts) in positions
+
+
+def checkout_ignored(parts, rules, *, directory):
+    parts = tuple(map(os.fsencode, parts))
+    ignored = False
+    for pattern, anchored, directory_only, include in rules:
+        if directory or not directory_only:
+            if matches_checkout_glob(parts if anchored else parts[-1:], pattern):
+                ignored = not include
+    return ignored
 
 
 def checkout_files(source):
@@ -49,27 +185,35 @@ def checkout_files(source):
         yield from (Path(os.fsdecode(name)) for name in index.split(b'\0') if name)
         return
 
-    # The repository's ignore rules are basename globs, with a trailing slash
-    # for directory-only matches. Prune directories before visiting children.
     ignore = source/'.gitignore'
     if not ignore.resolve().is_relative_to(source.resolve()):
         raise ValueError('Link leaves checkout: .gitignore')
-    patterns = [line for line in ignore.read_text(encoding='utf-8').splitlines()
-                if line and not line.startswith('#')]
+    rules = tuple(checkout_ignore_rules(ignore.read_bytes().split(b'\n')))
     cache = source/os.environ.get('TOOLS_CACHE', 'build/cache')
     cache_directory = cache.resolve()
     # Path.walk lists symlinks to directories in files when links are not
     # followed, so copy_checkout checks and copies the link itself.
     for directory, dirs, files in source.walk(follow_symlinks=False):
+        parts = directory.relative_to(source).parts
+        # A negated child rule can only apply if its parent is visited.
         dirs[:] = [name for name in dirs if name not in ('.git', 'build', '__pycache__')
                    and directory/name != cache_directory
-                   and not any(Path(name).match(rule.rstrip('/')) for rule in patterns)]
+                   and not checkout_ignored((*parts, name), rules, directory=True)]
         for name in files:
             path = directory/name
             if (name == '.git' or path == cache or name.endswith('.pyc')
-                    or any(Path(name).match(rule) for rule in patterns if not rule.endswith('/'))):
+                    or checkout_ignored((*parts, name), rules, directory=False)):
                 continue
             yield path.relative_to(source)
+
+
+def copy_entry(source, target, *, copy_function=shutil.copy2):
+    if source.is_symlink():
+        # shutil's file copy can stat the referent before checking the link.
+        os.symlink(os.readlink(source), target)
+        shutil.copystat(source, target, follow_symlinks=False)
+    else:
+        copy_function(source, target, follow_symlinks=False)
 
 
 def copy_checkout(source, destination, *, copy_function=shutil.copy2):
@@ -82,7 +226,7 @@ def copy_checkout(source, destination, *, copy_function=shutil.copy2):
         if path.is_symlink() and not (target.parent/path.readlink()).resolve().is_relative_to(destination.resolve()):
             raise ValueError(f'Link leaves checkout: {name}')
         target.parent.mkdir(parents=True, exist_ok=True)
-        copy_function(path, target, follow_symlinks=False)
+        copy_entry(path, target, copy_function=copy_function)
     return destination
 
 
@@ -512,6 +656,20 @@ def defer_interrupts(*, exiting):
                     signal.signal(sig, handler)
 
 
+def replace_staged(source, target):
+    try:
+        source.replace(target)
+    except OSError as exc:
+        if exc.errno != errno.EXDEV:
+            raise
+        # Copy into the destination filesystem before replacing its live entry.
+        with tempfile.TemporaryDirectory(dir=target.parent) as folder:
+            pending = Path(folder)/'pending'
+            copy_entry(source, pending)
+            pending.replace(target)
+        source.unlink()
+
+
 @contextmanager
 def release_update(archive, *, requested=None, verify=None, exiting=False):
     """Serialize publication and selection, and roll back partial updates."""
@@ -532,28 +690,39 @@ def release_update(archive, *, requested=None, verify=None, exiting=False):
         with tempfile.TemporaryDirectory(dir=archive) as staging:
             stage = Path(staging)
             originals = {}
+            updated = set()
 
             def replace(path, contents):
                 # None removes the directory entry while retaining its original for rollback.
+                try:
+                    identity = path.lstat()
+                except FileNotFoundError:
+                    identity = None
                 if contents is not None:
-                    old = path.read_bytes() if path.exists() else None
-                    if old == contents:
+                    regular = identity is not None and stat.S_ISREG(identity.st_mode)
+                    if regular and path.read_bytes() == contents:
                         return
                     pending = stage / 'pending'
                     pending.write_bytes(contents)
-                    if old is not None:
-                        pending.chmod(path.stat().st_mode)
+                    if regular:
+                        pending.chmod(identity.st_mode)
                     path.parent.mkdir(parents=True, exist_ok=True)
                 if path not in originals:
                     original = None
-                    if os.path.lexists(path):
+                    if identity is not None:
                         original = stage / f'original-{len(originals)}'
-                        os.link(path, original, follow_symlinks=False)
-                    originals[path] = original
+                        try:
+                            os.link(path, original, follow_symlinks=False)
+                        except OSError as exc:
+                            if exc.errno != errno.EXDEV:
+                                raise
+                            copy_entry(path, original)
+                    originals[path] = original, identity
                 if contents is None:
                     path.unlink()
                 else:
-                    pending.replace(path)
+                    replace_staged(pending, path)
+                updated.add(path)
 
             try:
                 yield replace, config, pair
@@ -573,12 +742,13 @@ def release_update(archive, *, requested=None, verify=None, exiting=False):
                 if requested is not None:
                     commit_switch()
             except BaseException:
-                for path, original in reversed(originals.items()):
+                for path, (original, identity) in reversed(originals.items()):
                     if original is None:
                         path.unlink(missing_ok=True)
                     # A refused replacement still has its original directory entry.
-                    elif not os.path.lexists(path) or not os.path.samestat(path.lstat(), original.lstat()):
-                        original.replace(path)
+                    elif (path in updated or not os.path.lexists(path)
+                          or not os.path.samestat(path.lstat(), identity)):
+                        replace_staged(original, path)
                 raise
 
 
@@ -631,7 +801,7 @@ def _set_version(tag, *, exiting=False):
         if previous != tag:
             # The runner filters its registrations when its module is loaded.
             reload(runner)
-        if tag in ('4.5', '5.0', '5.5') and (ROOT/'models/capabilities.json').is_file():
+        if tag in ('4.5', '5.0', '5.5', '6.0') and (ROOT/'models/capabilities.json').is_file():
             from generators.klayout.pdk import selected_capabilities
 
             replace(ROOT/'models/capabilities.json', selected_capabilities(ROOT, selected=release.version(tag)))

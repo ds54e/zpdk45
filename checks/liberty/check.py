@@ -40,8 +40,8 @@ RELATIVE_TOLERANCE = .02
 CONSTRAINT_ABSOLUTE_NS = .001
 # The largest shipped min/max spread for positive timing values is below 1.52.
 MAX_HISTORY_VIEW_RATIO = 2.0
-# This verifier-only revision can read the original sealed final release.
-COMPATIBLE_RELEASE_SOURCE_SHA256 = '332798691f03af1057f32aad2134b535c9a5aa95792dbd858d79c20a78e52908'
+# Pin the verifier outside its own source so it can reproduce the original seal.
+COMPATIBLE_RELEASE_SOURCE_SHA256 = '55e208be4fc1276d16c2c91f9738fe4bb5faeb1f39c462c8b636640554afcda5'
 
 
 def kind(key):

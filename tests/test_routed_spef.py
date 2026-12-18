@@ -71,6 +71,58 @@ class RoutedSpefTest(unittest.TestCase):
             with self.subTest(control=name), self.assertRaisesRegex(ValueError, error):
                 hand_oracle(text)
 
+    def test_reader_requires_matching_declarations_for_each_connected_port(self):
+        header, port_section = self.text.split('*PORTS\n', 1)
+        _, nets = port_section.split('\n*D_NET ', 1)
+        cases = (
+            (header + '*D_NET ' + nets, r'Missing SPEF \*PORTS declaration'),
+            (self.text.replace('\nout O\n', '\n'), r'Missing SPEF \*PORTS declaration for out'),
+            (self.text.replace('*P out O\n', '*P out I\n'), 'Conflicting SPEF port direction for out'),
+            (self.text.replace('*P clk I\n', '*P clk I\n*P out I\n'), 'Conflicting SPEF port direction for out'),
+        )
+        for text, error in cases:
+            with self.subTest(error=error), self.assertRaisesRegex(ValueError, error):
+                read_spef(text)
+
+    def test_reader_checks_excluded_ports_against_inventory_when_available(self):
+        expected = read_spef(self.text, inventory=INVENTORY).ports
+        self.assertEqual(read_spef(self.text).ports, expected)
+        self.assertEqual({name: expected[name] for name in ('stub', 'vdd', 'vss')},
+                         {'stub': 'I', 'vdd': 'I', 'vss': 'I'})
+        cases = (
+            (self.text.replace('\nstub I\n', '\n'), r'Missing SPEF \*PORTS declarations.*stub'),
+            (self.text.replace('\nstub I\n', '\nstub O\n'), 'Conflicting SPEF port direction for stub'),
+            (self.text.replace('*PORTS\n', '*PORTS\nextra O\n'), 'unused ports.*extra'),
+        )
+        for text, error in cases:
+            with self.subTest(error=error), self.assertRaisesRegex(ValueError, error):
+                read_spef(text, inventory=INVENTORY)
+
+    def test_reader_bounds_unused_ports_by_excluded_stubs(self):
+        nets = PORTLESS_INVENTORY.nets.copy()
+        source = nets['src']
+        nets['src'] = replace(source, terminals=(replace(source.terminals[0], name='sense', master=None),))
+        inventory = replace(PORTLESS_INVENTORY, nets=nets)
+        text = serialize(portless_network(), inventory)
+        self.assertEqual(read_spef(text).ports, {'sense': 'I'})
+        self.assertEqual(read_spef(text, inventory=inventory).ports, {'sense': 'I'})
+        with self.assertRaisesRegex(ValueError, 'unused ports'):
+            read_spef(text.replace('*PORTS\n', '*PORTS\nextra1 O\nextra2 O\n'))
+
+    def test_reader_requires_strict_identity_object(self):
+        lines = self.text.splitlines()
+        index = next(i for i, line in enumerate(lines) if line.startswith('// ZPDK45_ROUTED '))
+        for payload, error in (
+            ('["list_with_nan", NaN]', 'non-standard constant NaN'),
+            ('{"value": Infinity}', 'non-standard constant Infinity'),
+            ('{"schema": 1, "schema": 1}', 'duplicate key'),
+            ('[]', 'must be a JSON object'),
+            ('null', 'must be a JSON object'),
+        ):
+            lines[index] = '// ZPDK45_ROUTED ' + payload
+            with self.subTest(payload=payload), self.assertRaisesRegex(ValueError, error):
+                read_spef('\n'.join(lines))
+
     def test_charge_and_reciprocity_are_checked_separately(self):
         cases = ((self.text.replace('*D_NET near 5.0\n', '*D_NET near 4.0\n'), 'Charge total differs on near'),
             (self.text.replace('2 near_mon tap[0]:2 2.0\n', '') .replace('*D_NET near 5.0', '*D_NET near 3.0'),

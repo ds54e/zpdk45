@@ -7,16 +7,16 @@ from pathlib import Path
 from generators.digital.library import EULER_NAMES
 from .generate import ALL_NAMES, FILLERS, build, cdl
 from .gds import write_gds
-from .lef import antenna_areas, generate as cell_lef
+from .lef import SITE, antenna_areas, generate as cell_lef, intersection
 from .junction import decimal
 from .verilog import HEADER as VERILOG_HEADER, render as verilog_text, write as write_verilog
 from generators.digital.platform.choices import TAP_MASTER
 from generators.digital.techlef.generate import generate as tech_lef
+from generators.klayout.release import kit_version
 
 LIBRARY = 'zpdk45_std'
 VERILOG_VIEW = Path('verilog')/(LIBRARY+'.v')
-# With only its landing as the pin, the router finds no legal access to this output in some placements.
-# Other pins keep the landing alone, because a wider pin changes the timing of designs that use the cell.
+# Keep the published 5.0 and 5.5 pin abstracts, including the wider NAND4 output needed for router access.
 JOINED_PINS = {'NAND4_X1': 'Y'}
 
 
@@ -26,7 +26,11 @@ def install(out, *, names=ALL_NAMES):
     library = out/'libs.ref'/LIBRARY
     cells = tuple(build(name) for name in names)
     for view in ('gds', 'lef', 'cdl'):
-        (library/view).mkdir(parents=True, exist_ok=True)
+        target = library/view
+        target.mkdir(parents=True, exist_ok=True)
+        if names == ALL_NAMES:
+            for name in set(EULER_NAMES) - set(names):
+                (target/(name+'.'+view)).unlink(missing_ok=True)
     for cell in cells:
         write_gds(cell, library/'gds'/(cell.name+'.gds'))
         (library/'lef'/(cell.name+'.lef')).write_text(cell_lef((cell,)))
@@ -55,42 +59,90 @@ def _antenna_lines(cell, pins, arch):
             for name, values in areas.items()}
 
 
-def _connected_pin(text, pin, landing, arch):
+def _signal_metal2(name, pins, masks, arch):
+    """Group metal2 drawing rectangles by signal pin through metal1 and via1."""
+    from .euler_v2 import Connectivity, RAILS, pin_layer
+
+    routing = {**masks, 'poly': (), 'contact': ()}
+    conn = Connectivity(routing, (), name, arch)
+    owners = {}
+    for pin, landing in pins.items():
+        root = conn.root(conn.nodes[pin_layer(pin)][landing])
+        if root in owners:
+            raise ValueError(f'{name}: short between {owners[root]} and {pin}')
+        owners[root] = pin
+    signals = {pin: [] for pin in pins if pin not in RAILS}
+    for bounds, node in conn.nodes['metal2'].items():
+        pin = owners.get(conn.root(node))
+        if pin in signals:
+            signals[pin].append(bounds)
+    return signals
+
+
+def _connected_pin(text, pin, landing, arch, *, metal2=None):
     """List the metal2 joined to one signal landing as that pin, not as an obstruction.
 
     The router treats an obstruction as another net, so a pin's own metal there can leave it no legal access.
     """
-    lines, layer, blocked = text.splitlines(), None, {}
+    lines = text.splitlines()
+    if '  OBS' not in lines:
+        return lines
+    obs_start = lines.index('  OBS')
+    obs_end = lines.index('  END', obs_start + 1)
+    starts = [index for index in range(obs_start + 1, obs_end)
+              if lines[index].startswith('    LAYER ')]
+    layers = list(zip(starts, [*starts[1:], obs_end]))
     scale = 1000/arch.inputs.dbu_nm
-    for index in range(lines.index('  OBS'), len(lines)):
-        if lines[index].startswith('    LAYER '):
-            layer = lines[index].split()[1]
-        elif layer == 'metal2' and lines[index].startswith('      RECT '):
-            blocked[index] = tuple(int(Fraction(v)*scale) for v in lines[index].split()[1:5])
-    found, boxes = [], [landing]
-    while boxes:
-        a = boxes.pop()
-        for index, b in list(blocked.items()):
-            if a[0] <= b[2] and b[0] <= a[2] and a[1] <= b[3] and b[1] <= a[3]:
-                found.append(index)
-                boxes.append(blocked.pop(index))
+    blocked = {index: tuple(int(Fraction(v)*scale) for v in lines[index].split()[1:5])
+               for start, end in layers if lines[start].split()[1] == 'metal2'
+               for index in range(start + 1, end) if lines[index].startswith('      RECT ')}
+    if metal2 is None:
+        found, boxes = set(), [landing]
+        while boxes:
+            a = boxes.pop()
+            for index, b in list(blocked.items()):
+                if a[0] <= b[2] and b[0] <= a[2] and a[1] <= b[3] and b[1] <= a[3]:
+                    found.add(index)
+                    boxes.append(blocked.pop(index))
+    else:
+        # LEF clips the drawing rectangles to the original port landings.
+        found = {index for index, bounds in blocked.items() if any(intersection(bounds, r) for r in metal2)}
+    removed = found.copy()
+    for start, end in layers:
+        if not any(index not in found and lines[index].startswith('      RECT ')
+                   for index in range(start + 1, end)):
+            removed.update(range(start, end))
+    if all(start in removed for start in starts):
+        removed.update(range(obs_start, obs_end + 1))
     port_end = lines.index('    END', lines.index(f'  PIN {pin}'))
-    result = [line for index, line in enumerate(lines) if index not in found]
-    result[port_end:port_end] = [lines[index] for index in sorted(found)]
-    return result
+    return ([line for index, line in enumerate(lines[:port_end]) if index not in removed]
+            + [lines[index] for index in sorted(found)]
+            + [lines[index] for index in range(port_end, len(lines)) if index not in removed])
 
 
-def _euler_abstract(name, text, layout):
+def _euler_abstract(name, text, layout, *, selected):
     """The compiled macro of one cell, with the antenna areas the router's antenna check reads."""
     from . import euler_v2 as euler
     arch = euler.architecture()
     # Read the written layout back: placing the cell again repeats its column search.
     cell = euler.decode_gds(name, layout)
-    pins = euler.read_pins(cell, euler.source_cell(name).ports, euler.drawing_masks(cell, arch), arch)
+    masks = euler.drawing_masks(cell, arch)
+    pins = euler.read_pins(cell, euler.source_cell(name).ports, masks, arch)
     areas = _antenna_lines(cell, pins, arch)
+    # The installed floorplan and utility cells share the public site name.
+    site = euler.RAIL_PROFILE
+    text = (text.replace(f'\nSITE {site}\n  CLASS CORE ;\n  SYMMETRY X Y ;',
+                         f'\nSITE {SITE}\n  CLASS CORE ;\n  SYMMETRY Y ;')
+                .replace(f'\nEND {site}\n', f'\nEND {SITE}\n')
+                .replace(f'\n  SITE {site} ;', f'\n  SITE {SITE} ;'))
+    if selected >= (6, 0):
+        for pin, metal2 in _signal_metal2(name, pins, masks, arch).items():
+            text = '\n'.join(_connected_pin(text, pin, pins[pin], arch, metal2=metal2))
+    elif name in JOINED_PINS:
+        pin = JOINED_PINS[name]
+        text = '\n'.join(_connected_pin(text, pin, pins[pin], arch))
     lines, pin = [], None
-    joined = JOINED_PINS.get(name)
-    for line in _connected_pin(text, joined, pins[joined], arch) if joined else text.splitlines():
+    for line in text.splitlines():
         if line.startswith('  PIN '):
             pin = line.split()[1]
         if line == '    PORT':
@@ -99,16 +151,17 @@ def _euler_abstract(name, text, layout):
     return '\n'.join(lines)+'\n'
 
 
-def install_euler(out, *, characterized):
-    """Install the Euler v2 views of kit 5.0: the compiled cells, the well tap and the fillers.
+def install_euler(out, *, characterized, selected=None):
+    """Install the Euler v2 views of the selected kit: compiled cells, well tap and fillers.
 
     `characterized` maps the cells added by this release to the SHA-256 of the circuit
     their timing was measured on; an installed circuit that differs is refused.
     """
     from . import euler_v2 as euler
     out = Path(out)
+    selected = kit_version() if selected is None else selected
     library = out/'libs.ref'/LIBRARY
-    artifacts, _ = euler.compile_library()
+    artifacts, _ = euler.compile_library(kit_version=selected)
     for name, digest in characterized.items():
         if sha256(artifacts.get(name+'.cdl', b'')).hexdigest() != digest:
             raise ValueError(f'{name}: the Euler v2 circuit differs from its timing characterization')
@@ -125,7 +178,8 @@ def install_euler(out, *, characterized):
             circuit, model = cdl(cell), verilog_text((name,))
         else:
             (library/'gds'/(name+'.gds')).write_bytes(artifacts[name+'.gds'])
-            text = _euler_abstract(name, artifacts[name+'.lef'].decode('ascii'), artifacts[name+'.gds'])
+            text = _euler_abstract(name, artifacts[name+'.lef'].decode('ascii'), artifacts[name+'.gds'],
+                                   selected=selected)
             circuit, model = artifacts[name+'.cdl'].decode('ascii'), artifacts[name+'.v'].decode('ascii')
         (library/'lef'/(name+'.lef')).write_text(text)
         (library/'cdl'/(name+'.cdl')).write_text(circuit)

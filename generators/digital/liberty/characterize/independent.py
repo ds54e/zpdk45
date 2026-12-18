@@ -3,8 +3,10 @@
 """Independent native sampling and interpolation for final-grid DC tables."""
 from concurrent.futures import ThreadPoolExecutor
 from itertools import product
+from math import isfinite
 from pathlib import Path
 import random
+import re
 import shutil
 
 from checks.common import write_json
@@ -13,6 +15,7 @@ from checks.liberty.check import (case_from_liberty, compare_value, comparison_s
 from checks.liberty.interpolation import bilinear, distribution, interior_points
 from checks.liberty.oracle import Oracle, checked_netlist, crossing, interpolate
 from generators.digital.stdcells.generate import build, cdl
+from generators.klayout.release import kit_version
 
 from .. import record, writer
 from ..config import CORNERS, ROOT, corner_conditions
@@ -22,7 +25,14 @@ from ..parse import parse
 class ScanOracle(Oracle):
     """Measure scan capture with the independent waveform reader and search."""
 
+    def capture(self, name, inputs, output, signals, load, observed, label, **options):
+        if {'SI', 'SE', 'RN'} <= set(inputs):
+            signals = {'SI': '0', 'SE': '0', **signals}
+        return super().capture(name, inputs, output, signals, load, observed, label, **options)
+
     def timing(self, name, spec, arc, edge, slew, load, clock, label, setup=512, hold=512):
+        if arc['measurement'] in ('clear', 'recovery', 'removal'):
+            return super().timing(name, spec, arc, edge, slew, load, clock, label, setup, hold)
         side = {token.lstrip('!'): int(not token.startswith('!'))
                 for token in arc['when'].split(' & ')}
         pin = arc['target']
@@ -30,7 +40,7 @@ class ScanOracle(Oracle):
             pin = 'SI' if side['SE'] else 'D'
         data_edge = edge == 'rise'
         output_rising = data_edge != (pin == 'SE' and side['D'] == 1)
-        signals = {p: str(side.get(p, 0)*self.voltage) for p in ('D', 'SI', 'SE')}
+        signals = {p: str(side.get(p, 0)*self.voltage) for p in spec['inputs'] if p != 'CLK'}
         signals[pin] = self.pulse(data_edge, setup, hold, slew)
         signals['CLK'] = self.wave(0, [(500, 1), (1000, 0), (2000, 1)], clock)
         wave = self.capture(name, spec['inputs'], 'Q', signals, load, 'CLK', label)
@@ -49,32 +59,67 @@ class ScanOracle(Oracle):
         return dict(delay=(mid-clk)*1e9, transition=(end-start)*1e9)
 
 
+def scan_cap_side(cell_pins, pin):
+    pins = set(cell_pins)
+    if not {'SI', 'SE'} <= pins or pin not in {'SI', 'SE'}:
+        return {}
+    side = {'SE' if pin == 'SI' else 'SI': 1}
+    if 'RN' in pins:
+        side['RN'] = 1
+    return side
+
+
+def verify_scan_si_capacitance(parsed):
+    for cell in parsed.children('cell'):
+        pins = {pin.args[0]: pin for pin in cell.children('pin') if pin.attrs.get('direction') == 'input'}
+        if {'SI', 'SE', 'D'} <= pins.keys():
+            si, data = (float(pins[pin].attrs.get('capacitance', 'nan')) for pin in ('SI', 'D'))
+            if not (isfinite(si) and isfinite(data) and data > 0 and si >= 0.5 * data):
+                raise ValueError(f'{cell.args[0]}: SI capacitance {si:g} must be at least half of D ({data:g})')
+
+
 def measure_key(out, corner, parsed, key, binary, index):
-    name = key[0]
-    if name != 'SDFF_X1':
+    name, pin = key[:2]
+    scan_cell = name in ('SDFF_X1', 'SDFFR_X1')
+    if not scan_cell and (key[3] != 'capacitance' or pin not in {'SI', 'SE'}):
         return existing_measure(out, corner, parsed, key, binary, index)
+    spec, case, edge = case_from_liberty(parsed, key)
+    side = scan_cap_side(spec['inputs'], pin)
+    if not scan_cell and not side:
+        return existing_measure(out, corner, parsed, key, binary, index)
+
+    from generators.digital.stdcells import euler_v2
 
     voltage, temperature, _ = corner_conditions(corner)
     folder = out/corner/f'sample-{index:04}'
+    if name in euler_v2.NEW_CELLS:
+        placement = euler_v2.place(name)
+        netlist = euler_v2.cdl_text(name, placement.columns, placement.centers)
+    else:
+        netlist = cdl(build(name))
+    if name != 'SDFF_X1':
+        header = re.search(r'(?mi)^\.subckt\s+\S+\s+(.+)$', netlist)
+        if header is None or header[1].split() != [*spec['inputs'], spec['output'], 'VDD', 'VSS']:
+            raise ValueError(f'Independent netlist terminal order mismatch: {name}')
     folder.mkdir(parents=True, exist_ok=True)
-    netlist = checked_netlist(cdl(build(name)))
-    (folder/(name+'.cdl')).write_text(netlist)
+    (folder/(name+'.cdl')).write_text(checked_netlist(netlist))
     for filename in record.MODELS:
         shutil.copyfile(ROOT/'models/lib'/filename, folder/filename)
     oracle = ScanOracle(folder, binary, voltage, temperature,
                         'zpdk45_mc.lib' if corner == 'tt' else 'zpdk45_corner.lib', corner)
-    spec, case, edge = case_from_liberty(parsed, key)
     if key[3] == 'leakage':
         cell, = [c for c in parsed.children('cell') if c.args == (name,)]
         ff, = cell.children('ff')
-        case['expected_output'] = expression_value(ff.attrs['next_state'], case['state'])
+        if case['state'].get('RN') != 0:
+            case['expected_output'] = expression_value(ff.attrs['next_state'], case['state'])
         return oracle.scalar(case, spec, edge, 'scalar')
     if key[3] == 'capacitance':
-        side = {'SI': {'SE': 1}, 'SE': {'SI': 1}}.get(key[1], {})
-        spec['arcs'] = [dict(source=key[1], side=side)]
+        if name == 'SDFFR_X1' and pin == 'RN' and edge == 'fall' and kit_version() >= (6, 0):
+            side = {'D': 1, 'SE': 0}
+        spec['arcs'] = [dict(source=pin, side=side)]
         return oracle.scalar(case, spec, edge, 'scalar')
     case['when'] = key[-1]
-    if kind(key) in ('setup', 'hold'):
+    if kind(key) in ('setup', 'hold', 'recovery', 'removal'):
         return oracle.constraint(name, spec, case, edge, key[5], key[6], 'constraint')
     timing = oracle.timing(name, spec, case, edge, key[5], key[6], key[5], 'timing')
     if timing is None:
@@ -86,10 +131,13 @@ def run_samples(directory, out, binary, jobs):
     """Apply the shipped comparison bounds and sample all scan constraints."""
     rows, controls = [], []
     rng = random.Random(20020)
+    audit_scan = kit_version() >= (6, 0)
     with ThreadPoolExecutor(max_workers=jobs) as pool:
         for corner in CORNERS:
             text = (directory/(corner+'.lib')).read_text()
             values, parsed = writer.read_values(text), parse(text)
+            if audit_scan:
+                verify_scan_si_capacitance(parsed)
             keys = set(sample_keys(values))
             scan_groups = {}
             for key in sorted(values):

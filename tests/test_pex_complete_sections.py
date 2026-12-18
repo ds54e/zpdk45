@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Window geometry, partition boundaries and pre-emission faults without EDA."""
 from collections import defaultdict
-from contextlib import contextmanager, redirect_stdout
+from contextlib import chdir, contextmanager, redirect_stderr, redirect_stdout
 from copy import deepcopy
 import gc
 from functools import cached_property, partial
@@ -11,8 +11,10 @@ from hashlib import sha256
 import io
 from itertools import chain
 import json
+import math
 import os
 from pathlib import Path
+from runpy import run_path
 import subprocess
 import sys
 import tempfile
@@ -26,7 +28,9 @@ from scipy.sparse import csc_matrix
 from scipy.sparse.linalg._dsolve import _superlu
 
 from checks import common, run_all
-from checks.pex import complete_live, complete_record as record
+from checks.kit.inventory.check import scan_contents
+from checks.pex import complete_corpus, complete_live, complete_native, complete_record as record
+from checks.pex import netlist_oracle, post_layout
 from checks.pex.complete_corpus import assess, input_case, shorted_observation, substrate_exempt
 from checks.pex.complete_live import (
     check_owner_windows, sample_cases, single_process_stage, sparse_owner_sample, window_batches)
@@ -155,15 +159,78 @@ class CompleteSectionsTests(unittest.TestCase):
     def test_shared_layout_reader_restores_solve_order(self):
         from checks.pex.complete_native import solve_batches
         batches = []
-        def solve(requests,root,section_store):
+        def solve(requests,root,section_store,*,work):
             self.assertEqual(section_store,'store')
+            self.assertEqual(work, self.scratch)
             batches.append(requests)
             return [2*r for r in requests]
         with patch.object(writer,'solve_field_requests',side_effect=solve), \
                 patch('checks.common.job_budget',return_value=1):
-            self.assertEqual(solve_batches(list(range(9)),'store',5),list(range(0,18,2)))
+            self.assertEqual(solve_batches(list(range(9)),'store',5,work=self.scratch),list(range(0,18,2)))
             self.assertCountEqual(batches,[[0,5],[1,6],[2,7],[3,8],[4]])
-            self.assertRaisesRegex(ValueError, 'allocation', solve_batches, [0], 'store', 6)
+            self.assertRaisesRegex(ValueError, 'allocation', solve_batches, [0], 'store', 6, work=self.scratch)
+
+    def test_field_worker_uses_the_caller_work_directory(self):
+        root, work = self.scratch/'source', self.scratch/'work'
+        root.mkdir()
+        def run(argv, *, cwd, **options):
+            request = Path(argv[argv.index('--input')+1])
+            output = Path(argv[argv.index('--output')+1])
+            self.assertEqual(cwd, root)
+            self.assertEqual(request.parent.parent, work)
+            self.assertEqual(output.parent, request.parent)
+            output.write_text(json.dumps({'layouts': [{'report': {}}]}))
+            return subprocess.CompletedProcess(argv, 0)
+        with patch('generators.klayout.manifest.executable', return_value=str(self.scratch/'klayout')), \
+                patch('subprocess.run', side_effect=run):
+            result, = writer.solve_field_requests([{'poly_count': 2}], root, work=work)
+        self.assertEqual(result['report']['connected_poly_components'], 2)
+        self.assertEqual(list(root.iterdir()), [])
+        self.assertEqual(list(work.iterdir()), [])
+
+    def test_relative_section_stores_fill_and_reuse_outside_the_source(self):
+        from checks.pex import field, field_native
+
+        source, root = writer.ROOT, self.scratch/'source'
+        root.mkdir()
+        for package in ('checks', 'env', 'generators'):
+            (root/package).symlink_to(source/package, target_is_directory=True)
+        original = set(root.iterdir())
+        root.chmod(0o555)
+        self.addCleanup(root.chmod, 0o755)
+        request = dict(order=['metal1'], substrate='substrate', section_limit=5000, poly_count=0,
+                       shapes=[dict(net='a', layer='metal1', rect=[0, 0, 65, 100000])])
+
+        def verify_store(model, store, work):
+            solved = []
+            for count in (1, 0):
+                row, = writer.solve_field_requests([dict(request, wire_model=model)], root,
+                                                   section_store=store, work=work)
+                self.assertEqual(row['report']['section_store'], {'status': 'used'})
+                self.assertEqual(row['report']['section_solves'], count)
+                solved.append(row['caps'])
+            self.assertEqual(solved[0], solved[1])
+
+        def command(argv, log, *, extra_env):
+            with chdir(root), patch.object(sys, 'path', sys.path.copy()):
+                run_path(str(argv[-1]))
+
+        def native_run(folder, store):
+            self.assertEqual(store, str(self.scratch/'results'/'field'))
+            verify_store('present', store, folder)
+
+        with chdir(self.scratch), patch.dict(os.environ, ZPDK45_JOBS='1',
+                PYTHONDONTWRITEBYTECODE='1', ZPDK45_CHECK_SECTION_STORE='results/field'):
+            for model in ('present', 'complete'):
+                with self.subTest(model=model):
+                    verify_store(model, Path('results')/model, 'results')
+            with patch.object(field, 'ROOT', root), patch.object(field_native, 'run', side_effect=native_run), \
+                    patch.object(common, 'command', side_effect=command):
+                field._run_native(self.scratch/'results')
+
+        for name in ('present', 'complete', 'field'):
+            self.assertEqual(len(list((self.scratch/'results'/name).glob('*.json'))), 1)
+        self.assertEqual(set(root.iterdir()), original)
 
     def test_inclusive_symmetric_gap_and_real_widths(self):
         runs = [Run('a',0,8,'n'),Run('b',3,100,'n'),Run('c',18,24,'m'),Run('d',19,30,'x')]
@@ -243,14 +310,43 @@ class CompleteSectionsTests(unittest.TestCase):
             solve.assert_not_called()
             self.assertEqual(list(Path(directory).iterdir()), [])
 
+    def test_worker_guard_uses_current_resident_memory_after_prior_peak(self):
+        status = 'VmHWM:\t200 kB\nVmRSS:\t20 kB\n'
+        with patch.object(Path, 'read_text', return_value=status), \
+                patch.object(complete_memory, 'PROCESS_LIMIT', 100 * 1024), \
+                patch.object(complete_order, 'obtain', return_value='solved') as solve:
+            self.assertEqual(complete_memory.obtain(None, None, ('net/metal1', 'key', None)), 'solved')
+        solve.assert_called_once_with(None, ('key', None))
+
+    def test_supervisor_uses_current_resident_memory_after_prior_peak(self):
+        active = self.scratch/'active'
+        active.mkdir()
+        (active/'123').write_text(json.dumps(['net/metal1', 'key']))
+        read_text = Path.read_text
+        def read(path):
+            if path == Path('/proc/123/status'):
+                return 'PPid:\t1\nVmHWM:\t200 kB\nVmRSS:\t20 kB\n'
+            return read_text(path)
+        with patch.object(Path, 'read_text', read), patch.object(complete_memory, 'PROCESS_LIMIT', 100 * 1024), \
+                patch('subprocess.Popen') as popen, patch('os.killpg') as kill:
+            process = popen.return_value.__enter__.return_value
+            process.pid = 123
+            process.poll.side_effect = [None, 0]
+            process.returncode = 0
+            result = complete_memory.monitored_run([], self.scratch, active, None, self.scratch)
+        kill.assert_not_called()
+        self.assertEqual(result.returncode, 0)
+
     def test_guard_replans_only_connected_group(self):
         request = dict(order=['metal1'], substrate='ground', section_limit=100, wire_model='complete',
             shapes=[dict(net='a',layer='metal1',rect=(0,0,65,100000)), dict(net='b',layer='metal1',
                     rect=(130,0,195,100000)), dict(net='c',layer='metal1',rect=(30000,0,30070,100000))])
         original = complete_memory.obtain
+        stopped = set()
         def trip(directory,activity,item):
             section,key,_ = item
             if section.startswith('a/'):
+                stopped.add(key)
                 raise complete_memory.GuardReached(section,key,90,100)
             return original(directory,activity,item)
         with patch.dict('os.environ',ZPDK45_JOBS='1'), patch.object(complete_memory,'obtain',side_effect=trip):
@@ -258,6 +354,8 @@ class CompleteSectionsTests(unittest.TestCase):
             left, = solve_layout.calculate_many([dict(request,shapes=request['shapes'][:2],wire_model='present')])
             right, = solve_layout.calculate_many([dict(request,shapes=request['shapes'][2:])])
         self.assertEqual(mixed['report']['memory_guard_count'],2)
+        event, = mixed['report']['memory_guard_windows']
+        self.assertEqual(stopped, {event['key']})
         self.assertEqual(mixed['report']['envelope_fallback_count'],0)
         self.assertEqual(mixed['report']['complete_stretches'],1)
         self.assertCountEqual(mixed['caps'],left['caps']+right['caps'])
@@ -397,6 +495,48 @@ class CompleteSectionsTests(unittest.TestCase):
         result = input_case(case,.5)
         self.assertEqual(result['path'],'request path only')
         self.assertEqual(result['wires'],case['wires'])
+
+    def test_corpus_coupon_length_is_an_exact_grid_multiple_at_least_1000_widths(self):
+        dbu = .5
+        narrow = input_case(dict(name='narrow', wires=[('metal1', 0, 70), ('metal2', 100, 170)]), dbu)
+        self.assertEqual(narrow['length_nm'], 100000)
+        plane = dict(name='plane', wires=[('metal10', 0, 31400.25*2), ('metal1', 100, 170)])
+        wide = input_case(plane, dbu)
+        widest = 31400.25*2
+        self.assertGreaterEqual(wide['length_nm'], 1000*widest)
+        self.assertEqual(wide['length_nm'], max(100000, math.ceil(1000*widest/dbu)*dbu))
+        self.assertEqual(wide['length_nm']/dbu, int(wide['length_nm']/dbu))
+        # The request-only path carries the same length.
+        odd = input_case(dict(name='odd', wires=[('metal1', .25, 31400), ('metal2', .1, 70)]), dbu)
+        self.assertEqual(odd['path'], 'request path only')
+        self.assertGreaterEqual(odd['length_nm'], 1000*31399.75)
+
+    def test_replay_and_live_samples_scale_by_the_layout_length(self):
+        wires = [('metal1', 0, 31400), ('metal2', 100, 170)]
+        case = dict(name='plane', family='bus+plane', group='two', wires=wires,
+                    reference=dict(total=[1, 1], substrate=[1, 1], mutual=[[0, 0], [0, 0]]))
+        layout = input_case(case, .5)
+        self.assertGreater(layout['length_nm'], 100000)
+        seen = []
+        def record_emitted(item, result):
+            seen.append(item)
+            return dict(total=[1, 1], substrate=[1, 1], mutual=[[0, 0], [0, 0]])
+        result = dict(report=dict(complete_stretches=1, fallback_sections=[], fallback_count=0), caps=[])
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch('checks.pex.complete_mesh_proof.emitted', record_emitted), \
+                patch('checks.pex.complete_proof.native', return_value=[result]), \
+                patch.object(complete_live, 'native_batch', return_value=[result]):
+            work = Path(tmp)
+            (work/'live').mkdir()
+            with patch('checks.pex.complete_corpus.saved_cases', return_value=[case]), \
+                    patch('checks.pex.complete_corpus.assess', return_value=([], [], [])):
+                with self.assertRaisesRegex(ValueError, 'Incomplete corpus path inventory'):
+                    complete_corpus.replay(None, work, 1)
+                complete_live.sample_batch([case], work/'live', work/'store', None)
+        self.assertEqual(len(seen), 2)
+        for item in seen:
+            self.assertEqual(item['length_nm'], layout['length_nm'])
+            self.assertIn('path', item)
 
     def test_floor_exempts_only_small_reference_substrates(self):
         reference = dict(total=[2,3],substrate=[1e-12,2e-12],mutual=[[0,.001],[.001,0]])
@@ -638,8 +778,489 @@ class CompleteSectionsTests(unittest.TestCase):
         path.write_bytes(gzip.compress(canonical(header)+b'\n'+body))
         return header, body
 
+    def select_version(self, root, version):
+        marker = root/'tech/kit.json'
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.write_bytes(canonical(dict(version=version)))
+
+    def qualification_root(self, version):
+        self.select_version(self.scratch, version)
+        for name in ('checks', 'generators', 'tech/stack.json', 'tech/layers.json', 'tech/rules.json'):
+            (self.scratch/name).symlink_to(record.ROOT/name)
+        return self.scratch
+
+    def frozen_root(self):
+        root = self.qualification_root('5.5')
+        kit = root/'build/pdk'
+        self.select_version(kit, '5.5')
+        target = kit/'libs.tech/pex'
+        target.mkdir(parents=True)
+        (target/'rules.json').touch()
+        generate.install_complete(target, selected=(5, 5))
+        return root
+
+    def test_complete_record_binds_the_effective_release(self):
+        root = self.qualification_root('5.5')
+        kit = root/'build/pdk'
+        self.select_version(kit, '6.0')
+        path = kit/'libs.tech/pex'/record.RECORD.name
+        path.parent.mkdir(parents=True)
+        header, _ = self.write_complete_record(path, record.identities(root))
+        with patch_record('expected_counts', return_value=header['counts']):
+            record.load_record(path, root)
+            with self.assertRaisesRegex(ValueError, 'kit versions differ'):
+                record.installed_record(root)
+            self.select_version(root, '6.0')
+            for check in (partial(record.load_record, path, root), partial(record.installed_record, root)):
+                with self.assertRaisesRegex(ValueError, 'changed inputs: tech/kit.json'):
+                    check()
+            self.write_complete_record(path, record.identities(root))
+            writer.validate_wire_model('complete', installed_root=root)
+
+    def test_matching_legacy_kit_requires_the_frozen_record(self):
+        root = self.frozen_root()
+        kit = root/'build/pdk'
+        target = kit/'libs.tech/pex'
+        self.assertTrue(record.installed_record(root)['passed'])
+        writer.validate_wire_model('complete', installed_root=root)
+        path = target/record.RECORD.name
+        data = bytearray(path.read_bytes())
+        data[4] ^= 1  # Change only the gzip timestamp.
+        path.write_bytes(data)
+        with self.assertRaisesRegex(ValueError, 'frozen record digest differs'):
+            record.installed_record(root)
+        with self.assertRaisesRegex(ValueError, 'frozen record digest differs'):
+            writer.validate_wire_model('complete', installed_root=root)
+        (kit/'tech/kit.json').unlink()
+        with self.assertRaisesRegex(ValueError, 'missing installed kit version'):
+            writer.validate_wire_model('complete', installed_root=root)
+
+    def test_writer_pins_frozen_release_for_single_and_batched_layouts(self):
+        from generators.klayout.manifest import executable
+        root = self.frozen_root()
+        for name in ('devices', 'env', 'tools'):
+            (root/name).symlink_to(record.ROOT/name)
+        for path in (record.ROOT/'tech').glob('*.json'):
+            if not (root/'tech'/path.name).exists():
+                (root/'tech'/path.name).symlink_to(path)
+        layouts = writer.layouts
+        layouts.write_gds(layouts.build(layouts.load('inv'), root), root/'inv.gds', root)
+        # Native resistance extraction is available only in the application.
+        macro = root/'writer.py'
+        macro.write_text("""
+import sys
+from pathlib import Path
+from unittest.mock import patch
+sys.path.insert(0, str(Path.cwd()))
+from checks.pex import complete_record
+from examples.analog.layout import build as layouts
+from generators.pex import spice_writer
+
+root = Path(__file__).parent
+marker = root/'tech/kit.json'
+legacy = marker.read_bytes()
+validate = complete_record.installed_record
+design = layouts.load('inv')
+options = dict(root=root, wire_model='complete', section_store=root/'store')
+original_open = Path.open
+
+def observe(path, *args, **kwargs):
+    if switched and path.name == 'kit.json':
+        raise AssertionError('Reopened kit marker after qualification')
+    return original_open(path, *args, **kwargs)
+
+def switch(*args, **kwargs):
+    global switched
+    result = validate(*args, **kwargs)
+    marker.write_text('{"version":"6.0"}')
+    switched = True
+    return result
+
+def layout(name):
+    return design, root/'inv.gds', root/(name+'.spice')
+
+spice_writer.write(*layout('baseline'), **options)
+for batch in (False, True):
+    switched = False
+    marker.write_bytes(legacy)
+    with patch.object(Path, 'open', observe), patch.object(complete_record, 'installed_record', side_effect=switch) as checked:
+        if batch:
+            spice_writer.write_many([layout('first'), layout('second')], **options)
+        else:
+            spice_writer.write(*layout('single'), **options)
+        checked.assert_called_once()
+""")
+        result = subprocess.run([executable('klayout'), '-b', '-r', str(macro)], cwd=record.ROOT,
+                                text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stdout+result.stderr)
+        expected = (root/'baseline.spice').read_text()
+        self.assertIn('landing-centre ports', expected)
+        self.assertIn('using the present model: 0', expected)
+        self.assertIn('\nR0 ', expected)
+        self.assertIn('\nC0 ', expected)
+        for name in ('single', 'first', 'second'):
+            self.assertEqual((root/(name+'.spice')).read_text(), expected)
+
+    def test_newer_checkout_rejects_a_valid_frozen_install(self):
+        root = self.qualification_root('6.0')
+        kit = root/'build/pdk'
+        self.select_version(kit, '5.5')
+        target = kit/'libs.tech/pex'
+        target.mkdir(parents=True)
+        (target/'rules.json').touch()
+        generate.install_complete(target, selected=(5, 5))
+        message = 'installed and selected kit versions differ; rebuild the kit'
+        with self.assertRaisesRegex(ValueError, message):
+            record.installed_record(root)
+        with self.assertRaisesRegex(ValueError, message):
+            writer.validate_wire_model('complete', installed_root=root)
+        with patch('generators.pex.rules.ROOT', root), patch('subprocess.check_output', return_value='KLayout'), \
+                patch.object(complete_live, 'run_samples') as samples:
+            with self.assertRaisesRegex(AssertionError, message):
+                complete_live.run(root)
+            samples.assert_not_called()
+
+    def test_live_replays_only_the_validated_snapshot(self):
+        root = self.qualification_root('6.0')
+        kit = root/'build/pdk'
+        self.select_version(kit, '6.0')
+        target = kit/'libs.tech/pex'
+        target.mkdir(parents=True)
+        (target/'rules.json').touch()
+        path = target/record.RECORD.name
+        counts = dict(mesh=1, truncation=1)
+        body = canonical(['mesh', {'id':1}])+b'\n'+canonical(['truncation', {'id':2}])+b'\n'
+        header = dict(schema=1, counts=counts, passed=True, stage_failures={}, live_drawings=['sample'],
+                      inputs=record.identities(root), payload_sha256=sha256(body).hexdigest())
+        header['header_sha256'] = sha256(canonical(header)).hexdigest()
+        data = canonical(header)+b'\n'+body
+        validate = record.load_record
+
+        def replace_after_validation(*args, **kwargs):
+            result = validate(*args, **kwargs)
+            path.write_bytes(gzip.compress(data.replace(b'"id":', b'"changed":')))
+            return result
+
+        for source in (None, path):
+            path.write_bytes(gzip.compress(data))
+            with self.subTest(source=source), patch('generators.pex.rules.ROOT', root), \
+                    patch('subprocess.check_output', return_value='KLayout'), \
+                    patch_record('expected_counts', return_value=counts), \
+                    patch_record('load_record', side_effect=replace_after_validation) as load, \
+                    patch.object(complete_live, 'run_samples') as samples:
+                complete_live.run(root, record=source)
+                load.assert_called_once()
+                samples.assert_called_once()
+                self.assertEqual(samples.call_args.args[1], [{'id':1}])
+                self.assertEqual(samples.call_args.args[3:], ([{'id':2}], ['sample']))
+                self.assertEqual(samples.call_args.kwargs['kit_version'], (6, 0))
+
+    def test_live_batch_keeps_validated_release_after_checkout_switch(self):
+        root = self.frozen_root()
+        validate = record.installed_record
+        dbu = complete_native.extract.technology()['dbu_nm']
+        saved = complete_corpus.saved_cases()
+        cases = [next(c for c in saved if c['name'] == 'single'),
+                 next(c for c in saved if input_case(c, dbu)['path'] == 'request path only')]
+
+        def switch(*args, **kwargs):
+            snapshot = validate(*args, **kwargs)
+            self.select_version(root, '6.0')
+            return snapshot
+
+        def run_native(argv, *, env, **kwargs):
+            if '--stage' in argv:
+                # The two auxiliary stages launch their own nested native jobs.
+                name = argv[argv.index('--stage')+1]
+                folder = Path(argv[-1])
+                with patch.dict(os.environ, env), patch.object(record.release, 'kit_version',
+                        side_effect=AssertionError('second read')):
+                    complete_native.run(dict(folder=folder/'native', cases=[input_case(cases[0], dbu)]))
+                (folder/(name+'.json')).write_bytes(canonical(list(range(15 if name == 'controls' else 12))))
+                return subprocess.CompletedProcess(argv, 0)
+            job = record.read(Path(argv[-1].removeprefix('request=')))
+            self.assertEqual(job['kit_version'], [5, 5])
+            with patch.object(record.release, 'kit_version', side_effect=AssertionError('second read')):
+                complete_native.run(job)
+
+        def solve(requests, *args, **kwargs):
+            return solve_layout.calculate_many(requests, root/'store')
+
+        with patch('generators.pex.rules.ROOT', root), patch.object(complete_native, 'ROOT', root), \
+                patch.dict(os.environ, ZPDK45_JOBS='1'), patch.object(complete_native, 'solve_batches', solve), \
+                patch('subprocess.check_output', return_value='KLayout'), patch('subprocess.run', run_native), \
+                patch.object(complete_live, 'window_batches', return_value=[cases]), \
+                patch_record('installed_record', side_effect=switch) as checked:
+            complete_native.run(dict(folder=root/'baseline', cases=[input_case(c, dbu) for c in cases]))
+            complete_live.run(root)
+            checked.assert_called_once()
+        batch, = root.glob('live-*/samples-0')
+        for stage in ('e', 'd'):
+            self.assertEqual((batch.parent/stage/'native/single.spice').read_bytes(),
+                             (root/'baseline/single.spice').read_bytes())
+        for case in cases:
+            path = case['name']+'.spice'
+            expected = (root/'baseline'/path).read_bytes()
+            self.assertIn(b'\nC0 ', expected)
+            self.assertEqual((batch/path).read_bytes(), expected)
+
+    def test_native_batch_uses_one_release_for_gds_and_request_only_cases(self):
+        root = self.qualification_root('6.0')
+        dbu = complete_native.extract.technology()['dbu_nm']
+        layouts = [input_case(case, dbu) for case in complete_corpus.saved_cases()]
+        cases = [case for case in layouts if case['path'] == 'request path only']
+        self.assertEqual(len(cases), 36)
+        cases.append(next(case for case in layouts if case['path'] == 'GDS'))
+        for version, expected in (('6.0', (6, 0)), ('5.5', None)):
+            self.select_version(root, version)
+            with self.subTest(version=version), patch.object(complete_native, 'ROOT', root), \
+                    patch.object(complete_native, 'solve_batches', return_value=[]) as solve:
+                complete_native.run(dict(folder=str(root/'native'), cases=cases))
+                requests = solve.call_args.args[0]
+                self.assertEqual([r.get('kit_version') for r in requests], [expected]*len(cases))
+                self.assertTrue((root/'native'/(cases[-1]['name']+'.gds')).is_file())
+
+    def test_install_keeps_published_qualification_after_replacement(self):
+        self.assertEqual(generate.FROZEN_COMPLETE_RECORD,
+                         record.RECORD.with_name('v55_complete_qualification.json.gz'))
+        source = self.scratch/record.RECORD.name
+        header, _ = self.write_complete_record(source, {'grid':'replacement'})
+        replacement = source.read_bytes()
+        published = '3f969f97804bf4d1f1b41e71eb665fff8de456dc28d873672d291693f5c18cc0'
+        self.assertNotEqual(sha256(replacement).hexdigest(), published)
+        target = self.scratch/'kit'
+        target.mkdir()
+        with patch_record('RECORD', source), patch_record('identities', return_value=header['inputs']), \
+                patch_record('expected_counts', return_value=header['counts']):
+            for selected in ((4, 5), (5, 0), (5, 5), (6, 0)):
+                with self.subTest(selected=selected):
+                    generate.install_complete(target, selected=selected)
+                    installed = (target/source.name).read_bytes()
+                    if selected < (6, 0):
+                        self.assertEqual(sha256(installed).hexdigest(), published)
+                    else:
+                        self.assertEqual(installed, replacement)
+                    self.assertFalse((target/'complete-unavailable.txt').exists())
+
+            with patch.object(generate.release, 'kit_version', return_value=(5, 5)):
+                generate.install_complete(target)
+            self.assertEqual(sha256((target/source.name).read_bytes()).hexdigest(), published)
+
+            with patch.object(generate, 'FROZEN_COMPLETE_RECORD', source), redirect_stderr(io.StringIO()):
+                generate.install_complete(target, selected=(5, 0))
+                self.assertFalse((target/source.name).exists())
+                self.assertIn('frozen record digest differs', (target/'complete-unavailable.txt').read_text())
+
+    def test_inventory_checks_live_inputs_only_for_current_qualification(self):
+        target = self.scratch/'libs.tech/pex'
+        target.mkdir(parents=True)
+        name = f'libs.tech/pex/{record.RECORD.name}'
+        with patch_record('identities', return_value={'generators/pex/capacitance.py': 'changed'}):
+            for selected in ((4, 5), (5, 0), (5, 5)):
+                with self.subTest(selected=selected):
+                    generate.install_complete(target, selected=selected)
+                    self.assertEqual(scan_contents(self.scratch, selected), ([name], []))
+            _, errors = scan_contents(self.scratch, (6, 0))
+            self.assertEqual(len(errors), 1)
+            self.assertIn('changed inputs:', errors[0])
+
+    def test_inventory_checks_frozen_archive_bytes_and_measurement_counts(self):
+        target = self.scratch/'libs.tech/pex'
+        target.mkdir(parents=True)
+        path = target/record.RECORD.name
+        data = bytearray(generate.FROZEN_COMPLETE_RECORD.read_bytes())
+        path.write_bytes(data)
+        with patch_record('expected_counts', return_value={}):
+            _, errors = scan_contents(self.scratch, (5, 0))
+            self.assertEqual(len(errors), 1)
+            self.assertIn('incomplete qualification', errors[0])
+
+        # A gzip timestamp change leaves every manifest and measurement byte intact.
+        data[4] ^= 1
+        path.write_bytes(data)
+        for selected in ((5, 0), (5, 5)):
+            with self.subTest(selected=selected):
+                _, errors = scan_contents(self.scratch, selected)
+                self.assertEqual(len(errors), 1)
+                self.assertIn('frozen record digest differs', errors[0])
+
+    def test_shorted_checks_all_nets_and_subcircuit_terminals(self):
+        deck = ('.subckt top a b c d e f\n'
+                'xwide a b c d e_internal\n+ f cell params: k=1\n'
+                'xpair a f cell\n'
+                'r5 E_INTERNAL e 10\n.ends top\n')
+        nets = iter(('a', 'b', 'c', 'd', 'e', 'f'))
+        self.assertIn('xwide a b c d e f cell params: k=1\nxpair a f cell\n',
+                      netlist_oracle.shorted(deck, nets))
+        with self.assertRaisesRegex(ValueError, 'unresolved.*e_internal'):
+            netlist_oracle.shorted(deck.replace('r5 E_INTERNAL e 10\n', ''), 'abcdef')
+        with self.assertRaisesRegex(ValueError, 'missing.*unused'):
+            netlist_oracle.shorted(deck, {*'abcdef', 'unused'})
+        with self.assertRaisesRegex(ValueError, 'merge or lose'):
+            netlist_oracle.shorted(deck.replace('r5 E_INTERNAL e 10', 'r5 a e 10'), 'abcdef')
+
+    def test_shorted_counts_only_ports_and_surviving_device_terminals(self):
+        deck = '.subckt top a b\nr1 mid px 10\nX1 a b cell\n.ends top\n'
+        for text in (deck, deck.replace('r1', 'c1')):
+            with self.assertRaisesRegex(ValueError, 'missing.*mid'):
+                netlist_oracle.shorted(text, {'a', 'b', 'mid'})
+        mos = deck.replace('X1 a b cell', 'M1 PX a b b model')
+        self.assertIn('M1 mid a b b model', netlist_oracle.shorted(mos, {'a', 'b', 'mid'}))
+
+    def test_shorted_checks_ground_on_device_terminals_and_ports(self):
+        for card in ('X1 out in vss\n+ {node} cell', 'M1 out in vss {node} model'):
+            for node in ('0', 'GND', 'gNd'):
+                with self.subTest(card=card, node=node):
+                    text = f'.subckt top out in vss\n{card.format(node=node)}\n.ends top\n'
+                    with self.assertRaisesRegex(ValueError, 'ground'):
+                        netlist_oracle.shorted(text, {'out', 'in', 'vss', node})
+
+        ground_port = ('.subckt top out in GND params: k=1\n'
+                       'X1 out in tap gNd cell\nRtap gnd tap 1\nC1 out GND 1e-12\n.ends top\n')
+        self.assertIn('X1 out in GND GND cell',
+                      netlist_oracle.shorted(ground_port, {'out', 'in', 'GND'}))
+        with self.assertRaisesRegex(ValueError, 'merge or lose design nets'):
+            netlist_oracle.shorted(ground_port.replace('Rtap gnd tap', 'Rtap gnd out'),
+                                   {'out', 'in', 'GND'})
+        with self.assertRaisesRegex(ValueError, 'ground'):
+            netlist_oracle.shorted('.subckt top out 0\nX1 out 0 cell\n.ends top\n', {'out', '0'})
+
+    def test_post_layout_rejects_ground_shunts_in_either_deck(self):
+        design = post_layout.netlist.load('inv')
+        good = post_layout.netlist.render(design).replace('XMN OUT IN ', 'XMN px IN ', 1).replace(
+            '.ends INV', 'Rwire OUT px 1\n.ends INV')
+        self.assertIn('XMN px IN ', good)
+        paths = [self.scratch/('inv'+suffix) for suffix in ('.area-only.spice', '.spice')]
+        with patch.object(post_layout.netlist, 'NAMES', ('inv',)):
+            for path in paths:
+                path.write_text(good)
+            post_layout.check_connectivity(self.scratch)
+            for path in paths:
+                for node in ('0', 'GND', 'GnD'):
+                    faults = (
+                        good.replace('XMN px IN ', f'XMN {node} IN ').replace('OUT px 1', f'OUT {node} 1'),
+                        good.replace('.ends INV', f'Rbranch OUT leaf 1\nRstub {node} leaf 1\n.ends INV'),
+                        good.replace('.ends INV', f'Rstub ({node}) px 1\n.ends INV'),
+                        good.replace('.ends INV', f'Cstub OUT,{node} 1e-12\n.ends INV'),
+                    )
+                    for bad in faults:
+                        with self.subTest(deck=path.name, node=node, card=bad.splitlines()[-2]):
+                            self.assertNotEqual(bad, good)
+                            path.write_text(bad)
+                            with self.assertRaisesRegex(ValueError, 'ground'):
+                                post_layout.check_connectivity(self.scratch)
+                path.write_text(good)
+
+    def test_post_layout_rejects_grounded_drain_in_extracted_output_mesh(self):
+        # Keep the extracted OUT mesh and contract the other nets in the fixture.
+        good = post_layout.netlist.render(post_layout.netlist.load('inv')).replace(
+            'XMN OUT IN ', 'XMN px0_0 IN ', 1).replace('XMP OUT IN ', 'XMP px0_1 IN ', 1).replace(
+            '.ends INV', 'Rpull_down px0_0 px0_3 28.072508475628808\n'
+            'Rpull_up px0_1 px0_3 124.14393704705739\nRout OUT px0_3 9.8892857142857142\n.ends INV')
+        area = self.scratch/'inv.area-only.spice'
+        full = self.scratch/'inv.spice'
+        self.assertIn('XMN px0_0 IN ', good)
+        area.write_text(good)
+        full.write_text(good)
+        with patch.object(post_layout.netlist, 'NAMES', ('inv',)):
+            post_layout.check_connectivity(self.scratch)
+            for path in (area, full):
+                for node in ('0', 'GND'):
+                    with self.subTest(deck=path.name, node=node):
+                        path.write_text(good.replace(' px0_0 ', f' {node} '))
+                        with self.assertRaisesRegex(ValueError, 'ground'):
+                            post_layout.check_connectivity(self.scratch)
+                path.write_text(good)
+
+    def test_post_layout_rejects_parasitics_outside_subcircuit_and_delimited_shorts(self):
+        design = post_layout.netlist.load('inv')
+        unconnected = post_layout.netlist.render(design).replace('XMN OUT IN ', 'XMN px IN ', 1)
+        self.assertIn('XMN px IN ', unconnected)
+        wire = 'Rwire OUT px 1\n'
+        good = unconnected.replace('.ends INV', wire+'Ctap OUT VSS 1e-12\n.ends INV')
+        outside = 'outside the subcircuit'
+        faults = (
+            ('resistor before', unconnected.replace('.subckt INV', wire+'.subckt INV'), outside),
+            ('resistor after', unconnected + wire, outside),
+            ('capacitor before', good.replace('.subckt INV', 'Cextra OUT VSS 1e-12\n.subckt INV'), outside),
+            ('capacitor after', good + 'Cextra OUT VSS 1e-12\n', outside),
+            ('parentheses', good.replace('.ends INV', 'Rshort OUT (VSS) 1\n.ends INV'), 'merge or lose design nets'),
+            ('comma', good.replace('.ends INV', 'Rshort OUT, VSS 1\n.ends INV'), 'merge or lose design nets'),
+        )
+        paths = [self.scratch/('inv'+suffix) for suffix in ('.area-only.spice', '.spice')]
+        with patch.object(post_layout.netlist, 'NAMES', ('inv',)):
+            for path in paths:
+                path.write_text(good)
+            post_layout.check_connectivity(self.scratch)
+            for path in paths:
+                for fault, bad, error in faults:
+                    with self.subTest(deck=path.name, fault=fault):
+                        path.write_text(bad)
+                        with self.assertRaisesRegex(ValueError, error):
+                            post_layout.check_connectivity(self.scratch)
+                path.write_text(good)
+
+    def test_shorted_accepts_bare_cards_and_validates_parasitic_values(self):
+        device = 'X1 px in cell\n'
+        wire = 'r1 out, px 1\n'
+        self.assertEqual(netlist_oracle.shorted(device + wire + 'c1 out (in) 1e-12\n', {'out', 'in'}),
+                         'X1 out in cell\n')
+        for kind in ('r', 'c'):
+            for body in ('out (in)', 'out (in) 1 extra', 'out (in) nan', 'out (in) inf',
+                         'out (in) 0', 'out (in) -1'):
+                with self.subTest(kind=kind, body=body):
+                    with self.assertRaisesRegex(ValueError, '[Pp]arasitic element'):
+                        netlist_oracle.shorted(device + wire + f'{kind}2 {body}\n', {'out', 'in'})
+
+    def test_post_layout_rejects_missing_pins_case_shorts_and_stubbed_nets(self):
+        render = post_layout.netlist.render
+        inv = render(post_layout.netlist.load('inv'))
+        ota = render(post_layout.netlist.load('ota5t'))
+        cases = (
+            ('inv', inv, inv.replace('.subckt INV VDD VSS IN OUT', '.subckt INV VDD VSS IN'),
+             'ordered external pins changed'),
+            ('inv', inv, inv.replace('.subckt INV VDD VSS IN OUT', '.subckt INV VDD VSS OUT IN'),
+             'ordered external pins changed'),
+            ('inv', inv, inv.replace('XMN OUT IN ', 'XMN px PX ', 1).replace(
+                '.ends INV', 'r1 OUT px 1\nr2 IN PX 1\n.ends INV'), 'merge or lose design nets'),
+            ('ota5t', ota, ota.replace(' TAIL ', ' VSS ').replace(
+                '.ends OTA5T', 'r1 TAIL px 10\n.ends OTA5T'), 'missing.*TAIL'),
+        )
+        for name, good, bad, error in cases:
+            self.assertNotEqual(good, bad)
+            paths = [self.scratch/(name+suffix) for suffix in ('.area-only.spice', '.spice')]
+            with patch.object(post_layout.netlist, 'NAMES', (name,)):
+                for path in paths:
+                    path.write_text(good)
+                post_layout.check_connectivity(self.scratch)
+                for path in paths:
+                    with self.subTest(deck=path.name, error=error):
+                        path.write_text(bad)
+                        with self.assertRaisesRegex(ValueError, error):
+                            post_layout.check_connectivity(self.scratch)
+                        path.write_text(good)
+
+    def test_post_layout_rejects_swapped_device_terminals_before_simulation(self):
+        design = post_layout.netlist.load('inv')
+        deck = post_layout.netlist.render(design)
+        area = self.scratch/'inv.area-only.spice'
+        extended = self.scratch/'inv.spice'
+        area.write_text(deck)
+        extended.write_text(deck)
+        cards = deck.splitlines()
+        index = next(i for i, card in enumerate(cards) if card.startswith('X'))
+        fields = cards[index].split()
+        fields[1], fields[2] = fields[2], fields[1]
+        cards[index] = ' '.join(fields)
+        with patch.object(post_layout.netlist, 'NAMES', ('inv',)):
+            post_layout.check_connectivity(self.scratch)
+            extended.write_text('\n'.join(cards)+'\n')
+            with self.assertRaisesRegex(ValueError, 'inv.spice: device connections changed'):
+                post_layout.check_connectivity(self.scratch)
+
     def test_optional_install_and_both_writer_entries(self):
         dest, source = self.scratch/'build/pdk', self.scratch/record.RECORD.name
+        self.select_version(dest, '6.0')
         header, body = self.write_complete_record(source, {'grid':'a'})
         for condition in ('current','changed inputs: grid','incomplete qualification','Not a gzipped file','missing record'):
             if condition=='incomplete qualification':
@@ -701,6 +1322,7 @@ class CompleteSectionsTests(unittest.TestCase):
 
     def test_live_check_with_stale_installed_record_names_the_changed_input(self):
         with temporary_path() as root:
+            self.select_version(root/'build/pdk', '6.0')
             source = root/record.RECORD.name
             name = 'generators/pex/complete_mesh.py'
             header, _ = self.write_complete_record(source, {name:'original'})

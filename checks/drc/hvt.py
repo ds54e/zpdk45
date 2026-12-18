@@ -3,6 +3,7 @@
 """Hand-drawn marker coupons, in nm, independent of PCell geometry."""
 from decimal import Decimal
 
+from checks.drc.fixtures import tap_contact
 from generators.klayout.generate import um
 
 
@@ -40,6 +41,8 @@ def draw(rule, bad, variant, delta, by_id, add, entail):
     add('pimplant' if pmos else 'nimplant', -300, -100, 550, 190)
     add('active', 0, 450, 200, 550)
     add('nimplant' if well == 'nwell' else 'pimplant', -100, 350, 300, 650)
+    # The second gate remains a legal control even when the first marker is faulty.
+    tap_contact(add, by_id, 100, 500)
     add('poly', 0, -100, 50, 190)
     add('poly', 190, -100, 240, 190)
     second_left = 190 if kind == 'enclosure' else 50+margin+gap

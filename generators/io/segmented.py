@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Private passive cells for the proposed two-bank IO interface."""
 from dataclasses import dataclass, replace
+import math
 from pathlib import Path
 import re
 
@@ -45,7 +46,20 @@ class Spec:
 
 
 def catalog(banks=BANKS):
-    low, high = banks
+    try:
+        low, high = banks
+    except (TypeError, ValueError):
+        raise ValueError('Expected exactly two Bank objects') from None
+    banks = (low, high)
+    if not all(isinstance(bank, Bank) for bank in banks):
+        raise ValueError('Expected exactly two Bank objects')
+    try:
+        finite_voltages = all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+                              for v in (low.nominal_v, high.nominal_v))
+    except OverflowError:
+        finite_voltages = False
+    if not finite_voltages or not 0 < low.nominal_v < high.nominal_v:
+        raise ValueError('Expected positive finite nominal voltages in increasing order')
     if low.name == high.name or len({*low.rails, *high.rails, 'ANA', 'AUX'}) != 6:
         raise ValueError('The two banks need distinct names and four distinct rail pins')
     if any(not re.fullmatch(r'[A-Z][A-Z0-9_]*', name) for bank in banks for name in (bank.name, *bank.rails)):
@@ -115,8 +129,10 @@ def build_cell(spec, *, root=ROOT):
 
 
 def pin_uses(banks=BANKS):
-    return {net: use for bank in banks
+    uses = {net: use for bank in banks
             for net, use in zip(bank.rails, ('GROUND', 'POWER'), strict=True)}
+    uses['AUX'] = 'POWER'
+    return uses
 
 
 def emit(out, *, banks=BANKS, root=ROOT):
@@ -125,13 +141,15 @@ def emit(out, *, banks=BANKS, root=ROOT):
     specs = catalog(banks)
     dimensions = {name: spec.dimensions for name, spec in specs.items()}
     cells = {name: build_cell(spec, root=root) for name, spec in specs.items()}
-    uses = pin_uses(banks)
+    uses = pin_uses(spec.left for spec in specs.values())
+    # These are passive masters with their own pins, including names shared with CELLS.
+    lef_args = dict(root=root, specs=dimensions, uses=uses, cell_catalog={})
     for view in ('gds', 'lef', 'cdl'):
         (out/view).mkdir(parents=True, exist_ok=True)
     for name, cell in cells.items():
         write_gds(cell, out/'gds'/f'{name}.gds', root=root, library=LIBRARY)
-        (out/'lef'/f'{name}.lef').write_text(lef((cell,), root=root, specs=dimensions, uses=uses))
+        (out/'lef'/f'{name}.lef').write_text(lef((cell,), **lef_args))
         (out/'cdl'/f'{name}.cdl').write_text(cdl(cell))
-    (out/'lef'/f'{LIBRARY}.lef').write_text(lef(cells.values(), root=root, specs=dimensions, uses=uses))
+    (out/'lef'/f'{LIBRARY}.lef').write_text(lef(cells.values(), **lef_args))
     (out/'cdl'/f'{LIBRARY}.cdl').write_text(''.join(map(cdl, cells.values())))
     return cells

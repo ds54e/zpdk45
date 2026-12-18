@@ -17,8 +17,20 @@ KINDS = {'SIGNAL': 'signal', 'CLOCK': 'clock', 'POWER': 'pg', 'GROUND': 'pg'}
 SIGNAL_LAYERS = frozenset(('metal1', 'metal2', 'metal3', 'via1', 'via2'))
 SUPPLY_LAYERS = SIGNAL_LAYERS | {'metal4', 'via3'}
 MACRO_SIGNAL_LAYERS = SUPPLY_LAYERS | {f'metal{n}' for n in range(5, 9)} | {f'via{n}' for n in range(4, 8)}
-ATOM = r'(?:[A-Za-z_$][\w.$+-]*|\\[^\s(),;]+\s+)'
-PORT = rf'{ATOM}(?:\[\d+\])?'
+ESCAPED = r'\\[^\s(),;]+\s+'
+ATOM = rf'(?:[A-Za-z_$][\w.$+-]*|{ESCAPED})'
+SIMPLE_IDENTIFIER = r'[A-Za-z_][A-Za-z0-9_$]*'
+PORT = rf'(?:({SIMPLE_IDENTIFIER})(?:\[(\d+)\])?\s*|({ESCAPED})(?:\[(\d+)\]\s*)?)'
+VERILOG_KEYWORDS = frozenset('''
+always and assign automatic begin buf bufif0 bufif1 case casex casez cell cmos config deassign default defparam design
+disable edge else end endcase endconfig endfunction endgenerate endmodule endprimitive endspecify endtable endtask
+event for force forever fork function generate genvar highz0 highz1 if ifnone incdir include initial inout input
+instance integer join large liblist library localparam macromodule medium module nand negedge nmos nor noshowcancelled
+not notif0 notif1 or output parameter pmos posedge primitive pull0 pull1 pulldown pullup pulsestyle_onevent
+pulsestyle_ondetect rcmos real realtime reg release repeat rnmos rpmos rtran rtranif0 rtranif1 scalared showcancelled
+signed small specify specparam strong0 strong1 supply0 supply1 table task time tran tranif0 tranif1 tri tri0 tri1
+triand trior trireg unsigned use uwire vectored wait wand weak0 weak1 while wire wor xnor xor
+'''.split())
 
 
 @dataclass
@@ -120,9 +132,18 @@ def _connections(body, expected):
         else:
             pins, values = [pin], [value]
         for bit, net in zip(pins, values, strict=True):
-            if bit not in expected or not re.fullmatch(rf'\s*{PORT}\s*', net):
+            connection = re.fullmatch(rf'\s*{PORT}', net)
+            if bit not in expected or not connection or connection[1] in VERILOG_KEYWORDS:
                 raise ValueError(f'Unsupported routed Verilog connection {entry!r}')
-            yield bit, re.sub(r'\s+', '', net).removeprefix('\\')
+            name = connection[1] or connection[3].strip().removeprefix('\\')
+            yield bit, (name, connection[2] or connection[4])
+
+
+def _identifier(raw):
+    identifier = re.fullmatch(rf'\s*(?:({SIMPLE_IDENTIFIER})\s*|{ESCAPED})', raw)
+    if not identifier or identifier[1] in VERILOG_KEYWORDS:
+        raise ValueError(f'Unsupported routed Verilog identifier {raw!r}')
+    return raw.strip().removeprefix('\\')
 
 
 def logical_inventory(text, masters, route, *, physical_only=None):
@@ -130,26 +151,40 @@ def logical_inventory(text, masters, route, *, physical_only=None):
     module = re.fullmatch(r'\s*module\s+(\w+)\s*\(([^;]*)\);(.*)\bendmodule\s*', text, re.S)
     if module is None or module[1] != route.top:
         raise ValueError('Expected one matching routed Verilog module')
-    header = {name.strip() for name in module[2].split(',')}
-    nets, instances, public, declared = defaultdict(list), {}, set(), set()
-    for statement in module[3].strip().rstrip(';').split(';'):
-        statement = statement.strip()
-        declaration = re.fullmatch(rf'(input|output|inout|wire)\s+(?:\[(\d+):(\d+)\]\s+)?({ATOM})\s*',
-                                   statement + ' ')
+    header = set()
+    for raw in module[2].split(',') if module[2].strip() else ():
+        name = _identifier(raw)
+        if name in header:
+            raise ValueError(f'Duplicate routed Verilog port {raw!r}')
+        header.add(name)
+    # An escaped scalar and a bus bit can have the same OpenDB name.
+    nets, instances, public, bases, declared = defaultdict(list), {}, set(), set(), {}
+    flattened = set()
+    bare_signals = set()
+    module_body = module[3].rstrip()
+    if module_body and not module_body.endswith(';'):
+        raise ValueError('Missing routed Verilog statement terminator')
+    for statement in module_body.rstrip(';').split(';'):
+        statement = statement.lstrip()
+        declaration = re.match(r'(input|output|inout|wire)\s+(?:\[(\d+):(\d+)\]\s+)?', statement)
         if declaration:
-            direction, left, right, raw = declaration.groups()
-            name = raw.strip().removeprefix('\\')
-            names = [name] if left is None else [
-                f'{name}[{i}]' for i in range(min(int(left), int(right)), max(int(left), int(right)) + 1)]
-            if declared.intersection(names):
-                raise ValueError(f'Duplicate Verilog declaration {name}')
-            declared.update(names)
-            if direction != 'wire':
-                public.add(name)
-                for terminal in names:
-                    nets[terminal].append(Terminal(terminal, DIRECTIONS[direction.upper()]))
+            direction, left, right = declaration.groups()
+            for raw in statement[declaration.end():].split(','):
+                name = _identifier(raw)
+                names = {(name, None): name} if left is None else {
+                    (name, str(i)): f'{name}[{i}]'
+                    for i in range(min(int(left), int(right)), max(int(left), int(right)) + 1)}
+                if name in bases or flattened.intersection(names.values()):
+                    raise ValueError(f'Duplicate Verilog declaration {name}')
+                bases.add(name)
+                flattened.update(names.values())
+                declared.update(names)
+                if direction != 'wire':
+                    public.add(name)
+                    for net, terminal in names.items():
+                        nets[net].append(Terminal(terminal, DIRECTIONS[direction.upper()]))
             continue
-        instance = re.fullmatch(rf'(\w+)\s+({ATOM})\s*\((.*)\)', statement, re.S)
+        instance = re.fullmatch(rf'(\w+)\s+({ATOM})\s*\((.*)\)', statement.rstrip(), re.S)
         if not instance:
             raise ValueError(f'Unsupported routed Verilog statement {statement!r}')
         master, raw, body = instance.groups()
@@ -161,31 +196,40 @@ def logical_inventory(text, masters, route, *, physical_only=None):
         supplies = {pin for pin, (_, use) in expected.items() if use in ('POWER', 'GROUND')}
         actual = set()
         for pin, net in _connections(body, expected):
-            if pin in actual or (pin in supplies and (pin != net or net not in public)):
+            if pin in actual or (pin in supplies and (net != (pin, None) or pin not in public)):
                 raise ValueError(f'Duplicate or invalid routed Verilog connection on {name}/{pin}')
             actual.add(pin)
+            if pin not in supplies and net[1] is None:
+                bare_signals.add(net[0])
             nets[net].append(Terminal(f'{name}/{pin}', expected[pin][0], master))
         implicit = supplies - public
         if actual | implicit != expected.keys():
             raise ValueError(f'Missing Verilog terminal on {name}: {sorted(expected.keys() - actual - implicit)}')
         for pin in implicit:
-            nets[pin].append(Terminal(f'{name}/{pin}', expected[pin][0], master))
+            nets[pin, None].append(Terminal(f'{name}/{pin}', expected[pin][0], master))
     physical = {name: row[0] for name, row in route.instances.items()}
     taps = {name: master for name, master in physical.items() if master == physical_only}
     for name, master in taps.items():
         for pin, (direction, use) in masters[master].items():
             if use not in ('POWER', 'GROUND'):
                 raise ValueError(f'Physical-only instance has a signal terminal: {name}/{pin}')
-            nets[pin].append(Terminal(f'{name}/{pin}', direction, master))
+            nets[pin, None].append(Terminal(f'{name}/{pin}', direction, master))
     if header != public or instances.keys() & taps.keys() or instances | taps != physical:
         raise ValueError('Verilog top ports or instances differ from OpenDB')
+    for name in sorted(bare_signals & bases):
+        if (name, None) not in declared:
+            raise ValueError(f'Unsupported bare routed Verilog vector {name}; select a bit')
     for supply in ('VDD', 'VSS'):
-        if supply not in nets or (supply in declared and supply not in public):
+        net = supply, None
+        if net not in nets or (net in declared and supply not in public):
             raise ValueError(f'Missing separate physical supply {supply}')
         if supply not in public:
-            nets[supply].append(Terminal(supply, 'B'))
-            declared.add(supply)
-    if nets.keys() - declared or nets.keys() != route.nets.keys():
+            nets[net].append(Terminal(supply, 'B'))
+            declared[net] = supply
+    if undeclared := nets.keys() - declared.keys():
+        raise ValueError(f'Undeclared routed Verilog net {min(undeclared, key=repr)!r}')
+    nets = {declared[net]: terminals for net, terminals in nets.items()}
+    if nets.keys() != route.nets.keys():
         raise ValueError(f'Verilog net inventory differs from OpenDB: {sorted(nets.keys() ^ route.nets.keys())}')
     result = {}
     for name, terminals in nets.items():
@@ -369,18 +413,19 @@ def _shape_set(layout, cell, lp):
 
 
 def verify_accesses(layout, top, cells, layers, route, regions, db, *, hierarchical=()):
-    """Require each transformed LEF access to match its named GDS pin component."""
-    m1 = layers['metal1']
-    purpose = m1['purposes']
+    """Require each transformed LEF access to match its named GDS pin geometry."""
+    access_layers = ('metal1', 'metal2')
     metal_and_labels = {}
     for master, cell in cells.items():
         if master in hierarchical:
             continue
-        drawing = _shape_set(layout, cell, (m1['gds_layer'], purpose['drawing']))
-        pins = _shape_set(layout, cell, (m1['gds_layer'], purpose['pin']))
-        labels = _shape_set(layout, cell, (m1['gds_layer'], purpose['label']))
-        metal_and_labels[master] = (db.Region(drawing).merged(),
-                                    db.Region(pins).merged(), texts(labels))
+        for layer in access_layers:
+            spec = layers[layer]
+            drawing, pins, labels = (_shape_set(layout, cell, (spec['gds_layer'], spec['purposes'][purpose]))
+                                     for purpose in ('drawing', 'pin', 'label'))
+            metal_and_labels[master, layer] = (
+                db.Region(drawing).merged() if drawing is not None else db.Region(),
+                db.Region(pins).merged() if pins is not None else db.Region(), texts(labels))
     public = defaultdict(Counter)
     for name, info in layers.items():
         if 'label' in info['purposes']:
@@ -412,30 +457,41 @@ def verify_accesses(layout, top, cells, layers, route, regions, db, *, hierarchi
                     if markers is None or not (area - db.Region(markers).transformed(transform)).is_empty():
                         raise ValueError(f'Missing merged macro access marker: {terminal}')
                 continue
-            drawing, markers, labels = metal_and_labels[master]
-            points = [db.Point(px, py) for label, px, py in labels if label == pin]
-            if len(points) != 1 or not any(poly.inside(points[0]) for poly in markers.each()):
+            access_masks = mask_regions(boxes, db)
+            if len(access_masks) != 1 or not access_masks.keys() <= set(access_layers):
+                raise ValueError(f'Transformed LEF and GDS access differ: {terminal}')
+            (layer, access), = access_masks.items()
+            drawing, markers, labels = metal_and_labels[master, layer]
+            points = [db.Point(px, py) for (label, px, py), count in labels.items()
+                      if label == pin for _ in range(count)]
+            marked = [poly for poly in markers.each() if len(points) == 1 and poly.inside(points[0])]
+            if len(marked) != 1:
                 raise ValueError(f'Missing or ambiguous installed GDS pin: {terminal}')
             components = [p for p in drawing.each() if p.inside(points[0])]
             if len(components) != 1:
                 raise ValueError(f'Ambiguous GDS pin component: {terminal}')
-            access_masks = mask_regions(boxes, db)
-            if access_masks.keys() != {'metal1'} or not (
-                access_masks['metal1'] ^ db.Region(components[0]).transformed(transform)
-            ).is_empty():
+            conductor = db.Region(components[0]).transformed(transform)
+            marker = db.Region(marked[0]).transformed(transform)
+            # Metal2 pins and supply rails can expose the marked landing.
+            # Metal1 signal pins expose the complete connected drawing shape.
+            matches_marker = (layer == 'metal2' or net.kind == 'pg') and (access ^ marker).is_empty()
+            matches_component = layer == 'metal1' and (access ^ conductor).is_empty()
+            if not (matches_marker or matches_component) or not (marker - conductor).is_empty():
                 raise ValueError(f'Transformed LEF and GDS access differ: {terminal}')
-            owned[instance].setdefault(name, db.Region()).insert(access_masks['metal1'])
+            owned[instance].setdefault((name, layer), db.Region()).insert(conductor)
     if not hierarchical and any(sum(counts.values()) for counts in public.values()):
         raise ValueError('Unmatched merged GDS top port labels')
     for instance, (master, orient, x, y) in route.instances.items():
         if master in hierarchical:
             continue
-        drawing = metal_and_labels[master][0].transformed(cell_transform(db, orient, x, y)).merged()
-        for name, masks in regions.items():
-            if 'metal1' in masks:
-                foreign = drawing - owned[instance].get(name, db.Region())
-                if not masks['metal1'].interacting(foreign).is_empty():
-                    raise ValueError(f'Route {name} contacts unowned master metal on {instance}')
+        transform = cell_transform(db, orient, x, y)
+        for layer in access_layers:
+            drawing = metal_and_labels[master, layer][0].transformed(transform).merged()
+            for name, masks in regions.items():
+                if layer in masks:
+                    foreign = drawing - owned[instance].get((name, layer), db.Region())
+                    if not masks[layer].interacting(foreign).is_empty():
+                        raise ValueError(f'Route {name} contacts unowned master metal on {instance} ({layer})')
 
 
 def _components(regions, tech, db):

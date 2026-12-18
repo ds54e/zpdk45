@@ -25,8 +25,8 @@ import unittest
 from unittest.mock import Mock, patch
 
 from checks.contract_core import ContractResult
-from tools import boundary_fuzzer as fuzzer
-from tools import mutation_kill_matrix as matrix
+from tests import boundary_fuzzer as fuzzer
+from tests import mutation_kill_matrix as matrix
 from tools._receipt_io import canonical
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -173,7 +173,18 @@ def _tree_bytes(root, *, entire_tree=False):
     return result
 
 
+def _flatten_suite_ids(suite):
+    for test in suite:
+        if isinstance(test, unittest.TestSuite):
+            yield from _flatten_suite_ids(test)
+        elif isinstance(test, unittest.loader._FailedTest):
+            raise ValueError(f'failed to load test {test.id()}')
+        else:
+            yield test.id()
+
+
 class MutationCatalogTests(unittest.TestCase):
+    _CLI_DRC_MODULE = 'tests.test_cli_drc'
     SUPERVISORS = (
         ('tests.hvt_fit_fixture', ('tests/__init__.py', 'tests/hvt_fit_fixture.py',
                                    'env/python_requirement.py')),
@@ -224,16 +235,44 @@ class MutationCatalogTests(unittest.TestCase):
         verifications = sorted({mutant.verification for mutant in matrix.CATALOG})
         self._check_catalog_selectors(verifications if unsharded else verifications[index::16])
 
+    @classmethod
+    def _split_cli_drc_selectors(cls):
+        load = unittest.TestLoader().loadTestsFromName
+        module = cls._CLI_DRC_MODULE
+        discovered = sorted(_flatten_suite_ids(load(module)))
+        if not discovered or len(discovered) != len(set(discovered)):
+            raise ValueError(f'empty or duplicate test inventory for {module}')
+        group = f'{module}.CLITest'
+        selectors = list(dict.fromkeys(group if name.rpartition('.')[0] == group else name for name in discovered))
+        expanded_ids = sorted(test_id for selector in selectors for test_id in _flatten_suite_ids(load(selector)))
+        if len(selectors) <= 1 or module in selectors or expanded_ids != discovered:
+            raise ValueError(f'verification units do not match the test inventory for {module}')
+        return selectors, discovered
+
+    @classmethod
+    def _expand_catalog_verifications(cls, verifications):
+        expanded, split_expectations = [], {}
+        for name in verifications:
+            if name == cls._CLI_DRC_MODULE:
+                split_expectations[name] = cls._split_cli_drc_selectors()
+            expanded.extend(split_expectations[name][0] if name in split_expectations else [name])
+        return expanded, split_expectations
+
     def _check_catalog_selectors(self, verifications):
+        expanded, split_expectations = self._expand_catalog_verifications(verifications)
         with TemporaryDirectory() as directory:
             work = Path(directory)
             snapshot = work / 'snapshot'
             matrix._snapshot(ROOT, snapshot)
             jobs = 1 if os.environ.get('ZPDK45_TEST_MODE') else min(6, matrix.job_budget())
             with ThreadPoolExecutor(max_workers=jobs) as pool:
-                results = matrix._check_nominal(work, snapshot, verifications, pool, read_only_catalog=(jobs == 1))
+                results = matrix._check_nominal(work, snapshot, expanded, pool, read_only_catalog=(jobs == 1))
         failures = {name: result for name, result in results.items() if result[0] != 'survived'}
         self.assertEqual(failures, {})
+        for selectors, expected_ids in split_expectations.values():
+            executed = [test_id for selector in selectors for test_id in (results[selector][3] or ())]
+            self.assertEqual(len(executed), len(set(executed)), 'duplicate executed test IDs across verification units')
+            self.assertEqual(sorted(executed), expected_ids, 'executed test IDs differ from the discovered inventory')
 
     for _shard in range(16):
         locals()[f'test_catalog_selectors_shard_{_shard}'] = partialmethod(_check_catalog_shard, _shard)
@@ -281,6 +320,13 @@ class MutationCatalogTests(unittest.TestCase):
             self.assertTrue(rows[mutant.mutant_id]['killed_by'].startswith(mutant.verification))
             self.assertEqual(stat.S_IMODE(out.stat().st_mode), 0o600)
         self.assertEqual(_tree_bytes(ROOT), before)
+
+    def test_documented_list_command_uses_slice_and_lists_every_strict_io_mutant(self):
+        result = self.cli('list', '--domain', 'strict_io', '--slice', '1/1')
+        self.assertEqual((result.returncode, result.stderr), (0, ''))
+        ids = [row['mutant_id'] for row in json.loads(result.stdout)['mutants']]
+        self.assertEqual(ids, [f'strict_io-{n:03d}' for n in range(1, COUNTS['strict_io'] + 1)])
+        self.assertEqual(self.cli('list', '--domain', 'strict_io', '--shard', '1/1').returncode, 2)
 
     def test_verifier_execution_environment_and_infrastructure_errors(self):
         with TemporaryDirectory() as directory:
@@ -795,7 +841,7 @@ class MutationCatalogTests(unittest.TestCase):
 
     @staticmethod
     def cli(*args, extra_env=None):
-        return subprocess.run([sys.executable, '-B', '-m', 'tools.mutation_kill_matrix', *map(str, args)], cwd=ROOT,
+        return subprocess.run([sys.executable, '-B', '-m', 'tests.mutation_kill_matrix', *map(str, args)], cwd=ROOT,
                               env={**os.environ, **(extra_env or {}), 'PYTHONDONTWRITEBYTECODE': '1'},
                               capture_output=True, text=True, timeout=90)
 
@@ -1264,7 +1310,7 @@ class SramCatalogProbes(unittest.TestCase):
     def test_retained_sites_keep_the_active_row(self):
         from generators.sram.timing.reduce_path import retained_cells
         bundle = SimpleNamespace(words=8, bits=4, cards=[], cells={})
-        self.assertEqual(retained_cells(bundle, 2, 0), {(2, 0), (2, 1), (3, 0), (3, 1), (7, 0), (7, 1)})
+        self.assertEqual(retained_cells(bundle, 2, 0, retain_active_row=False), {(2, 0), (2, 1), (3, 0), (3, 1), (7, 0), (7, 1)})
 
     def test_template_normalizes_extracted_storage_wire_names(self):
         from generators.sram.timing.reduce_path import cell_template
@@ -1683,11 +1729,9 @@ class RetirementTests(unittest.TestCase):
 class BoundaryFuzzerTests(unittest.TestCase):
     def test_all_named_faults_refused_in_isolated_sandboxes(self):
         seen = []
-
         def observed(fixture):
             seen.append(fixture.output.parent.parent)
             return strict_verifier(fixture)
-
         self.assertEqual(tuple(fuzzer.FAULTS), tuple(REFUSALS))
         self.assertEqual(fuzzer.run(replace(boundary_spec(), verify=observed)), 14)
         self.assertEqual(sorted(Counter(seen).values()), [1] * 15 + [2])
@@ -1697,7 +1741,6 @@ class BoundaryFuzzerTests(unittest.TestCase):
 
     def test_callable_can_write_logs_and_temp_files_in_each_case(self):
         seen = []
-
         def verify(fixture):
             root = fixture.root
             self.assertEqual(root, fixture.output.parent.parent)
@@ -1709,7 +1752,6 @@ class BoundaryFuzzerTests(unittest.TestCase):
             (root / 'verification.log').touch()
             seen.append(root)
             return strict_verifier(fixture)
-
         cwd = Path.cwd()
         with TemporaryDirectory() as directory:
             outer = Path(directory)
@@ -1735,17 +1777,14 @@ class BoundaryFuzzerTests(unittest.TestCase):
     def test_callable_leaves_concurrent_relative_writes_in_the_caller_directory(self):
         entered = Event()
         written = Event()
-
         def audit():
             self.assertTrue(entered.wait(10))
             Path('audit.log').write_text('caller activity\n')
             written.set()
-
         def verify(fixture):
             entered.set()
             self.assertTrue(written.wait(10))
             return strict_verifier(fixture)
-
         cwd = Path.cwd()
         with TemporaryDirectory() as directory:
             caller = Path(directory)
@@ -1763,19 +1802,16 @@ class BoundaryFuzzerTests(unittest.TestCase):
         entered = Event()
         written = Event()
         caller_stderr = StringIO()
-
         def audit():
             self.assertTrue(entered.wait(10))
             print('NaN constant', file=sys.stderr)
             written.set()
-
         def verify(fixture):
             if b'NaN' in fixture.input.read_bytes():
                 entered.set()
                 self.assertTrue(written.wait(10))
                 return 2
             return strict_verifier(fixture)
-
         with redirect_stderr(caller_stderr), ThreadPoolExecutor(max_workers=1) as pool:
             audit_result = pool.submit(audit)
             with self.assertRaisesRegex(fuzzer.BoundaryFailure, '^json_nan_constant: .*got 2: $'):
@@ -1786,17 +1822,14 @@ class BoundaryFuzzerTests(unittest.TestCase):
     def test_duplicate_key_respects_the_contract_separator_spacing(self):
         def spaced(document):
             return (json.dumps(document, sort_keys=True, allow_nan=False) + '\n').encode()
-
         def build(root):
             fixture = build_fixture(root)
             document = json.loads(fixture.input.read_bytes())
             refresh(document, spaced)
             fixture.input.write_bytes(spaced(document))
             return fixture
-
         def verify(fixture, *, allow_duplicates=False):
             return strict_verifier(fixture, encode_record=spaced, accept_duplicate=allow_duplicates)
-
         refusals = {**REFUSALS, 'duplicate_json_key': '^(duplicate key|noncanonical input)$'}
         spec = replace(boundary_spec(), build=build, verify=verify, refusals=refusals, encode=spaced,
                        refresh=lambda document: refresh(document, spaced))
@@ -1807,7 +1840,6 @@ class BoundaryFuzzerTests(unittest.TestCase):
     def test_duplicate_key_preserves_the_raw_payload_digest(self):
         def verify(fixture, *, allow_duplicates=False):
             return strict_verifier(fixture, hash_payload_bytes=True, accept_duplicate=allow_duplicates)
-
         refusals = {**REFUSALS, 'duplicate_json_key': '^invalid signed payload$',
                     'stale_sha256_digest': '^invalid signed payload$'}
         spec = replace(boundary_spec(), verify=verify, refusals=refusals, refresh_duplicate=refresh)
@@ -1819,14 +1851,12 @@ class BoundaryFuzzerTests(unittest.TestCase):
         def drift(document):
             document['payload']['voltage'] = True
             refresh(document)
-
         with self.assertRaisesRegex(fuzzer.BoundaryFailure, '^duplicate_json_key: .*outside its declared bindings'):
             fuzzer.run(replace(boundary_spec(), refresh_duplicate=drift))
 
     def test_extra_json_member_is_independent_of_directory_inventory(self):
         def verify(fixture, *, accept_extra=False):
             return strict_verifier(fixture, accept_extra=accept_extra, package_members={'in', 'out'})
-
         spec = replace(boundary_spec(), verify=verify)
         self.assertEqual(fuzzer.run(spec), 14)
         with self.assertRaisesRegex(fuzzer.BoundaryFailure, '^unexpected_extra_field: .*got 0'):
@@ -1840,7 +1870,6 @@ class BoundaryFuzzerTests(unittest.TestCase):
             refresh(document)
             fixture.input.write_bytes(canonical(document))
             return fixture
-
         spec = replace(boundary_spec(), build=lambda root: build(root, 'a'),
                        verify=lambda fixture: strict_verifier(fixture, check_count=True))
         self.assertEqual(fuzzer.run(spec), 14)
@@ -1855,13 +1884,11 @@ class BoundaryFuzzerTests(unittest.TestCase):
         with TemporaryDirectory() as directory:
             external = Path(directory) / 'outside.json'
             external.write_bytes(b'external content')
-
             def build(root):
                 fixture = build_fixture(root)
                 fixture.input.unlink()
                 fixture.input.hardlink_to(external)
                 return fixture
-
             with self.assertRaisesRegex(fuzzer.BoundaryFailure, '^valid_fixture: .*input with one link'):
                 fuzzer.run(replace(boundary_spec(), build=build))
             self.assertEqual(external.read_bytes(), b'external content')

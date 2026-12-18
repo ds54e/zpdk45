@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Bind a flat, saved mixed MOS and passive layout to its hierarchical CDL.
 
-The CDL holds guarded-X core and HVT MOS (any contract nf and m), cap_mom,
+The CDL holds direct-M or guarded-X core and HVT MOS, cap_mom,
 res_poly and positional, parameter-free subcircuits. Nets and instances inside
 a subcircuit instance are named <instance>__<name>, so user names cannot
 contain two adjacent underscores. The GDS is one flat top of rectangles with
@@ -24,6 +24,7 @@ two nets of a cap_mom, inside momcap and its layers, belongs to that device.
 Lateral and fringe capacitance, poly and active wiring, wire and via resistance
 and device-internal parasitics are not extracted. This is a predictive estimate.
 """
+from collections import Counter
 from dataclasses import dataclass
 from fractions import Fraction
 import hashlib
@@ -44,7 +45,8 @@ ROOT = Path(__file__).resolve().parents[2]
 METALS = tuple(f'metal{index}' for index in range(1, 7))
 VIAS = tuple(f'via{index}' for index in range(1, 6))
 MASKS = (*layout_ports.DEVICE_MASKS, 'vth', *layout_ports.WELLS, 'polyres', 'momcap')
-MOS = ('nfet_core_x', 'pfet_core_x', 'nfet_hvt_x', 'pfet_hvt_x')
+MOS = ('nfet_core', 'pfet_core', 'nfet_hvt', 'pfet_hvt')
+MOS_WRAPPERS = tuple(f'{model}_x' for model in MOS)
 PASSIVES = ('cap_mom', 'res_poly')
 MAX_DEPTH = 32
 MAX_DEVICES = 10000
@@ -78,6 +80,7 @@ def _name(word, what):
 def _definitions(text):
     """Read every .subckt and refuse names that differ only in case."""
     definitions, active = {}, None
+    direct_targets = {}
     for card in layout_ports._cards(text):
         words = re.findall(r"\S+?='[^']*'|\S+", card)
         tag = words[0].lower()
@@ -86,7 +89,7 @@ def _definitions(text):
                 raise LayoutPortError('expected a flat .subckt block with ordered pins')
             name, *ports = words[1:]
             active = _name(name, 'subcircuit').lower()
-            if active in definitions or active in (*MOS, *PASSIVES):
+            if active in definitions or active in (*MOS_WRAPPERS, *PASSIVES):
                 raise LayoutPortError(f'duplicate or reserved subcircuit name {name}')
             if len({port.lower() for port in ports}) != len(ports):
                 raise LayoutPortError(f'duplicate or case-colliding pins on {name}')
@@ -96,7 +99,7 @@ def _definitions(text):
             if active is None or len(words) > 2 or words[1:] and words[1].lower() != active:
                 raise LayoutPortError('invalid .ends')
             active = None
-        elif tag.startswith('.') or active is None or not tag.startswith('x'):
+        elif tag.startswith('.') or active is None or not tag.startswith(('x', 'm')):
             raise LayoutPortError(f'unsupported schematic card {words[0]}')
         else:
             _, _, body, nets, instances = definitions[active]
@@ -108,21 +111,28 @@ def _definitions(text):
             for node in words[1:split - 1]:
                 if nets.setdefault(_name(node, 'net').lower(), node) != node:
                     raise LayoutPortError(f'case-colliding schematic net {node}')
-            body.append((words[0], words[1:split - 1], words[split - 1].lower(), words[split:]))
+            target = words[split - 1].lower()
+            if tag.startswith('m'):
+                direct_targets.setdefault(target, words[0])
+            body.append((words[0], words[1:split - 1], target, words[split:]))
     # A device in every body bounds the expansion by the device limit.
     if active is not None or not definitions or not all(item[2] for item in definitions.values()):
         raise LayoutPortError('expected complete, nonempty .subckt blocks')
+    for target, name in direct_targets.items():
+        if target not in MOS or target in definitions:
+            raise LayoutPortError(f'{name}: expected a direct MOS model, got {target}')
     return definitions
 
 
 def parse_schematic(text, top=None, root=ROOT):
     """Flatten one hierarchy, then apply the kit's parameter grids and ranges.
 
-    Without `top`, exactly one subcircuit must be uninstantiated. Every
-    definition must be used, and every top pin must reach a device terminal.
+    Without `top`, require a single root that reaches every definition.
+    Every pin of the selected top must reach a device terminal.
     """
     definitions = _definitions(text)
-    if top is None:
+    inferred = top is None
+    if inferred:
         called = {target for item in definitions.values() for _, _, target, _ in item[2]}
         roots = definitions.keys() - called
         if len(roots) != 1:
@@ -146,19 +156,22 @@ def parse_schematic(text, top=None, root=ROOT):
                 expand(target, f'{prefix}{name}__',
                        dict(zip((port.lower() for port in ports), actual)), depth + 1)
                 continue
-            if target not in (*MOS, *PASSIVES):
+            direct_mos = name[0].lower() == 'm'
+            if not direct_mos and target not in (*MOS_WRAPPERS, *PASSIVES):
                 raise LayoutPortError(f'{name}: unsupported device or missing subcircuit {target}')
             keys = {word.partition('=')[0].lower() for word in parameters}
-            if target in MOS and not keys <= {'w', 'l', 'nf', 'm'}:
+            if (direct_mos or target in MOS_WRAPPERS) and not keys <= {'w', 'l', 'nf', 'm'}:
                 raise LayoutPortError(f'{name}: unsupported parameter')
             if len(names) >= MAX_DEVICES:
                 raise LayoutPortError('schematic exceeds the device limit')
             names.append(prefix + name)
             connected.update(actual)
-            cards.append(' '.join((prefix + name, *actual, target, *parameters)))
+            # Keep nested direct MOS cards recognizable to the flat parser.
+            card_name = f'M{prefix}{name}' if direct_mos and prefix else prefix + name
+            cards.append(' '.join((card_name, *actual, target, *parameters)))
 
     expand(top.lower(), '', {pin.lower(): pin for pin in pins}, 0)
-    if used != definitions.keys():
+    if inferred and used != definitions.keys():
         raise LayoutPortError('unused subcircuit definition')
     if not names or not set(pins) <= connected:
         raise LayoutPortError('every top pin must reach a device terminal')
@@ -167,7 +180,10 @@ def parse_schematic(text, top=None, root=ROOT):
         reference, _ = netlist_ref.parse(flat, cell, Path(root))
     except ValueError as exc:
         raise LayoutPortError(str(exc)) from exc
-    for name, device in zip(names, reference['devices'], strict=True):
+    devices = reference['devices']
+    if len({device['name'].lower() for device in devices}) != len(devices):
+        raise LayoutPortError('case-colliding flattened instance')
+    for name, device in zip(names, devices, strict=True):
         device['name'] = name
     return Schematic(reference, tuple(pins))
 
@@ -274,6 +290,57 @@ def _bind_nets(db, inputs, schematic, regions, texts):
     return nets
 
 
+def _mom_bus_stacks(db, marker, nets, pair, indices):
+    """Find stacks whose fingers reach opposite full-width buses on every layer."""
+    if not marker.is_box():
+        return
+    for axis in (db.Trans(), db.Trans(1, True, 0, 0)):
+        box = marker.bbox().transformed(axis)
+        probes = [tuple(db.Region(db.Box(box.left, y, box.right, y + 1).transformed(axis))
+                        for y in rows)
+                  for rows in ((box.bottom - 1, box.bottom), (box.top, box.top - 1))]
+        for order in (pair, pair[::-1]):
+            yield tuple(index for index in indices
+                        if all((outside - nets[net][METALS[index - 1]]).is_empty()
+                               and not (inside & nets[net][METALS[index - 1]]).is_empty()
+                               for net, (outside, inside) in zip(order, probes)))
+
+
+def _mom_masks(db, schematic, nets, momcap):
+    stacks = Counter((tuple(sorted(device['terminals'].values())),
+                      int(device['parameters']['bottom'][5:]), int(device['parameters']['top']))
+                     for device in schematic.reference['devices'] if device['device'] == 'cap_mom')
+    markers = momcap.merged()
+    claims = {}
+    for pair, bottom, top in stacks:
+        mask = markers
+        # Both sets of fingers occupy every metal in a MOM stack.
+        for layer in METALS[bottom - 1:top]:
+            for terminal in pair:
+                mask = mask.overlapping(nets[terminal][layer])
+        for marker in mask.each():
+            claims.setdefault(marker, []).append((pair, bottom, top))
+
+    owned = {}
+    for marker, candidates in claims.items():
+        if len(candidates) > 1:
+            indices = {}
+            for pair, bottom, top in candidates:
+                indices.setdefault(pair, set()).update(range(bottom, top + 1))
+            connected = {pair: set(_mom_bus_stacks(db, marker, nets, pair, sorted(layers)))
+                         for pair, layers in indices.items()}
+            candidates = [(pair, bottom, top) for pair, bottom, top in candidates
+                          if tuple(range(bottom, top + 1)) in connected[pair]]
+            if len(candidates) != 1:
+                raise LayoutPortError(f'ambiguous MOM marker ownership at {marker.bbox()}')
+        (pair, bottom, top), = candidates
+        stacks[pair, bottom, top] -= 1
+        if stacks[pair, bottom, top] < 0:
+            raise LayoutPortError(f'more MOM markers than schematic instances for {pair}')
+        owned.setdefault(frozenset(pair), {}).setdefault((bottom, top), db.Region()).insert(marker)
+    return owned
+
+
 def _edges(db, inputs, schematic, nets, substrate, momcap):
     """Emit one edge per disjoint physical area, ordered by its ledger key."""
     stack = {row.get('layer'): row for row in inputs.stack if row['type'] == 'conductor'}
@@ -288,9 +355,7 @@ def _edges(db, inputs, schematic, nets, substrate, momcap):
         distance += field if low is None else 0
         return EPSILON_0_F_PER_M * area * float(inputs.dbu_nm) ** 2 * 1e-9 / distance
 
-    owned = [(set(device['terminals'].values()), int(device['parameters']['bottom'][5:]),
-              int(device['parameters']['top']))
-             for device in schematic.reference['devices'] if device['device'] == 'cap_mom']
+    owned = _mom_masks(db, schematic, nets, momcap)
     edges = []
 
     def emit(region, layers, terminals, kind, low, high):
@@ -315,9 +380,9 @@ def _edges(db, inputs, schematic, nets, substrate, momcap):
                     overlap = remaining & others[other]
                     if other == net or overlap.is_empty():
                         continue
-                    if any({net, other} == pair and bottom <= lower_index and index <= top
-                           for pair, bottom, top in owned):
-                        overlap -= momcap
+                    for (bottom, top), mask in owned.get(frozenset((net, other)), {}).items():
+                        if bottom <= lower_index and index <= top:
+                            overlap -= mask
                     emit(overlap, (lower, layer), (other, net), 'overlap_capacitance',
                          stack[lower]['top_nm']['value'], stack[layer]['bottom_nm']['value'])
                 remaining -= lower_union

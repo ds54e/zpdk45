@@ -34,7 +34,6 @@ the geometrically derived alternative remains a sensitivity bound in the data.
 
 Metal density checks report warnings. Use metal fill to meet the limits.
 The fill command reports the windows it could not bring within the limits.
-The rule data still lists an unused schedule for errors from v0.8.
 
 The pad opening width, metal10 enclosure and opening spacing rules use
 placeholder project values. They have no qualification for bonding, probing

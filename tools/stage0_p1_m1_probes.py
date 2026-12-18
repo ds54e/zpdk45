@@ -14,7 +14,8 @@ from env.python_requirement import require_python
 require_python()
 
 import argparse
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
+from hashlib import sha256
 from itertools import product
 import json
 import math
@@ -35,14 +36,28 @@ if __name__ == "__main__":
     os.environ.update(THREAD_ENV)
 
 import numpy as np
+from generators.symbols.schematic import thkox_library_source
 
 
 ROOT = Path(__file__).resolve().parents[1]
-LIBRARIES = {
-    f"{polarity}fet_{option}": ROOT / "models/lib" / f"zpdk45{suffix}.lib"
+LIBRARIES = dict.fromkeys(
+    f"{polarity}fet_{option}"
     for polarity in ("n", "p")
-    for option, suffix in (("core", ""), ("hvt", "_hvt"), ("thkox", "_thkox"))
-}
+    for option in ("core", "hvt", "thkox")
+)
+
+
+def library_path(family, root=ROOT):
+    """Resolve the card supplied by the selected kit for this family."""
+    if family not in LIBRARIES:
+        raise KeyError(family)
+    if family in ("nfet_thkox", "pfet_thkox"):
+        return thkox_library_source(root)
+    suffix = "_hvt" if family.endswith("_hvt") else ""
+    return Path(root) / "models/lib" / f"zpdk45{suffix}.lib"
+
+
+LIBRARIES = {family: library_path(family, ROOT) for family in LIBRARIES}
 LEGACY_THKOX = ROOT / "models/fit/v21_temp/zpdk45_thkox.lib"
 NUMBER = r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:e[+-]?[0-9]+)?"
 # NGCON is declared real, but BSIM4 accepts only one or two gate contacts.
@@ -64,6 +79,7 @@ class Card:
     name: str
     kind: str
     parameters: dict
+    provenance: dict = field(default_factory=dict, compare=False, repr=False)
 
     @property
     def instance_name(self):
@@ -75,8 +91,10 @@ class Card:
         return f".model {name or self.name} {self.kind} (\n{parameters}\n+ )"
 
 
-def load_card(family, path=None):
-    text = (path or LIBRARIES[family]).read_text(encoding="ascii").lower()
+def load_card(family, path=None, *, root=ROOT):
+    path = (library_path(family, root=root) if path is None else Path(path)).resolve()
+    data = path.read_bytes()
+    text = data.decode("ascii").replace("\r\n", "\n").replace("\r", "\n").lower()
     cards = re.findall(
         rf"^\.model\s+({family}(?:\.\d+)?)\s+([np]mos)\s*\((.*?)\n\+\s*\)",
         text, re.MULTILINE | re.DOTALL,
@@ -89,7 +107,8 @@ def load_card(family, path=None):
     if (len(pairs) != len(body.strip().splitlines()) or len(parameters) != len(pairs)
             or parameters.get("level") != "54" or parameters.get("version") != "4.8"):
         raise ValueError(f"invalid or unsupported {family} model card")
-    return Card(name, kind, parameters)
+    source = path.relative_to(ROOT) if path.is_relative_to(ROOT) else path
+    return Card(name, kind, parameters, {"card_source": source.as_posix(), "card_sha256": sha256(data).hexdigest()})
 
 
 def atomic_json(directory, name, receipt):
@@ -342,6 +361,7 @@ def showmod(spice, family, injection=None):
     parameters["level"] = {"value": 54, "declared": True, "normalized_sensitivity": None}
     return {
         "ledger": "DefaultDominanceLedger v0", "family": family, "parameters": parameters,
+        **card.provenance,
         "operating_point": {"width_m": width, "length_m": length, "rail_v": rail,
                             "temperature_c": 27, "vbs_v": 0, "linear_drain_magnitude_v": 0.05,
                             "ss_gate_magnitude_v": 0.1, "ss_difference_step_v": 0.001},
@@ -501,6 +521,7 @@ def legacy_thkox():
     n_capmod, p_capmod = int(nmos["capmod"]), int(pmos["capmod"])
     return {
         "source": LEGACY_THKOX.relative_to(ROOT).as_posix(),
+        "historical_diagnostic": True,
         "nfet_thkox_vsat_m_per_s": vsat, "nfet_thkox_vsat_ceiling_m_per_s": 1.6e5,
         "nfet_thkox_vsat_over_ceiling": vsat > 1.6e5,
         "nfet_thkox_capmod": n_capmod, "pfet_thkox_capmod": p_capmod,
@@ -558,6 +579,7 @@ def ks3_seam(spice, *, upper_vth0_offset=0):
 
         fine, coarse = slope_gap(split, 1), slope_gap(split, 2)
         results[family] = {
+            **card.provenance,
             "max_single_vs_split_a": float(np.max(np.abs(single - split))),
             "max_fine_slope_gap_a_per_m": float(np.max(fine)),
             "max_coarse_slope_gap_a_per_m": float(np.max(coarse)),

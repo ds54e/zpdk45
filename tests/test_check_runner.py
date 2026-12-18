@@ -30,31 +30,25 @@ from tests.hvt_fit_fixture import assert_detached_tree_reaped, assert_reaped, de
 
 INVALID_JSON_VALUES = ('{"key": 0, "key": 1}', 'NaN', 'Infinity', '-Infinity', '1e999', '-1e999')
 
-
 def cpu_limited_argv(argv):
     # Passive PCells used the most CPU after the Liberty fix (about 6 s).
     # Give each child 20 CPU seconds so waiting to be scheduled costs nothing.
-    launcher = ('import os, resource, sys\n'
-        'resource.setrlimit(resource.RLIMIT_CPU, (20, 20))\n'
+    launcher = ('import os, resource, sys\n' 'resource.setrlimit(resource.RLIMIT_CPU, (20, 20))\n'
         'os.execv(sys.executable, [sys.executable, *sys.argv[1:]])\n')
     return [argv[0], '-B', '-S', '-c', launcher, *argv[1:]]
 
-
 def run_with_cpu_limit(argv, **kwargs):
     return run_process(cpu_limited_argv(argv), **kwargs)
-
 
 def runner_fixture(root, build, checks, **replacements):
     """Register fixture checks, each served by root/check.py, in a private checkout."""
     return patch.multiple(runner, ROOT=root, BUILD=build, CHECKS=checks,
                           SCRIPTS=dict.fromkeys(checks, 'check.py'), **replacements)
 
-
 def empty_audit():
     """Registry and input audits that find nothing, for a private fixture checkout."""
     return dict(unregistered=Mock(return_value=[]), missing_children=Mock(return_value=[]),
                 input_digests=Mock(return_value={}))
-
 
 def fixture_scheduler(directory, names, submit, grant, complete, **overrides):
     pool = unittest.mock.MagicMock()
@@ -62,7 +56,6 @@ def fixture_scheduler(directory, names, submit, grant, complete, **overrides):
     return pool, patch.multiple(runner, BUILD=Path(directory), check_order=Mock(return_value=names),
                                 ThreadPoolExecutor=pool, _write_slot_grant=Mock(side_effect=grant),
                                 wait=Mock(side_effect=complete), **overrides)
-
 
 class ResultTests(unittest.TestCase):
     RELEASE_14_TIMINGS = {'pex/io': 61.648, 'pex/layout_ports': 62.003, 'pex/layout_rc': 281.364,
@@ -73,7 +66,6 @@ class ResultTests(unittest.TestCase):
         import tomllib
         from checks.mixed.corners import record_path
         from examples.mixed.converter.refresh_corners import refresh
-
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         receipt, marker = root/'mixed.json', root/'tech/kit.json'
         (root/'tech').mkdir()
@@ -89,22 +81,22 @@ class ResultTests(unittest.TestCase):
             corners = tomllib.loads((runner.ROOT/record.relative_to(root)).read_text())
             result = dict(name='mixed', tool_versions=dict(ngspice='44.2'))
             wrong_record = record_path(release_50=other == '5.0').name
-            for metadata in ({}, {'record': record.name}, {'kit_version': '4.0'}, {'kit_version': '6.0'},
+            for metadata in ({}, {'kit_version': '4.0'}, {'kit_version': '6.0'},
                              {'kit_version': other}, {'release': other}, {'record': wrong_record}):
                 result['measurements'] = dict(corners=corners, **metadata)
                 receipt.write_text(json.dumps(result))
                 self.assertRaisesRegex(ValueError, 'does not match|missing a kit release', refresh, receipt, root)
                 self.assertEqual({path: path.read_bytes() for path in before}, before)
-            result['measurements'] = dict(corners=corners, kit_version=selected)
-            receipt.write_text(json.dumps(result))
-            refresh(receipt, root)
-            self.assertEqual(tomllib.loads(record.read_text()), corners)
+            for metadata in ({'kit_version': selected}, {'record': record.name}):
+                receipt.write_text(json.dumps(result | dict(measurements=dict(corners=corners, **metadata))))
+                refresh(receipt, root)
+                self.assertEqual(tomllib.loads(record.read_text()), corners)
 
-    def test_converter_die_count_belongs_to_the_measured_release(self):
+    @patch('checks.mixed.layout_report.kit_version', return_value=(5, 0))
+    def test_converter_die_count_belongs_to_the_measured_release(self, _kit_version):
         from checks.mixed.corners import record_path
         from checks.mixed.layout_report import require_published_layout
         from models.fit.limits import converter_lines
-
         documents = (record_path().with_name('README.md').read_text(), '\n'.join(converter_lines(release_50=True)))
         analog = dict(vin=dict(length_um={'metal1': 6.5025, 'metal5': 27.470}, wire_ff=2.563, margin_ff=1.453),
                       vramp=dict(length_um={'metal1': 6.5025, 'metal6': 28.530}, wire_ff=2.640, margin_ff=1.376))
@@ -235,7 +227,6 @@ class ResultTests(unittest.TestCase):
         allocations = {}
         timeline = []
         available = budget
-
         def grant_slots(path, granted, capacity):
             nonlocal available
             self.assertEqual(capacity, budget)
@@ -244,7 +235,6 @@ class ResultTests(unittest.TestCase):
                 available -= granted - allocations[timing]
                 allocations[timing] = granted
                 self.assertEqual(available + sum(allocations.values()), budget)
-
         def submit(check, name, share, store):
             nonlocal available
             self.assertLess(len(running), concurrent)
@@ -254,7 +244,6 @@ class ResultTests(unittest.TestCase):
             allocations[name] = share
             running[name] = Future()
             return running[name]
-
         def complete_one(active, *, return_when):
             nonlocal available
             self.assertEqual(return_when, FIRST_COMPLETED)
@@ -301,7 +290,6 @@ class ResultTests(unittest.TestCase):
                 headrooms = []
                 available = budget
                 write_grant = runner._write_slot_grant
-
                 def write(path, slots, capacity):
                     nonlocal available
                     name = next(name for name in elastic if path.name == f"{name.replace('/', '-')}-slots.json")
@@ -317,7 +305,6 @@ class ResultTests(unittest.TestCase):
                     paths[name] = path
                     grants[name] = slots
                     write_grant(path, slots, capacity)
-
                 def submit(check, name, share, store):
                     nonlocal available
                     self.assertEqual(share, pending.pop(name))
@@ -330,7 +317,6 @@ class ResultTests(unittest.TestCase):
                     started[name] = len(finished_checks)
                     available -= share
                     return running[name]
-
                 def complete_one(active, *, return_when):
                     nonlocal available
                     self.assertEqual(return_when, FIRST_COMPLETED)
@@ -474,7 +460,6 @@ class ResultTests(unittest.TestCase):
                                'TOOLS_PREFIX': str(Path(directory)/'missing-tools')}
                 codes = []
                 launch = runner.launch_check
-
                 def invoke(argv, **kwargs):
                     # Disable installed EDA Python extensions as well as binaries.
                     code = launch(cpu_limited_argv([argv[0], '-B', '-E', '-S', *argv[1:]]), **kwargs)
@@ -1002,7 +987,6 @@ else:
                     self.assertTrue(independent_started.wait(5))
                 core_exported.set()
                 return name
-
             def check(name, jobs, store):
                 if name == 'sram/functional':
                     self.assertTrue(core_exported.is_set())
@@ -1017,7 +1001,6 @@ else:
 
     def test_pending_check_that_cannot_fit_raises(self):
         fits_comparison = unittest.mock.Mock(side_effect=[True, AssertionError('scheduler retried without progress')])
-
         class OversizedShare(int):
             def __gt__(self, other):
                 return fits_comparison(other)
@@ -1074,7 +1057,6 @@ else:
             with self.subTest(name=name):
                 self.assertIn(f'| {name} | {result} | 1.2 | {numbers} |', table.splitlines())
         self.assertIn('10.0 seconds', table)
-
 
 class ReuseTests(unittest.TestCase):
     def setUp(self):
@@ -1347,7 +1329,6 @@ class ReuseTests(unittest.TestCase):
         self.assertEqual(record['exit_code'], 1)
         self.assertEqual(record['input_digests'], {})
         self.assertNotIn('reuse_input_digests', record)
-
     def test_klayout_runtime_payload_invalidates_reuse_and_cold_run(self):
         names = ('models/grid', 'sram/bit')
         self.select_checks(*names)
@@ -1369,7 +1350,6 @@ class ReuseTests(unittest.TestCase):
                 self.assertRegex(changed, r'^[0-9a-f]{64}$')
                 self.assertNotEqual(changed, original)
                 self.assertEqual(self.reuse(self.results, names)['tool_fingerprint'], changed)
-
                 def mutate(name):
                     if name == names[0]:
                         path.write_bytes(b'c')
@@ -1379,7 +1359,6 @@ class ReuseTests(unittest.TestCase):
                 self.assert_inputs_changed(record)
         library.unlink()
         self.assertIsNone(runner.selected_tool_fingerprint())
-
     def test_absent_incomplete_or_changed_tool_installation_prevents_reuse(self):
         names = ('models/grid', 'sram/bit')
         self.select_checks(*names)
@@ -1394,7 +1373,6 @@ class ReuseTests(unittest.TestCase):
         self.assertIsNone(self.reuse_record(cold, names)['tool_fingerprint'])
         self.write_file(executable, b'changed simulator').chmod(0o755)
         self.assertNotEqual(self.reuse_record(cold, names)['tool_fingerprint'], cold['tool_fingerprint'])
-
     def test_missing_openroad_program_or_changed_loader_forces_counter_to_run_fresh(self):
         name = 'digital/counter'
         self.select_checks(name)
@@ -1410,7 +1388,6 @@ class ReuseTests(unittest.TestCase):
         cold = self.prime_reuse()
         self.write_file(launcher.resolve().parent/'.image-loader', b'changed loader')
         self.assertIsNone(self.reuse_record(cold, (name,))['tool_fingerprint'])
-
     def test_absent_wheel_directory_or_missing_or_changed_wheel_forces_librelane_to_run_fresh(self):
         name = 'digital/librelane'
         self.select_checks(name)
@@ -1437,7 +1414,6 @@ class ReuseTests(unittest.TestCase):
                 else:
                     wheel.write_bytes(contents)
                 self.assertIsNone(self.reuse_record(cold, (name,))['tool_fingerprint'])
-
     def test_mid_run_edit_marks_cached_check_inconclusive(self):
         cached, fresh = 'models/grid', 'full-tests'
         self.select_checks(cached, fresh)
@@ -1451,7 +1427,6 @@ class ReuseTests(unittest.TestCase):
         self.assertIn('Cached results are inconclusive', row['error'])
         self.assertIn('changed during the run', self.output.getvalue())
         self.assert_inputs_changed(record)
-
     def test_cold_mutation_fails_even_when_all_rows_pass(self):
         name = 'models/grid'
         self.select_checks(name)
@@ -1475,7 +1450,6 @@ class ReuseTests(unittest.TestCase):
                 self.assertEqual(runner.exit_code(record['results']), 0)
                 self.assert_inputs_changed(record)
                 self.assertEqual(runner.reusable_rows(self.results, snapshot, record['tool_fingerprint']), {})
-
     def test_bad_rows_unmapped_check_and_sram_pair_rerun(self):
         grid, unmapped, core, functional = 'models/grid', 'models/noise', 'sram/core', 'sram/functional'
         self.select_checks(grid, unmapped, core, functional)
@@ -1493,14 +1467,12 @@ class ReuseTests(unittest.TestCase):
         self.write_record_with_rows(baseline, rows)
         self.reuse(self.results, (unmapped, core, functional))
         self.assertTrue(runner.has_known_failures(({'known_failures': 1},)))
-
     def test_full_tests_always_runs_even_when_inputs_are_unchanged(self):
         self.select_checks('full-tests', 'models/grid')
         self.measure([])
         self.reuse(self.results, ('full-tests',))
         self.write_file('new-unlicensed-note.md')
         self.reuse(self.results, ('full-tests',))
-
     def test_developer_replaces_aliased_staging_entries_without_writing_public_files(self):
         self.select_checks('models/grid')
         self.measure([])
@@ -1516,7 +1488,6 @@ class ReuseTests(unittest.TestCase):
         self.assertEqual(previous['results.json'].read_bytes(), b'previous public results')
         for name in previous:
             self.assertFalse((self.build/name).is_symlink())
-
     def test_developer_rejects_symlinked_staging_directory(self):
         self.select_checks('models/grid')
         self.build.parent.mkdir(exist_ok=True)
@@ -1526,7 +1497,6 @@ class ReuseTests(unittest.TestCase):
             runner.run(['--reuse-clean', str(self.results)])
         self.assertEqual((docs/'status.md').read_bytes(), b'previous public page')
         self.assertFalse((docs/'results.json').exists())
-
     def test_publication_requires_cold_marker_and_no_reuse(self):
         self.select_checks('models/grid')
         self.write_file('tech/kit.json', (common.ROOT/'tech/kit.json').read_bytes())

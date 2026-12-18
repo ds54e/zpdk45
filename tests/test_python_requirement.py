@@ -24,6 +24,11 @@ REFUSAL_SECONDS = 1.25
 
 ROOT = Path(__file__).resolve().parents[1]
 HVT_NMOS_REPLAY = ROOT / 'models/fit/log/hvt/n/replay.py'
+SYS_BOOTSTRAP_SCRIPTS = {
+    HVT_NMOS_REPLAY,
+    ROOT / 'examples/repro_bundles/pex_coupling_drop/verify.py',
+    ROOT / 'examples/repro_bundles/sta_false_optimism_guard/verify.py',
+}
 TARGETS = ('pdk', 'check', 'check-fast', 'check-full-tests')
 BOOTSTRAP_TARGETS = ('fetch', 'tools', 'image', 'tools-check', 'check-in-container')
 ENTRY_POINT_FOLDERS = ('checks', 'generators', 'models', 'examples', 'tools')
@@ -91,7 +96,7 @@ def guarded_before_kit(source, *, sys_bootstrap=False):
             body = '\n'.join(ast.unparse(child) for child in node.body)
             if imported:
                 return body == 'require_python()'
-            # A replay bootstrap may check sys before loading any project code.
+            # A standalone script may check sys before loading any project code.
             if not sys_bootstrap or len(node.body) != 1 or not isinstance(node.body[0], ast.If):
                 return False
             version = node.body[0]
@@ -145,7 +150,7 @@ class PythonRequirementTests(unittest.TestCase):
     def test_every_entry_point_guards_before_kit_imports(self):
         for path in entry_points():
             with self.subTest(path=path.relative_to(ROOT)):
-                self.assertTrue(guarded_before_kit(path.read_text(), sys_bootstrap=path == HVT_NMOS_REPLAY))
+                self.assertTrue(guarded_before_kit(path.read_text(), sys_bootstrap=path in SYS_BOOTSTRAP_SCRIPTS))
 
     def test_unguarded_entry_point_directly_under_examples(self):
         with tempfile.TemporaryDirectory() as directory:

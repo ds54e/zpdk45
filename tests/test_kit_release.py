@@ -9,6 +9,7 @@ import os
 from pathlib import Path, PurePosixPath
 import re
 import shutil
+import signal
 import stat
 import struct
 import subprocess
@@ -19,6 +20,7 @@ from unittest.mock import patch
 
 from checks.digital.platform import fixture as platform_fixture
 from checks.kit.inventory.check import expected_files, scan_contents, InventoryError, verify
+from checks.schematic import installed
 from checks.sram.timing.inputs import INSTALLED
 from checks.status_inputs import input_digests, install_receipt
 from generators.digital import library
@@ -31,10 +33,12 @@ from generators.sram import install as sram_install
 from generators.sram.install import check_sram_liberty_areas, install_family, install_views, verify_views
 from generators.sram.liberty_release import release_source
 from models.fit import limits
+from models.fit.hvt import library as hvt_library
+from models.mc.local_variation import project_variation
 from tests.librelane_steps import misbound_liberty
 from tests.release_support import FUTURE, NEWER, NEWER_NUMBER, SELECTABLE, THIN_NUMBER, THIN_RELEASE
 from tools.strict_io import canonical_json
-from tools.fast_kit_fixture import (MANIFEST, create_readonly_fixture, make_tech_overlay, teardown_readonly_fixture)
+from tests.fast_kit_fixture import (MANIFEST, create_readonly_fixture, make_tech_overlay, teardown_readonly_fixture)
 
 
 def make_command(root, *targets, **kwargs):
@@ -53,6 +57,41 @@ def assert_installed_receipt_commands(test, kit):
                      dict(missing_limit_ids=[], registry_errors=[], unmapped_limit_sections=[]))
     result = command('validate-receipt', str(kit/'models/lib/v50_receipts/sta_card_fracn.json'))
     test.assertEqual((result.returncode, result.stdout), (0, 'Receipt is valid: PASS\n'), result.stderr)
+
+
+def assert_sram_receipt(test, root, bundle, sealed):
+    """Check the live bundle and reproduce the 4.5 seal by changing only the bit reader."""
+    raw = (bundle/'receipt.json').read_bytes()
+    record = json.loads(raw)
+    for field in ('files', 'traces'):
+        if field in sealed:
+            hashes = {name: sha256((bundle/name).read_bytes()).hexdigest() for name in sealed[field]}
+            test.assertEqual(hashes, sealed[field])
+            test.assertEqual(record[field], hashes)
+
+    reader = 'examples/sram/bit/measure.py'
+    current = (root/reader).read_bytes()
+    test.assertEqual(current, (release.ROOT/reader).read_bytes())
+    with tempfile.TemporaryDirectory() as folder:
+        projected = Path(folder)/reader
+        projected.parent.mkdir(parents=True)
+        projected.write_bytes(current)
+        pdk.restore_installed_sources(Path(folder), release.later_components((4, 5)))
+        historical = projected.read_bytes()
+    test.assertNotEqual(current, historical)
+
+    dependencies = {name: sha256((root/name).read_bytes()).hexdigest() for name in (
+        'tech/stack.json', 'tech/rules.json', 'tech/layers.json', 'generators/sram/v45_sram_kib.py',
+        'examples/sram/bit/bench.py', 'checks/sram/core/bench.py')}
+
+    def receipt(source):
+        inputs = {**dependencies, reader: sha256(source).hexdigest()}
+        body = {key: value for key, value in record.items() if key != 'receipt_sha256'}
+        body['input_digest'] = sha256(canonical_json([record['files'], inputs])).hexdigest()
+        return canonical_json(dict(body, receipt_sha256=sha256(canonical_json(body)).hexdigest()))
+
+    test.assertEqual(raw, receipt(current))
+    test.assertEqual(canonical_json(sealed), receipt(historical))
 
 
 def write_kit_marker(root, version, pair):
@@ -441,6 +480,9 @@ class SealedReleaseInputTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             shutil.copytree(release.ROOT/folder, root/folder)
+            def lines():
+                return limits.v50_lines(root)
+
             target = root/folder/'sta_card_sram_ctrl.json'
             original = target.read_bytes()
             for name, fault in faults.items():
@@ -449,14 +491,14 @@ class SealedReleaseInputTests(unittest.TestCase):
                     fault(record)
                     target.write_text(json.dumps(record))
                     with self.assertRaisesRegex(ValueError, 'sta_card_sram_ctrl|receipt'):
-                        limits.v50_lines(root)
+                        lines()
             target.write_bytes(original.replace(b'c8e4c801', b'c8e4c802'))
             with self.assertRaisesRegex(ValueError, 'one combined card'):
-                limits.v50_lines(root)
+                lines()
             boundary = json.loads(original)
             boundary['paths'][0].update(spice_ps=1e6)
             target.write_text(json.dumps(boundary))
-            self.assertRaisesRegex(ValueError, 'sta_card_sram_ctrl.json: not the sealed', limits.v50_lines, root)
+            self.assertRaisesRegex(ValueError, 'sta_card_sram_ctrl.json: not the sealed', lines)
             target.write_bytes(original)
             fraction = root/folder/'sta_card_fracn.json'
             sealed = json.loads(fraction.read_bytes())
@@ -465,7 +507,7 @@ class SealedReleaseInputTests(unittest.TestCase):
                 record = json.loads(json.dumps(sealed))
                 change(record)
                 fraction.write_text(json.dumps(record))
-                self.assertRaisesRegex(ValueError, reason, limits.v50_lines, root)
+                self.assertRaisesRegex(ValueError, reason, lines)
 
             def drop(record):
                 record['paths'] = [row for row in record['paths'] if row['path_id'] != 'fracn/p04/ideal clocks/low']
@@ -479,7 +521,7 @@ class SealedReleaseInputTests(unittest.TestCase):
             self.assertEqual(len(limits.v50_receipts(root)), 3)
             target.unlink()
             with self.assertRaisesRegex(ValueError, 'unreadable'):
-                limits.v50_lines(root)
+                lines()
 
     def test_digital_tool_smoke_instantiates_every_signal_cell(self):
         masters = (*platform_fixture.LOGIC, *kit_select.LATER_RELEASE_MASTERS)
@@ -537,6 +579,140 @@ class KitReleaseTests(InstalledKitFixture, unittest.TestCase):
         fixture, modes, _ = self.installs[version]
         return self.copy_install(fixture, modes, folder/'kit', writable=('.',))
 
+    def test_validate_file_stages_model_libraries_for_the_installed_release(self):
+        for version in ('5.5', '6.0'):
+            kit, _, _ = self.installs[version]
+            work = self.scratch()
+            for name in ('zpdk45_mc.lib', 'zpdk45_passive.lib', hvt_library.DIRECT):
+                with self.subTest(version=version, name=name):
+                    source = release.ROOT/'models/lib'/name
+                    relative = installed.LIBRARIES/name
+                    expected = (kit/relative).read_bytes()
+                    if version == '5.5':
+                        self.assertEqual(expected, source.read_bytes())
+                    else:
+                        self.assertNotEqual(expected, source.read_bytes())
+                    installed.validate_file(kit, relative, source, copy_to=work)
+                    self.assertEqual((work/relative).read_bytes(), expected)
+
+    def test_validate_file_projects_renamed_libraries_by_source_in_release_6(self):
+        kit = self.scratch()
+        (kit/'tech').mkdir()
+        (kit/installed.LIBRARIES).mkdir(parents=True)
+        original = self.installs['6.0'][0]
+        shutil.copyfile(original/'tech/kit.json', kit/'tech/kit.json')
+        for name, alias in (('zpdk45_mc.lib', 'mc-copy.lib'),
+                            ('zpdk45_passive.lib', 'zpdk45_mc.lib'),
+                            (hvt_library.DIRECT, 'zpdk45_passive.lib')):
+            with self.subTest(name=name, alias=alias):
+                source = release.ROOT/'models/lib'/name
+                relative = installed.LIBRARIES/alias
+                projected = (original/installed.LIBRARIES/name).read_bytes()
+                (kit/relative).write_bytes(projected)
+                work = self.scratch()
+                installed.validate_file(kit, relative, source, copy_to=work)
+                self.assertEqual((work/relative).read_bytes(), projected)
+
+                (kit/relative).write_bytes(source.read_bytes())
+                rejected = work/'rejected'
+                with self.assertRaises(AssertionError) as caught:
+                    installed.validate_file(kit, relative, source, copy_to=rejected)
+                self.assertEqual(str(caught.exception),
+                                 'Installed kit file differs from source: build/pdk/' + relative.as_posix())
+                self.assertFalse(rejected.exists())
+
+    def test_validate_file_rejects_raw_or_modified_mc_in_release_6(self):
+        kit = self.relocated_kit('6.0')
+        work = self.scratch()
+        relative = installed.LIBRARIES/'zpdk45_mc.lib'
+        source = release.ROOT/'models/lib'/relative.name
+        path = kit/relative
+        projected = path.read_bytes()
+        raw = source.read_bytes()
+        diagnosis = 'Installed kit file differs from source: build/pdk/' + relative.as_posix()
+        for case, data, reference in (('explicit bytes', projected, raw),
+                                      ('unprojected', raw, source),
+                                      ('modified', projected + b'\n', source)):
+            with self.subTest(case=case):
+                path.write_bytes(data)
+                with self.assertRaises(AssertionError) as caught:
+                    installed.validate_file(kit, relative, reference, copy_to=work)
+                self.assertEqual(str(caught.exception), diagnosis)
+                self.assertFalse((work/relative).exists())
+
+    def test_validate_file_requires_raw_mc_for_legacy_and_unmarked_kits(self):
+        kit = self.scratch()
+        relative = installed.LIBRARIES/'zpdk45_mc.lib'
+        source = release.ROOT/'models/lib'/relative.name
+        path = kit/relative
+        path.parent.mkdir(parents=True)
+        for version in (None, '5.5'):
+            with self.subTest(version=version):
+                if version:
+                    (kit/'tech').mkdir()
+                    shutil.copyfile(self.installs[version][0]/'tech/kit.json', kit/'tech/kit.json')
+                path.write_bytes(source.read_bytes())
+                installed.validate_file(kit, relative, source)
+                shutil.copyfile(self.installs['6.0'][0]/relative, path)
+                with self.assertRaises(AssertionError) as caught:
+                    installed.validate_file(kit, relative, source)
+                self.assertEqual(str(caught.exception),
+                                 'Installed kit file differs from source: build/pdk/' + relative.as_posix())
+
+    def test_validate_file_rejects_invalid_release_markers_before_staging(self):
+        relative = installed.LIBRARIES/'zpdk45_mc.lib'
+        source = release.ROOT/'models/lib'/relative.name
+        outside = self.installs['5.5'][0]/'tech/kit.json'
+
+        def expire(*_):
+            self.fail('validation blocked on the release marker')
+
+        previous = signal.signal(signal.SIGALRM, expire)
+        self.addCleanup(signal.signal, signal.SIGALRM, previous)
+        for case, create in (('dangling', lambda p: p.symlink_to('missing.json')),
+                             ('dangling tech', lambda p: p.parent.symlink_to('absent-tech')),
+                             ('loop', lambda p: p.symlink_to(p.name)),
+                             ('escape', lambda p: p.symlink_to(outside)),
+                             ('internal', lambda p: p.symlink_to('legacy.json')),
+                             ('fifo', os.mkfifo), ('directory', Path.mkdir)):
+            with self.subTest(case=case):
+                kit, work = self.scratch(), self.scratch()
+                (kit/relative).parent.mkdir(parents=True)
+                shutil.copyfile(source, kit/relative)
+                marker = kit/'tech/kit.json'
+                if case != 'dangling tech':
+                    marker.parent.mkdir()
+                    shutil.copyfile(outside, marker.parent/'legacy.json')
+                create(marker)
+                reason = ('Installed kit file resolves outside kit' if case == 'escape'
+                          else 'Cannot read installed kit file')
+                signal.alarm(5)
+                try:
+                    with self.assertRaises(AssertionError) as caught:
+                        installed.validate_file(kit, relative, source, copy_to=work)
+                finally:
+                    signal.alarm(0)
+                self.assertEqual(str(caught.exception), reason + ': build/pdk/tech/kit.json')
+                self.assertEqual(list(work.iterdir()), [])
+
+    def test_validate_file_requires_source_files_before_rendering_release_6(self):
+        kit = self.installs['6.0'][0]
+        source_dir = self.checkout()/'models/lib'
+        for name in ('zpdk45_mc.lib', 'zpdk45_passive.lib', hvt_library.DIRECT):
+            source = source_dir/name
+            relative = installed.LIBRARIES/name
+            source.unlink()
+            for case in ('missing', 'directory'):
+                with self.subTest(name=name, case=case):
+                    if case == 'directory':
+                        source.mkdir()
+                    work = self.scratch()
+                    with self.assertRaises(AssertionError) as caught:
+                        installed.validate_file(kit, relative, source, copy_to=work)
+                    self.assertEqual(str(caught.exception),
+                                     'Cannot read source view for installed kit file: build/pdk/' + relative.as_posix())
+                    self.assertEqual(list(work.iterdir()), [])
+
     def test_relocated_kit_runs_its_own_command_without_the_checkout(self):
         probe = ('import sys; sys.path.insert(0, sys.argv[1]); from checks.kit import cold_start_ux\n'
                  'print(cold_start_ux.kit_select.installed_profile(sys.argv[1])["profile"])\n')
@@ -547,6 +723,12 @@ class KitReleaseTests(InstalledKitFixture, unittest.TestCase):
                 result = subprocess.run([sys.executable, '-I', '-B', '-c', probe, str(kit)], cwd=kit.parent,
                                         capture_output=True, text=True)
                 self.assertEqual((result.returncode, result.stdout), (0, 'euler_v2\n'), result.stderr)
+                abstracts = kit/library.LIBERTY_PATH.parent/'lef'
+                for name in ('CLKBUF_X4', 'FA_X1', 'SDFFR_X1', 'FILL_X1'):
+                    text = (abstracts/f'{name}.lef').read_text()
+                    _, sites = kit_select.lef_parse(text)
+                    self.assertEqual(sites, {'zpdk45_core': (0.19, 1.4)}, name)
+                    self.assertIn('  SITE zpdk45_core ;', text)
 
     def test_installed_selection_refuses_other_units_and_areas_with_a_fresh_hash(self):
         kit = self.relocated_kit()
@@ -700,8 +882,15 @@ class KitReleaseTests(InstalledKitFixture, unittest.TestCase):
                                  {path.name: path.read_bytes() for path in receipts})
                 if projection.version >= (4, 0):
                     for name in ('models/lib/v40/zpdk45_v40.lib', 'models/lib/v40/zpdk45_v40_corner.lib',
-                                 'liberty/v40/zpdk45_v40_tt_1p00V_27C.lib', 'tech/variation.json'):
-                        self.assertEqual((installed/name).read_bytes(), (source/name).read_bytes())
+                                 'liberty/v40/zpdk45_v40_tt_1p00V_27C.lib'):
+                        self.assertEqual((installed/name).read_bytes(), (source/name).read_bytes(), name)
+                    variation = 'tech/variation.json'
+                    source_variation = source/variation
+                    expected_variation = (
+                        canonical_json(project_variation(release.read(source_variation), projection.version))
+                        if projection.version >= (6, 0) else source_variation.read_bytes()
+                    )
+                    self.assertEqual((installed/variation).read_bytes(), expected_variation, variation)
                     probe = ('import sys\nfrom pathlib import Path\nroot = Path.cwd()\nsys.path.insert(0, str(root))\n'
                              'from generators.pcells.zpdk45_pcells import cap_mom_v40, res_poly_hr\n'
                              'for d in (res_poly_hr(W=100, L=500, root=root), '
@@ -733,12 +922,14 @@ class KitReleaseTests(InstalledKitFixture, unittest.TestCase):
                          ['5f0ebfdb393e3ab4', '9d0104e3d9e488c6', 'f81ab20535883bcf'])
         self.assertEqual([sar.verify(report) or report['corner'] for report in converter['reports']], list(sar.CORNERS))
         self.assertRaisesRegex(ValueError, 'SHA-256', sar.verify, dict(converter['reports'][0], enob_bits=10.5))
-        for record in memory['compile']:
-            inputs = sram.inputs('compile', record['size'], 'none')
-            self.assertEqual(record, sram.receipt('compile', record['size'], 'none', inputs, {}))
-        for record in memory['simulate']:
-            files = sram.inputs('simulate', body(record, 'receipt_sha256')['size'], 'none')
-            self.assertEqual(record['files'], {name: sram.digest(data) for name, data in files.items()})
+        work = self.scratch()
+        for kind in ('compile', 'simulate'):
+            for record in memory[kind]:
+                size = body(record, 'receipt_sha256')['size']
+                with self.subTest(kind=kind, size=size):
+                    bundle = work/f'{kind}-{size}'
+                    sram.publish(kind, size, 'none', bundle)
+                    assert_sram_receipt(self, sram.ROOT, bundle, record)
         self.assertEqual([body(record, end=b'')['rc'] for record in memory['fault_controls']], [1]*4)
         self.assertEqual([body(report)['status'] for report in substrate['reports']], ['pass']*7 + ['fail']*2)
         harness = sha256((release.ROOT/'checks/mixed/v45_dnwell_sub.py').read_bytes()).hexdigest()

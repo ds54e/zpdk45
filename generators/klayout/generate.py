@@ -20,7 +20,7 @@ import math
 import re
 import xml.etree.ElementTree as ET
 
-from generators.klayout import release
+from generators.klayout import _drc_v60, release
 from generators.klayout.thin import hvt_rules as thin_rules
 from generators.pcells.hvt_rules import effective_rules
 from generators.pcells.tapvia import Inputs
@@ -174,7 +174,7 @@ WIDE_CANDIDATES = """def wide_candidates(metal, width, run)
 end"""
 
 
-def check_expression(rule, name, database_unit_nm):
+def check_expression(rule, name, database_unit_nm, *, v60=False):
     kind, value = rule["kind"], rule["value"]
     n = um(value, rule["unit"]) if rule["unit"] in ("nm", "pm") else None
     relative = union(rule.get("relative_to", []))
@@ -182,15 +182,26 @@ def check_expression(rule, name, database_unit_nm):
         return f"{name}.width({n})"
     if kind == "space":
         if rule['id'] == 'POLY.5':
-            return f"{name}.separation({relative}, {n}, without_touching_edges)"
+            base = f"{name}.separation({relative}, {n}, without_touching_edges)"
+            if v60:
+                return (f"{base}, (field_contacts - gate.edges), "
+                        f"{name}.edges.intersections({relative}.edges).not_interacting(field_contacts)")
+            return base
         if rule['id'] in ('IMPLANT.1', 'IMPLANT.2'):
             # DRC checks return edge-pair layers: concatenate with +; boolean
             # | is defined only for polygon/edge layers in KLayout's DSL.
-            return f"({name}.separation({relative}, {n}) + {name}.enclosing({relative}, {n}))"
+            base = f"({name}.separation({relative}, {n}) + {name}.enclosing({relative}, {n}))"
+            if not v60:
+                return base
+            if rule['id'] == 'IMPLANT.1':
+                return _drc_v60.gate_implant(base, n)
+            return f"{base}, {relative}.interacting({name}.edges)"
+        if v60 and rule['id'] in ('CONTACT.6', 'CONTACT.7'):
+            return f"{name}.separation({relative}, {n}), ({name} & {relative})"
         return f"{name}.separation({relative}, {n})" if rule.get("relative_to") else f"{name}.space({n})"
     if kind in ('space_same_potential', 'space_different_potential'):
         constraint = 'props_eq' if kind == 'space_same_potential' else 'props_ne'
-        return f"well.nets(well_netter).space({n}, {constraint})"
+        return f"{name}.nets(well_netter).space({n}, {constraint})"
     if kind == "cut_size":
         return f"({name} - {name}.rectangles.with_bbox_width({n}).with_bbox_height({n}))"
     if kind == 'inside_any':
@@ -198,27 +209,36 @@ def check_expression(rule, name, database_unit_nm):
         # from fragments of different landing materials is insufficient.
         return name + ''.join(f'.not_inside({other})' for other in rule['relative_to'])
     if kind in ("inside", "marker_required"):
+        if v60 and rule['id'] == 'ACTIVE.4':
+            return "(active - well), (active.merged.interacting(nwell).interacting(pwell))"
         return f"({name} - {relative})"
     if kind == "overlap_forbidden":
         return f"({name} & {relative})"
     if kind == "grid":
         return f"{name}.ongrid({n})"
     if kind == "enclosure":
+        if v60 and rule['id'] == 'ACTIVE.3':
+            return _drc_v60.active_enclosure(n)
         if rule['id'] == 'PRJ.POLYRES.1':
             return f"(polyres.edges.enclosing(polyres_width_edges, {n}, projection).edges + polyres_exit_errors)"
         if rule['id'] == 'POLY.4':
-            # Check the active sides against the original poly, not against
-            # the clipped gate (which shares the active endcap boundary).
-            return f"{name}.enclosing(poly, {n})"
+            return f"*extension_errors.call({name}, poly, sd_active, {n})" if v60 else f"{name}.enclosing(poly, {n})"
         # Contact enclosure applies only to contacts landing on that material.
         inner = f"{relative}.interacting({name})" if rule["id"] in ("CONTACT.4", "CONTACT.5") else relative
-        return f"({inner}.sized({n}) - {name})"
+        base = f"({inner}.sized({n}) - {name})"
+        if v60 and rule['id'] == 'PRJ.IMPLANT.1' and value == 0:
+            return f"{base}, {_drc_v60.WRONG_SD_IMPLANT}"
+        return base
     if kind == 'extension':
-        # The other polygon may extend outside poly laterally. enclosing
-        # checks only nested, equally oriented edges, selecting the endcaps.
+        if v60 and rule['id'] == 'POLY.3':
+            return f"*extension_errors.call({name}, {relative}, field_poly, {n})"
         return f"{name}.enclosing({relative}, {n})"
     if kind == 'wide_space':
         c = rule['conditions']
+        if v60:
+            # The condition text stays in the call so the limits remain readable in the deck.
+            return (f"wide_space_v60({name}, {um(c['width_gt_nm'])}, {um(c['length_gt_nm'])}, {n}, "
+                    f"\"width > {um(c['width_gt_nm'])}, projecting > {um(c['length_gt_nm'])}\")")
         return (f"wide_candidates({name}, {um(c['width_gt_nm'])}, {um(c['length_gt_nm'])})"
                 f".drc(width > {um(c['width_gt_nm'])}).first_edges.separation("
                 f"{name}.edges, {n}, projection, projecting > {um(c['length_gt_nm'])})")
@@ -227,7 +247,9 @@ def check_expression(rule, name, database_unit_nm):
     if kind == 'max_distance':
         return '(((sd_active & nwell) - ntap_reach) | ((sd_active & pwell) - ptap_reach))'
     if kind == 'well_island_tap':
-        return '(nwell.merged.interacting(sd_active).not_interacting(ntap) | pwell.merged.interacting(sd_active).not_interacting(ptap))'
+        prefix = 'contacted_' if v60 else ''
+        return (f'(nwell.merged.interacting(sd_active).not_interacting({prefix}ntap) | '
+                f'pwell.merged.interacting(sd_active).not_interacting({prefix}ptap))')
     if kind == "enclosure_two_opposite_sides":
         # Cuts are square (cut_size); either the X or Y pair must enclose.
         if value == 0:
@@ -644,11 +666,12 @@ end
 
 IO_DRAWING_FORMS = r"""
 require "zlib"
+require "tmpdir"
 # Inspect original GDS records. Importers may discard STRANS flags, round the
 # pitch of an AREF, or polygonize a PATH before a layout iterator sees it.
 class Zpdk45DrawingForms
   Ref = Struct.new(:name, :origin, :pitches, :counts, :flags, :mag, :angle, :issues)
-  Cell = Struct.new(:shapes, :refs)
+  Cell = Struct.new(:shapes, :refs, :bad)
   Drawing = Struct.new(:layer, :box, :issues, :outline, :imported_outline, :absolute_path, :marker)
   attr_reader :reasons, :region
 
@@ -739,7 +762,7 @@ class Zpdk45DrawingForms
         when 0x04  # ENDLIB
           return false unless element.nil? && cell.nil?
         when 0x06  # STRNAME
-          cell = @cells[data.delete_suffix("\0")] = Cell.new([], [])
+          cell = @cells[data.delete_suffix("\0")] = Cell.new([], [], false)
         when 0x07  # ENDSTR
           return false if element
           cell = nil
@@ -756,7 +779,7 @@ class Zpdk45DrawingForms
             @hierarchy << [id.bytesize+4, 0x2c, 6].pack("nCC") << id << bytes  # PROPVALUE, ENDEL
             ref_bytes = nil
           end
-          return false unless store(cell, element)
+          cell.bad = true unless (store(cell, element) rescue false)  # a malformed record taints only its own cell
           element = nil
         else
           next unless element
@@ -782,7 +805,7 @@ class Zpdk45DrawingForms
       name = pending.pop
       next if seen[name]
       cell = @cells[name]
-      return false unless cell
+      return false if !cell || cell.bad
       seen[name] = true
       cell.refs.each { |ref| pending << ref.name }
     end
@@ -1082,7 +1105,17 @@ end
 """
 
 
-def oxide_classification(oxide, svt, hvt, layers, policy):
+def io_drawing_forms(v60=True):
+    """Earlier kits keep the original reader text, byte for byte."""
+    text = IO_DRAWING_FORMS
+    for new, old in (('require "tmpdir"\n', ''), ('(:shapes, :refs, :bad)', '(:shapes, :refs)'), ('Cell.new([], [], false)', 'Cell.new([], [])'),
+                     ('cell.bad = true unless (store(cell, element) rescue false)  # a malformed record taints only its own cell',
+                      'return false unless store(cell, element)'), ('return false if !cell || cell.bad', 'return false unless cell')):
+        text = text if v60 else text.replace(new, old)
+    return text
+
+
+def oxide_classification(oxide, svt, hvt, layers, policy, v60=True):
     # Outside an IO or slanted-mask neighborhood all relevant gate boundaries
     # are Manhattan. Keep the native whole-gate path for those parts of a chip.
     names = dict(oxide=oxide, svt=svt, hvt=hvt)
@@ -1096,7 +1129,7 @@ def oxide_classification(oxide, svt, hvt, layers, policy):
     spacing = Fraction(str(space_nm)) / Fraction(str(layers["database_unit_nm"]["value"]))
     return [
         *OXIDE_RUNTIME.splitlines(),
-        *IO_DRAWING_FORMS.splitlines(),
+        *io_drawing_forms(v60).splitlines(),
         f"io_forms = Zpdk45DrawingForms.new({{{stream_layers}}}, dbu, {int(spacing)}, "
         f"{forms['magnification']}, {forms['rotation_step_degrees']})",
         "io_form_errors = polygon_layer.raw",
@@ -1106,7 +1139,21 @@ def oxide_classification(oxide, svt, hvt, layers, policy):
         "oxide_shapes = source.cell_obj.begin_shapes_rec(oxide_index) if oxide_index",
         "oxide_shapes.shape_flags = RBA::Shapes::SRegions if oxide_shapes",
         "if oxide_shapes && !oxide_shapes.at_end?",
-        "  if io_forms.read($input, source.cell_obj.name)",
+        # Audit the original GDS records; only OASIS needs its GDS conversion.
+        *(["  io_read = begin",
+           "    io_stream = $input",
+           # Read every chunk and member so a truncated archive fails, and gather the signature across them.
+           "    io_head = ''.b",
+           "    File.open($input, 'rb') { |f| io_forms.chunks(f) { |c| io_head << c.byteslice(0, 11 - io_head.bytesize) if io_head.bytesize < 11 } }",
+           "    io_stream = $selected_layout || File.join(io_dir = Dir.mktmpdir, 'stream.gds') if io_head.start_with?('%SEMI-OASIS')",
+           "    source.layout.write(io_stream) if io_dir",
+           "    io_forms.read(io_stream, source.cell_obj.name)",
+           "  rescue StandardError",
+           "    false",
+           "  ensure",
+           "    FileUtils.remove_entry(io_dir) if io_dir",
+           "  end",
+           "  if io_read"] if v60 else ["  if io_forms.read($input, source.cell_obj.name)"]),
         "    io_forms.check(source.cell_obj.name)",
         "  else",
         "    io_forms.unverifiable(source.cell_obj, oxide_index)",
@@ -1171,6 +1218,7 @@ def xml_text(root):
 
 
 def render(doc):
+    v60 = doc.get("kit_version", KIT_RELEASE) >= (6, 0)
     layers = doc["layers.json"]
     tech = ET.Element("technology")
     for key, value in (("name", "zpdk45"), ("description", "Predictive zpdk45 (not manufacturable)"),
@@ -1199,18 +1247,14 @@ def render(doc):
             '# KLayout is a separate GPL program used by the PDK, not distributed with it.',
             "# Generated from tech/; predictive only. No third-party deck text.",
             "# Missing rules (not checked):"]
-    for item in doc["rules.json"]["missing"]:
-        deck.append(f"# MISSING {item['id']}: {item['provenance']['reason']}")
+    deck += [f"# MISSING {item['id']}: {item['provenance']['reason']}" for item in doc["rules.json"]["missing"]]
     deck.append("# Rules for other releases (not checked):")
-    for rule in release_rules(doc):
-        if not rule_is_reached(rule, doc.get("kit_version")):
-            deck.append(f"# DEFERRED {rule['id']}: applies_from {rule_release(rule)!r}")
+    deck += [f"# DEFERRED {rule['id']}: applies_from {rule_release(rule)!r}" for rule in release_rules(doc)
+             if not rule_is_reached(rule, doc.get("kit_version"))]
     deck.append("# Implementation gaps (not checked):")
     # The sole occurrence of each omitted rule ID is in this header.
     rules = reached_rules(doc)
-    for rule in rules:
-        if gap_reason(rule):
-            deck.append(f"# UNIMPLEMENTED {rule['id']}: {gap_reason(rule)}")
+    deck += [f"# UNIMPLEMENTED {rule['id']}: {reason}" for rule in rules if (reason := gap_reason(rule))]
     release = 'v' + '.'.join(map(str, doc.get('kit_version', KIT_RELEASE)))
     deck += ["# Density checks report warnings in every release. Use metal fill to meet the limits.",
              '# Density D is the shared bounding box of all drawing layers; intended undrawn die margins are not checked.',
@@ -1220,8 +1264,7 @@ def render(doc):
              '# Every rule that applies to this release must be implemented before a complete PASS.',
              'raise "input and report are required" unless $input && $report',
              'begin', '  $selected_layout ? source($selected_layout) : source($input)',
-             'rescue RuntimeError => error',
-             '  $stderr.puts "ZPDK45_UNREADABLE_STREAM" if error.message.include?("in Layout::read")',
+             'rescue RuntimeError => error', '  $stderr.puts "ZPDK45_UNREADABLE_STREAM" if error.message.include?("in Layout::read")',
              '  raise', 'end', f'report("zpdk45 {release} DRC", $report)', 'flat',
              'dbu(' + um(layers["database_unit_nm"]["value"]) + ')']
     for layer in layers["layers"]:
@@ -1250,6 +1293,8 @@ def render(doc):
             expr = f"({expr} { {'AND':'&', 'OR':'|', 'NOT':'-'}[op]} {arg})"
         deck.append(f"{derived['name']} = {expr}")
         known.add(derived["name"])
+    if v60:
+        deck += _drc_v60.EXTENSION_CHECKS.splitlines()
     threshold_ids = {rule["id"] for rule in doc["hvt.json"]["rules"]}
     markers = doc["hvt.json"]["markers"]
     svt, hvt = markers["svt"], markers["hvt"]
@@ -1258,7 +1303,7 @@ def render(doc):
     if policy:
         oxide = policy["marker"]
         oxide_ids = {rule["id"] for rule in policy["rules"]}
-        deck += oxide_classification(oxide, svt, hvt, layers, policy)
+        deck += oxide_classification(oxide, svt, hvt, layers, policy, v60)
     else:
         deck += [f"svt_gates = gate.merged.inside({svt}).not_overlapping({hvt})",
                  f"hvt_gates = gate.merged.inside({hvt}).not_overlapping({svt})",
@@ -1268,22 +1313,15 @@ def render(doc):
     deck.append('antenna_diode = (nimplant & active) - nwell')
     deck += [
         *WIDE_CANDIDATES.splitlines(),
-        'def r2_axis_windows(a, b, width, step)',
-        '  return [] if b <= a',
-        '  return [[a, b]] if b - a < width',
-        '  starts = []',
-        '  position = a',
+        *(_drc_v60.WIDE_SPACE.splitlines() if v60 else []),
+        'def r2_axis_windows(a, b, width, step)', '  return [] if b <= a', '  return [[a, b]] if b - a < width',
+        '  starts = []', '  position = a',
         '  while position + width <= b',
-        '    starts << [position, position + width]',
-        '    position += step',
-        '  end',
+        '    starts << [position, position + width]', '    position += step', '  end',
         '  starts << [b - width, b] if starts[-1][1] != b',
-        '  starts',
-        'end',
+        '  starts', 'end',
         'def r2_density_markers(metal, domain, width, step, limit, minimum)',
-        '  errors = RBA::Region.new',
-        '  errors.merged_semantics = false',
-        '  return errors if domain.empty?',
+        '  errors = RBA::Region.new', '  errors.merged_semantics = false', '  return errors if domain.empty?',
         '  r2_axis_windows(domain.left, domain.right, width, step).each do |x1, x2|',
         '    r2_axis_windows(domain.bottom, domain.top, width, step).each do |y1, y2|',
         '      window = RBA::Box.new(x1, y1, x2, y2)',
@@ -1291,16 +1329,17 @@ def render(doc):
         '      window_area = (x2 - x1) * (y2 - y1)',
         '      violates = minimum ? covered * 100 < limit * window_area : covered * 100 > limit * window_area',
         '      errors.insert(window) if violates',
-        '    end',
-        '  end',
-        '  errors',
-        'end',
+        '    end', '  end',
+        '  errors', 'end',
         'density_domain = ' + union([layer['name'] for layer in layers['layers']]) + '.data.bbox',
     ]
     # Keep well-potential extraction separate from staged antenna extraction.
-    deck += ['well_netter = netter', 'well_netter.connect(well, ntap)',
-             'well_netter.connect(well, ptap)', 'well_netter.connect(ntap, contact)',
+    nwell_subject, pwell_subject = ('nwell', 'pwell') if v60 else ('well', 'well')
+    deck += ['well_netter = netter', f'well_netter.connect({nwell_subject}, ntap)',
+             f'well_netter.connect({pwell_subject}, ptap)', 'well_netter.connect(ntap, contact)',
              'well_netter.connect(ptap, contact)', 'well_netter.connect(contact, metal1)']
+    if v60:
+        deck += _drc_v60.WELL_CONNECTIONS
     stack_rows = doc['stack.json']['rows']
     for index in range(3, len(stack_rows), 2):
         below, dielectric, above = stack_rows[index-1], stack_rows[index], stack_rows[index+1]
@@ -1314,33 +1353,8 @@ def render(doc):
         meta = {k: rule[k] for k in ("kind", "value", "unit", "conditions") if k in rule}
         if rule['kind'] == 'max_distance':
             count, bound = tap_kernel_spec(rule['value'], layers['database_unit_nm']['value'])
-            deck += [
-                f'# Tap Euclidean coverage: inscribed {count}-gon; axes exact; maximum non-axis over-report band <= {math.ceil(bound*1e6)/1e6:.6f} nm, never a false pass outside the radius.',
-                f'tap_radius = ({um(rule["value"])} / dbu).round',
-                '# Two DBU inward guard on the non-axis kernel; exact axis sweeps preserve the <= radius boundary.',
-                'tap_inner_radius = [tap_radius - 2, 0].max',
-                f'tap_points = (0...{count}).map do |i|',
-                f'  if i % {count//4} == 0',
-                f'    [[tap_inner_radius, 0], [0, tap_inner_radius], [-tap_inner_radius, 0], [0, -tap_inner_radius]][i / {count//4}]',
-                '  else',
-                f'    angle = 2.0 * Math::PI * i / {count}',
-                '    x, y = Math.cos(angle), Math.sin(angle)',
-                '    [(x.abs * tap_inner_radius).floor * (x < 0 ? -1 : 1), (y.abs * tap_inner_radius).floor * (y < 0 ? -1 : 1)]',
-                '  end',
-                'end',
-                'tap_kernel = RBA::Polygon.new(tap_points.map { |x, y| RBA::Point.new(x, y) })',
-                'ntap_reach = polygon_layer',
-                'ntap_reach.data.insert(ntap.data.minkowski_sum(tap_kernel).merged)',
-                'ntap_reach.data.insert(ntap.data.minkowski_sum(RBA::Edge.new(-tap_radius, 0, tap_radius, 0)))',
-                'ntap_reach.data.insert(ntap.data.minkowski_sum(RBA::Edge.new(0, -tap_radius, 0, tap_radius)))',
-                'ntap_reach.merge',
-                'ptap_reach = polygon_layer',
-                'ptap_reach.data.insert(ptap.data.minkowski_sum(tap_kernel).merged)',
-                'ptap_reach.data.insert(ptap.data.minkowski_sum(RBA::Edge.new(-tap_radius, 0, tap_radius, 0)))',
-                'ptap_reach.data.insert(ptap.data.minkowski_sum(RBA::Edge.new(0, -tap_radius, 0, tap_radius)))',
-                'ptap_reach.merge',
-            ]
-        if rule['id'] == 'PRJ.POLYRES.1':
+            deck += _drc_v60.tap_reach(um(rule['value']), count, math.ceil(bound*1e6)/1e6, v60)
+        if rule['id'] == 'PRJ.POLYRES.1' and not v60:  # earlier kits keep their deck bytes
             deck += [
                 'polyres_body = poly & polyres',
                 'polyres_body.edges.data.each { |edge| raise "Poly resistor body geometry must be Manhattan" unless edge.x1 == edge.x2 || edge.y1 == edge.y2 }',
@@ -1361,6 +1375,42 @@ def render(doc):
                 '    raise "Poly resistor exit geometry must be Manhattan"',
                 '  end',
                 '  polyres_exit_errors.data.insert(edge) unless covered',
+                'end',
+            ]
+        if rule['id'] == 'PRJ.POLYRES.1' and v60:
+            clear_nm, cut_nm = (next(r['value'] for r in doc['rules.json']['rules'] if r['id'] == i) for i in ('PRJ.POLYRES.2', 'CONTACT.1'))
+            deck += [
+                'polyres_body = poly & polyres; polyres_exit_errors = edge_layer; polyres_width_edges = polyres_body.edges & poly.edges',
+                f'polyres_r, polyres_cut, polyres_m = ({um(clear_nm)} / dbu).round, ({um(cut_nm)} / dbu).round, ({um(rule["value"])} / dbu).round',
+                # Exact Euclidean PRJ.POLYRES.2 clearance for DBU-aligned cuts (gx*gx + gy*gy < r*r is too close). Candidate sites come first from the staircase kernel (over-approximates the disk), then from the inscribed polygon (every vertex within r; none is missed); every site on either path is confirmed by exact separation and exact raw-union coverage of the lead before it counts.
+                "polyres_clear = polyres.data.merged.minkowski_sum(RBA::Region.new((0...polyres_r).map { |a| h = Math.sqrt(polyres_r * polyres_r - a * a - 1).floor + 1; RBA::Box.new(-a - 1, -h, a + 1, h) }).merged[0])",
+                'polyres_clear_lo = polyres.data.merged.minkowski_sum(RBA::Polygon.new((arc = (-polyres_r..polyres_r).map { |x| RBA::Point.new(x, Math.sqrt(polyres_r * polyres_r - x * x).floor) }) + arc[1...-1].reverse.map { |p| RBA::Point.new(p.x, -p.y) }))',
+                # Exact Liang-Barsky (Rational) test: the parameter interval [t0, t1] (nil if none) in which a polygon edge is inside the open box. The union of overlapping raw polygons (the merge rounds sub-DBU slivers and notches away; used for poly, the mask band and the contact cut) covers a box iff one polygon does, or its centre is covered and both sides of every edge piece inside the box (cut at all edge crossings, offset by an exact clearance) are covered by some polygon. Does a polygon edge enter the open interior of a box? A non-empty integer box lies in a closed polygon (hull and holes) iff it is not outside it and no edge enters it; the region difference alone rounds sub-DBU slivers to empty.
+                'polyres_crosses = ->(e, box) { t = [0r, 1r]; t if [[e.x1, e.x2, box.left, box.right], [e.y1, e.y2, box.bottom, box.top]].all? { |p1, p2, lo, hi| d = p2 - p1; next p1 > lo && p1 < hi if d == 0; a, b = [Rational(lo - p1, d), Rational(hi - p1, d)].minmax; t = [[t[0], a].max, [t[1], b].min]; t[0] < t[1] } }',
+                'polyres_box_in = ->(p, box) { (RBA::Region.new(box) - RBA::Region.new(p)).is_empty? && p.each_edge.none? { |e| polyres_crosses.call(e, box) } }',
+                'polyres_pt_in = ->(p, x, y) { n = 0; p.each_edge.any? { |e| n += (e.y2 > e.y1 ? 1 : -1) if (e.y1 > y) != (e.y2 > y) && e.x1 + Rational(y - e.y1, e.y2 - e.y1) * (e.x2 - e.x1) > x; (e.x2 - e.x1) * (y - e.y1) == (e.y2 - e.y1) * (x - e.x1) && x.between?(*[e.x1, e.x2].minmax) && y.between?(*[e.y1, e.y2].minmax) } || n != 0 }',
+                'polyres_cuts = ->(e, f) { dx, dy, rx, ry, qx, qy = e.x2 - e.x1, e.y2 - e.y1, f.x2 - f.x1, f.y2 - f.y1, f.x1 - e.x1, f.y1 - e.y1; k = dx * ry - dy * rx; if k != 0 then Rational(qx * dy - qy * dx, k).between?(0, 1) ? [Rational(qx * ry - qy * rx, k)] : [] elsif qx * dy == qy * dx then [[qx, qy], [qx + rx, qy + ry]].map { |x, y| Rational(x * dx + y * dy, dx * dx + dy * dy) } else [] end }',
+                'polyres_d2 = ->(x, y, f) { fx, fy = f.x2 - f.x1, f.y2 - f.y1; u = [[((x - f.x1) * fx + (y - f.y1) * fy) / Rational(fx * fx + fy * fy), 0].max, 1].min; (x - f.x1 - u * fx)**2 + (y - f.y1 - u * fy)**2 }; polyres_occ = ->(p, g) { es = p.each_edge.to_a.reject(&:is_degenerate?); ys = (es.flat_map { |e| [e.y1, e.y2] + (es + [g.left, g.right].map { |x| RBA::Edge.new(x, g.bottom, x, g.top) }).flat_map { |f| polyres_cuts.call(e, f).map { |t| e.y1 + t * (e.y2 - e.y1) } } } + [g.bottom, g.top]).select { |y| y >= g.bottom && y <= g.top }.map(&:to_r).uniq.sort; ys.each_cons(2).any? { |a, z| my = (a + z) / 2r; w = 0; xs = es.select { |e| (e.y1 > my) != (e.y2 > my) }.map { |e| [e.x1 + Rational(my - e.y1, e.y2 - e.y1) * (e.x2 - e.x1), e.y2 > e.y1 ? 1 : -1] }.sort; xs.each_with_index.any? { |(x, s), k| w += s; n = xs[k + 1]; n && w != 0 && n[0] > x && [n[0], g.right].min > [x, g.left].max } } }',
+                'polyres_union_covers = ->(region, b) { ps = region.each.select { |p| p.bbox.overlaps?(b) }; next true if ps.any? { |p| polyres_box_in.call(p, b) }; next false unless ps.any? { |p| polyres_pt_in.call(p, Rational(b.left + b.right, 2), Rational(b.bottom + b.top, 2)) }; es = ps.flat_map { |p| p.each_edge.to_a }.reject(&:is_degenerate?); es.all? { |e| iv = polyres_crosses.call(e, b); next true unless iv; dx, dy = e.x2 - e.x1, e.y2 - e.y1; ts = (iv + es.flat_map { |f| polyres_cuts.call(e, f) }.select { |t| t > iv[0] && t < iv[1] }).uniq.sort; ts.each_cons(2).all? { |a, z| mx, my = e.x1 + (a + z) / 2 * dx, e.y1 + (a + z) / 2 * dy; d2 = (es.map { |f| polyres_d2.call(mx, my, f) } + [mx - b.left, b.right - mx, my - b.bottom, b.top - my].map { |v| v * v }).select { |v| v > 0 }.min; k = (4 * (dx * dx + dy * dy) / d2).ceil + 1; [1, -1].all? { |s| ps.any? { |p| polyres_pt_in.call(p, mx - s * Rational(dy, k), my + s * Rational(dx, k)) } } } } }',
+                'polyres_fit = ->(lead, frame, kernel, reach) { frame - (frame - (RBA::Region.new(lead) - kernel)).minkowski_sum(reach) }',
+                'polyres_room = ->(lead, frame) { [[polyres_clear, RBA::Box.new(-polyres_cut - 1, -polyres_cut - 1, 1, 1)], [polyres_clear_lo, RBA::Box.new(1 - polyres_cut, 1 - polyres_cut, 0, 0)]].any? { |kernel, reach| polyres_fit.call(lead, frame, kernel, reach).each.any? { |q| (q.bbox.left..q.bbox.right).any? { |x| (q.bbox.bottom..q.bbox.top).any? { |y| cut = RBA::Box.new(x, y, x + polyres_cut, y + polyres_cut); q.inside?(RBA::Point.new(x, y)) && polyres_box_in.call(lead, cut) && polyres_union_covers.call(poly.data, cut) && RBA::Region.new(cut).separation_check(polyres.data, polyres_r, false, RBA::Region::Euclidian).is_empty? } } } } }',
+                'polyres_leads = (poly - polyres).data.merged; polyres_lead_edges = polyres_leads.edges',
+                # Flag (never raise) a body unless it is a box with leads (room for a contact beyond the mask clearance) covering the whole of one opposite pair of sides, none bridging both. Exits are judged in 1-D on the body side itself (a lead edge coinciding with it; a corner touch is a point), however the lead runs outside. The integer body is also checked exactly: it must lie in poly and no poly edge may enter the guard boxes beside it, so a sub-DBU diagonal at the mask edge cannot be snapped away. Only filled area in the guard boxes counts (exact non-zero winding occupancy, polyres_occ, so opposite-winding lobes of one outline never cancel): a zero-area retrace of an outline is legal.
+                'polyres_body.data.merged.each do |body|',
+                '  b = body.bbox',
+                '  sides = [[b.left, b.bottom, b.left, b.top], [b.right, b.bottom, b.right, b.top], [b.left, b.bottom, b.right, b.bottom], [b.left, b.top, b.right, b.top]].map { |s| RBA::Edges.new([RBA::Edge.new(*s)]) }',
+                '  open = sides.map { |s| !(s & polyres_lead_edges).is_empty? }',
+                '  band = open == [true, true, false, false] ? RBA::Box.new(b.left, b.bottom - polyres_m, b.right, b.top + polyres_m) : RBA::Box.new(b.left - polyres_m, b.bottom, b.right + polyres_m, b.top)',
+                '  room, bridged = [false] * 4, false',
+                '  polyres_leads.interacting(RBA::Region.new(b.enlarged(1, 1))).each do |lead|',
+                '    touched = (0..3).select { |i| open[i] && !(sides[i] & RBA::Region.new(lead).edges).is_empty? }',
+                '    bridged ||= touched.size > 1',
+                # A cut fits where its lower-left corner is not within one cut size (less 1 dbu) of what the lead lacks.
+                '    frame = RBA::Region.new(lead.bbox.enlarged(polyres_cut, polyres_cut))',
+                '    touched.each { |i| room[i] ||= polyres_room.call(lead, frame) }',
+                '  end',
+                '  next if body.is_box? && !bridged && polyres_union_covers.call(poly.data, b) && (RBA::Region.new(band) - RBA::Region.new(b)).each.none? { |g| poly.data.each.any? { |p| p.bbox.overlaps?(g.bbox) && polyres_occ.call(p, g.bbox) } } && [[1, 1, 0, 0], [0, 0, 1, 1]].include?(open.map { |o| o ? 1 : 0 }) && (0..3).all? { |i| !open[i] || (room[i] && (sides[i] - polyres_lead_edges).is_empty?) } && polyres_union_covers.call(polyres.data, band)',
+                '  body.each_edge { |edge| polyres_exit_errors.data.insert(edge) }',
                 'end',
             ]
         if rule['kind'] in ('density_min', 'density_max'):
@@ -1387,7 +1437,8 @@ def render(doc):
         deck.append("# CHECK " + json.dumps(meta, sort_keys=True))
         # Different result types cannot be unioned (e.g. polygons/edge pairs),
         # but one array iteration emits exactly one category declaration.
-        subjects = ['well'] if rule['kind'] in ('space_same_potential', 'space_different_potential') else rule['layers']
+        subjects = (['well'] if not v60 and rule['kind'] in ('space_same_potential', 'space_different_potential')
+                    else rule['layers'])
         if rule["id"] in threshold_ids:
             exprs = threshold_expression(rule, markers)
         elif rule["id"] in oxide_ids:
@@ -1396,7 +1447,7 @@ def render(doc):
         else:
             exprs = ", ".join(check_expression(rule,
                 name+'_with_fill' if name in fill_names and rule['kind'] in ('width','space','wide_space','grid') else name,
-                layers['database_unit_nm']['value']) for name in subjects)
+                layers['database_unit_nm']['value'], v60=v60) for name in subjects)
         severity = rule_severity(rule)
         # Emit rule text literally inside the Ruby double-quoted string.
         message = json.dumps(f'{severity}: {rule.get("message", rule["kind"])}',

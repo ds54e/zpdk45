@@ -480,6 +480,7 @@ class NativeGuardTests(unittest.TestCase):
         self.assertFalse(rejected.exists())
 
     def test_cell_pin_access(self):
+        self.assertEqual(routing.PIN_ACCESS_HANG_SECONDS, 180)
         report = self.work/'route.drc'
         route_files = [(self.work/'route.guide', ''), (self.work/'routed.def', '')]
         self.file_control(lambda: routing.route('INV_X1', self.work), 'INV_X1 pin access',

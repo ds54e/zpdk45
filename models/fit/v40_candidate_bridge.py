@@ -32,14 +32,28 @@ class UnsupportedOffset(ValueError):
     """The trainer used an instance correction unavailable in a model card."""
 
 
-def check_offset(value):
-    if type(value) in (int, float, str):
-        try:
-            if Decimal(value).is_zero():
-                return
-        except InvalidOperation:
-            pass
-    raise UnsupportedOffset('short_delvto must be a finite numeric zero for a model-card handoff')
+JSON_NUMBER = re.compile(r'-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?')
+
+
+def check_offset(value, *, token=False):
+    """Accept a zero offset; token=True allows number spellings from number_tokens(raw)."""
+    if type(value) not in ((int, str) if token else (int, float)):
+        raise ValueError('nonnumeric or nonzero short_delvto: expected a JSON number')
+    if type(value) is str:
+        # The significand decides zero, so an exponent beyond Decimal's range cannot change the verdict.
+        if JSON_NUMBER.fullmatch(value) is None:
+            raise ValueError('nonnumeric or nonzero short_delvto: expected a JSON number')
+        if set(re.split('[eE]', value)[0]) <= set('-0.'):
+            return
+        raise UnsupportedOffset('short_delvto must be a finite numeric zero for a model-card handoff')
+    try:
+        number = Decimal(value)
+    except InvalidOperation:
+        raise ValueError('nonnumeric or nonzero short_delvto: expected a JSON number') from None
+    if not number.is_finite():
+        raise ValueError('nonnumeric or nonzero short_delvto: expected a finite JSON number')
+    if not number.is_zero():
+        raise UnsupportedOffset('short_delvto must be a finite numeric zero for a model-card handoff')
 
 
 @cache
@@ -85,8 +99,15 @@ def convert(record, *, raw=None):
         raise ValueError('expected candidate_parameters object')
     original = builder.number_tokens(raw) if raw is not None else record
     tokens = original['candidate_parameters']
-    for source in (record, fitted, original, tokens):
-        check_offset(source.get('short_delvto', 0))
+    unsupported = None
+    for source, spelled in ((record, False), (fitted, False), (original, raw is not None), (tokens, raw is not None)):
+        try:
+            check_offset(source.get('short_delvto', 0), token=spelled)
+        except UnsupportedOffset as exc:
+            # A schema error in any other field must abort, so defer the skippable verdict.
+            unsupported = unsupported or exc
+    if unsupported is not None:
+        raise unsupported
     fitted = {key: value for key, value in fitted.items() if key != 'short_delvto'}
 
     seed = require_int(record.get('seed'), 'seed', minimum=0)

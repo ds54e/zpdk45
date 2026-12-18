@@ -86,5 +86,6 @@ class PowerLeakageAccountingTests(unittest.TestCase):
         for phrase in (marker, 'v4.0', 'v5.0', '128 fF', 'SS 0.90 V, 125 °C',
                        'unfinished load charging as after-state leakage', 'resealed in v6.0'):
             self.assertIn(phrase, disclosure)
-        ceiling = 2675 if hasattr(code_budget_gate, 'LARGE_FILE_RATCHET') else 2664
+        ratchet = getattr(code_budget_gate, 'LARGE_FILE_RATCHET', None)
+        ceiling = ratchet['models/fit/limits.py'] if ratchet is not None else 2664
         self.assertLessEqual(len(Path(limits.__file__).read_text(encoding='utf-8').splitlines()), ceiling)

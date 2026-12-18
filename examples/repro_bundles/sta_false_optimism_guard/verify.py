@@ -13,9 +13,18 @@ from pathlib import Path
 import re
 import sys
 
+if __name__ == '__main__':
+    if sys.version_info[:2] < (3, 12):
+        found = '.'.join(str(part) for part in sys.version_info[:3])
+        sys.stderr.write(f'Python {found} was found; Python 3.12 or later is required; '
+                         'select the pinned interpreter with TOOLS_PREFIX.\n')
+        raise SystemExit(2)
+
 HERE = Path(__file__).resolve().parent
 LN2 = 0.693
 SUFFIX = {'f': 1e-15, 'p': 1e-12, 'n': 1e-9, 'k': 1e3, '': 1.0}
+TIME_SUFFIX = {**SUFFIX, 'u': 1e-6, 'm': 1e-3, 'meg': 1e6, 'g': 1e9, 't': 1e12}
+TRANSIENT_WINDOW = 2e-9
 
 
 class Refused(Exception):
@@ -51,11 +60,11 @@ def read_json(text):
     return json.loads(text, parse_constant=reject_constant, parse_float=num, parse_int=whole)
 
 
-def number(token):
-    match = re.fullmatch(r'([-+]?[\d.]+(?:e[-+]?\d+)?)([fpnk]?)', token.lower())
-    if match is None:
+def number(token, suffixes=SUFFIX):
+    match = re.fullmatch(r'([-+]?[\d.]+(?:e[-+]?\d+)?)([a-z]*)', token.lower())
+    if match is None or match[2] not in suffixes:
         raise Refused(f'unreadable number {token!r}')
-    return num(match[1]) * SUFFIX[match[2]]
+    return num(match[1]) * suffixes[match[2]]
 
 
 def liberty_delay(text, load_ff):
@@ -99,29 +108,139 @@ def sta_arrival(lib_text, spef_text, r_scale):
     return liberty_delay(lib_text, sum(caps.values())) + LN2 * elmore
 
 
+def pulse_timing(waveform):
+    match = re.fullmatch(r'pulse\s*\(([^()]*)\)', waveform.strip())
+    args = match[1].split() if match else []
+    if len(args) != 7:
+        raise Refused('the SPICE source needs PULSE(v1 v2 td tr tf pw per)')
+    values = tuple(map(number, args))
+    if not all(map(math.isfinite, values)):
+        raise Refused('SPICE PULSE values must be finite')
+    low, high, delay, rise, fall, width, period = values
+    if (low, high) != (0.0, 1.0) or delay < 0 or not 0 < rise <= 1e-12 or fall < 0:
+        raise Refused('SPICE PULSE must step from 0 to 1 V with nonnegative delay and fall times '
+                      'and a rise above 0 and at most 1 ps')
+    if width < TRANSIENT_WINDOW or period < rise + width + fall:
+        raise Refused('SPICE PULSE must stay high through the solver window and complete before repeating')
+    return delay, rise
+
+
+def transient_window(args):
+    if not 2 <= len(args) <= 4 or not all(token.isascii() for token in args):
+        raise Refused('the SPICE .tran needs two to four numeric times')
+    times = [number(token, TIME_SUFFIX) for token in args]
+    if not all(map(math.isfinite, times)):
+        raise Refused('SPICE .tran times must be finite')
+    tstep, tstop = times[:2]
+    tstart = times[2] if len(times) >= 3 else 0.0
+    if not 0 <= tstart < tstop or (len(times) == 4 and not 0 < times[3] <= 2e-12):
+        raise Refused('the SPICE .tran needs 0 <= tstart < tstop and 0 < tmax <= 2 ps when given')
+    if not 0 < tstep <= min(1e-12, tstop):
+        raise Refused('the SPICE .tran step must be positive, at most 1 ps and no longer than tstop')
+    return tstart, tstop
+
+
 def spice_arrival(text, r_scale):
     """Time at which the last node of the ladder crosses half the supply, in ps."""
-    start, res, cap = 0.0, [], {}
+    if not text.startswith('*'):
+        raise Refused('the SPICE deck must start with a * comment title')
+    start, rise, res, cap = 0.0, 0.0, [], {}
+    source_node = meas_node = None
+    tran = None
+    seen = set()
+    ended = False
     for line in text.splitlines():
-        words = line.split(';')[0].split()
-        if not words or words[0].startswith(('*', '.')):
+        if line.lstrip().startswith('*#'):
+            raise Refused('executable ngspice *# command lines are unsupported')
+        card = re.split(r';|//|[ \t]\$', line, maxsplit=1)[0]
+        words = card.split()
+        if not words or words[0].startswith('*'):
             continue
-        kind = words[0][0].upper()
-        if kind == 'V':
-            start = number(re.search(r'PULSE\(\s*\S+\s+\S+\s+(\S+)', line, re.I)[1])
-        elif kind == 'R':
-            res.append((words[1], words[2], number(words[3]) * (1 if words[0] == 'Rdrv' else r_scale)))
-        elif kind == 'C':
-            cap[words[1]] = cap.get(words[1], 0.0) + number(words[3])
-    if any(a[1] != b[0] for a, b in zip(res, res[1:])):
-        raise Refused('the netlist is not a single ladder')
+        name = words[0].lower()
+        kind = name[0]
+        if ended:
+            raise Refused('SPICE card after .end')
+        if kind == '.':
+            ended = name == '.end' and len(words) == 1
+            if name == '.meas':
+                if meas_node is not None:
+                    raise Refused('the SPICE deck needs exactly one .meas card')
+                match = re.fullmatch(
+                    r'\.meas\s+tran\s+[a-z0-9_]+\s+when\s+v\(([a-z0-9_]+)\)\s*=\s*'
+                    r'([-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[-+]?\d+)?)\s+rise\s*=\s*1',
+                    card.strip(), re.IGNORECASE | re.ASCII,
+                )
+                if match is None:
+                    raise Refused('the SPICE .meas must use .meas tran <name> when v(<node>)=<threshold> rise=1')
+                if num(match[2]) != 0.5:
+                    raise Refused('the SPICE .meas threshold must be 0.5 V')
+                meas_node = match[1].lower()
+            elif name == '.tran':
+                if tran is not None:
+                    raise Refused('the SPICE deck needs exactly one .tran card')
+                tran = words[1:]
+            elif not ended:
+                raise Refused(f'unsupported SPICE directive {name}')
+            continue
+        if kind == '+':
+            raise Refused('SPICE continuation lines are unsupported')
+        if kind not in ('v', 'r', 'c'):
+            raise Refused(f'unsupported SPICE device {name}')
+        if name in seen:
+            raise Refused(f'duplicate SPICE device name {name}')
+        seen.add(name)
+        terminals = words[1:3]
+        if any(not re.fullmatch(r'[A-Za-z0-9_]+', node) for node in terminals):
+            raise Refused(f'invalid SPICE node name on {name}')
+        nodes = [node.lower() for node in terminals]
+        if 'gnd' in nodes:
+            raise Refused(f'reserved SPICE ground alias gnd on {name}')
+        if kind == 'v':
+            if source_node is not None or len(words) < 4 or nodes[1] != '0' or nodes[0] == '0':
+                raise Refused('the ladder needs a single voltage source with a grounded negative terminal')
+            source_node = nodes[0]
+            start, rise = pulse_timing(card.split(maxsplit=3)[3].lower())
+            continue
+        if len(words) != 4:
+            device = 'resistor' if kind == 'r' else 'capacitor'
+            raise Refused(f'a SPICE {device} needs two nodes and a value')
+        n1, n2 = nodes
+        value = words[3]
+        if kind == 'r':
+            res.append((n1, n2, number(value) * (1 if name == 'rdrv' else r_scale)))
+        else:
+            if n1 == n2 or '0' not in (n1, n2):
+                raise Refused(f'{name} must connect a ladder node to ground')
+            node = n2 if n1 == '0' else n1
+            cap[node] = cap.get(node, 0.0) + number(value)
+    if meas_node is None:
+        raise Refused('the SPICE deck needs exactly one .meas card')
+    if tran is None:
+        raise Refused('the SPICE deck needs exactly one .tran card')
+    tstart, tstop = transient_window(tran)
+    if not tstart <= start < tstop:
+        raise Refused('the .tran recording window must include the SPICE PULSE start before tstop')
+    if not res or res[0][0] != source_node:
+        raise Refused('the SPICE source must drive the first ladder resistor')
+    previous = source_node
+    visited = {source_node}
+    for n1, n2, _ in res:
+        if n1 != previous or n2 == '0' or n2 in visited:
+            raise Refused('the SPICE resistors must form a single ladder with distinct non-ground nodes')
+        visited.add(n2)
+        previous = n2
+    if meas_node != previous:
+        raise Refused('the SPICE .meas must target the final ladder node')
+    for node in cap:
+        if node not in visited:
+            raise Refused(f'SPICE capacitor node {node} is outside the ladder')
     g = [1 / r for _, _, r in res]
     c = [cap.get(b, 0.0) for _, b, _ in res]
     n = len(res)
     dt, t, v = 2e-14, 0.0, [0.0] * n
     # Trapezoidal rule on the tridiagonal system, solved by forward elimination.
     diag = [g[i] + (g[i + 1] if i + 1 < n else 0.0) for i in range(n)]
-    while t < 2e-9:
+    while t < TRANSIENT_WINDOW:
         rhs = [(c[i] / dt - diag[i] / 2) * v[i] + (g[0] if i == 0 else 0.0) for i in range(n)]
         for i in range(n):
             rhs[i] += (g[i] / 2 * v[i - 1] if i else 0.0) + (g[i + 1] / 2 * v[i + 1] if i + 1 < n else 0.0)
@@ -137,7 +256,12 @@ def spice_arrival(text, r_scale):
             new[i] = (rhs[i] - (up[i] * new[i + 1] if i + 1 < n else 0.0)) / main[i]
         t += dt
         if new[-1] >= 0.5 > v[-1]:
-            return start * 1e12 + (t - dt + dt * (0.5 - v[-1]) / (new[-1] - v[-1])) * 1e12
+            arrival_ps = start * 1e12 + (t - dt + dt * (0.5 - v[-1]) / (new[-1] - v[-1])) * 1e12
+            arrival_s = arrival_ps * 1e-12
+            # A finite ramp can delay the crossing by up to one rise time.
+            if not (tstart <= arrival_s and arrival_s + rise < tstop):
+                raise Refused('the .tran recording window must include the first half-supply crossing before tstop')
+            return arrival_ps
         v = new
     raise Refused('the ladder never reached half the supply')
 
@@ -237,4 +361,5 @@ def main():
     return 1 if problems else 0
 
 
-sys.exit(main())
+if __name__ == '__main__':
+    sys.exit(main())

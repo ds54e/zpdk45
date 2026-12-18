@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "name": "res_poly",
-  "description": "Geometry-only res_poly; no electrical value or model.",
+  "description": "Poly resistor with a predictive SPICE subcircuit in zpdk45_passive.lib and KLayout LVS comparison.",
   "terminals": [
     {
       "name": "A",

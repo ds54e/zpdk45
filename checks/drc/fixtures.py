@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 The ZPDK45 contributors
 # SPDX-License-Identifier: Apache-2.0
-"""Independent rectangular test geometries in nm, built only from current tech/.
+"""Independent test geometries in nm, built only from current tech/.
 
 Each case occupies its own 100 um tile/cell. Metal backgrounds let geometry
 tests exercise the complete deck, including density warnings.
@@ -8,6 +8,8 @@ No deck categories are filtered. Expected overlap is declared explicitly.
 """
 from decimal import Decimal
 from pathlib import Path
+import math
+import re
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
@@ -39,55 +41,71 @@ def layer_pairs(rule):
     return pairs
 
 
-def untapped_islands(shapes, doc=None):
-    """Pure-Python DATA_CHECK of rectangular fixture islands, including children.
+def derived_region(expression, layers, universe):
+    """Evaluate set expressions within the drawing extent."""
+    tokens = iter(re.findall(r'\w+|[^\s]', expression))
+    token = next(tokens, None)
 
-    Evaluate tech's derived expressions on exact coordinate-partition tiles.
-    This is an independent fixture oracle, not a replacement native deck.
-    """
+    def advance():
+        nonlocal token
+        current, token = token, next(tokens, None)
+        return current
+
+    def operand():
+        name = advance()
+        if name == 'NOT':
+            return universe - operand()
+        if name == '(':
+            value = parse(1)
+            if advance() == ')':
+                return value
+        elif name in layers:
+            return layers[name]
+        raise ValueError(f'Invalid derived layer expression: {expression!r}')
+
+    operations = {'OR': (1, lambda a, b: a | b), 'AND': (2, lambda a, b: a & b),
+                  'NOT': (3, lambda a, b: a - b)}
+
+    def parse(minimum):
+        value = operand()
+        while token in operations and operations[token][0] >= minimum:
+            precedence, combine = operations[advance()]
+            value = combine(value, parse(precedence+1))
+        return value
+
+    result = parse(1)
+    if token is not None:
+        raise ValueError(f'Invalid derived layer expression: {expression!r}')
+    return result
+
+
+def untapped_islands(shapes, doc=None, polygons=()):
+    """Find connected well islands from fixture geometry, without running a deck."""
+    import klayout.db as db
+    from checks.drc.density_oracle import to_dbu
+
     doc = doc or load_tech()
-    drawn = {layer['name']: [] for layer in doc['layers.json']['layers']}
-    for name, *rect in shapes:
-        drawn[name].append(tuple(rect))
-    derived = doc['layers.json']['derived']
-
-    def occupied(name, x, y):
-        values = {key: any(a < x < c and b < y < d for a, b, c, d in boxes)
-                  for key, boxes in drawn.items()}
-        for layer in derived:
-            tokens = layer['expression'].split()
-            value = values[tokens[0]]
-            for op, arg in zip(tokens[1::2], tokens[2::2]):
-                value = {'AND': value and values[arg], 'OR': value or values[arg],
-                         'NOT': value and not values[arg]}[op]
-            values[layer['name']] = value
-        return values[name]
-
+    dbu_nm = doc['layers.json']['database_unit_nm']['value']
+    regions = {layer['name']: db.Region() for layer in doc['layers.json']['layers']}
+    for name, *box in shapes:
+        regions[name].insert(db.Box(*(to_dbu(value, dbu_nm) for value in box)))
+    for name, vertices in polygons:
+        regions[name].insert(db.Polygon([db.Point(to_dbu(x, dbu_nm), to_dbu(y, dbu_nm))
+                                         for x, y in vertices]))
+    extent = db.Box()
+    for region in regions.values():
+        extent += region.bbox()
+    universe = db.Region(extent)
+    for layer in doc['layers.json']['derived']:
+        regions[layer['name']] = derived_region(layer['expression'], regions, universe)
     result = []
     for well, tap in (('nwell', 'ntap'), ('pwell', 'ptap')):
-        remaining = list(drawn[well])
-        while remaining:
-            island = [remaining.pop(0)]
-            for a, b, c, d in island:
-                neighbors = [r for r in remaining if max(a, r[0]) <= min(c, r[2])
-                             and max(b, r[1]) <= min(d, r[3])]
-                island.extend(neighbors)
-                remaining = [r for r in remaining if r not in neighbors]
-            bbox = [min(r[0] for r in island), min(r[1] for r in island),
-                    max(r[2] for r in island), max(r[3] for r in island)]
-            xs, ys = (sorted({bbox[axis], bbox[axis+2]} |
-                             {max(bbox[axis], min(bbox[axis+2], r[k]))
-                              for boxes in drawn.values() for r in boxes for k in (axis, axis+2)})
-                      for axis in (0, 1))
-            source_present = tap_present = False
-            for a, c in zip(xs, xs[1:]):
-                for b, d in zip(ys, ys[1:]):
-                    x, y = (a+c)/2, (b+d)/2
-                    if any(r[0] < x < r[2] and r[1] < y < r[3] for r in island):
-                        source_present |= occupied('sd_active', x, y)
-                        tap_present |= occupied(tap, x, y)
-            if source_present and not tap_present:
-                result.append(dict(well=well, bbox_nm=bbox))
+        for island in regions[well].each_merged():
+            region = db.Region(island)
+            # Select by interaction so a shared edge also counts.
+            if not region.interacting(regions['sd_active']).is_empty() and region.interacting(regions[tap]).is_empty():
+                box = island.bbox()
+                result.append(dict(well=well, bbox_nm=[v*dbu_nm for v in (box.left, box.bottom, box.right, box.top)]))
     return result
 
 
@@ -100,8 +118,10 @@ def validate_case(specification, doc):
     entailed = specification['entailed']
     expected = set(specification['expected'])
     # Island presence is independently derived from the fixture geometry.
-    island_ids = {'PRJ.WELL.TAP.2'} if ('PRJ.WELL.TAP.2' in by_id and
-                  untapped_islands(specification['shapes'], doc)) else set()
+    island_ids = set()
+    if 'PRJ.WELL.TAP.2' in by_id and untapped_islands(
+            specification['shapes'], doc, specification.get('polygons', ())):
+        island_ids.add('PRJ.WELL.TAP.2')
     if 'PRJ.WELL.TAP.2' in by_id and (expected & {'PRJ.WELL.TAP.2'}) != island_ids:
         raise ValueError('Island expectation differs from independent geometry DATA_CHECK')
     if target['id'] != 'PRJ.WELL.TAP.2':
@@ -117,6 +137,14 @@ def validate_case(specification, doc):
             raise ValueError('Every entailed ID needs its own one-line reason')
         if identifier not in by_id or not layer_pairs(target) & layer_pairs(by_id[identifier]):
             raise ValueError('Entailed ID does not share the target layer pair: ' + identifier)
+
+
+def tap_contact(add, by_id, x, y):
+    """Land a single cut and its metal pad on an existing body tie."""
+    half = by_id['CONTACT.1']['value'] / 2
+    pad = half + by_id['METAL1.3']['value']
+    add('contact', x-half, y-half, x+half, y+half)
+    add('metal1', x-pad, y-pad, x+pad, y+pad)
 
 
 def case(rule, bad=False, delta_nm=2.5, doc=None, variant=None, subject=None):
@@ -135,8 +163,8 @@ def case(rule, bad=False, delta_nm=2.5, doc=None, variant=None, subject=None):
     if gap_reason(rule):
         raise ValueError('Cannot inject an unimplemented rule: ' + rule['id'])
     delta = float(delta_nm)
-    if delta <= 0:
-        raise ValueError('delta must be positive')
+    if not math.isfinite(delta) or delta <= 0:
+        raise ValueError('delta must be positive and finite')
     if value and rule['unit'] == 'nm' and delta >= value:
         raise ValueError('delta must be smaller than the rule value')
 
@@ -166,6 +194,10 @@ def case(rule, bad=False, delta_nm=2.5, doc=None, variant=None, subject=None):
             box('nwell', grow(rect, max(200, by_id['ACTIVE.3']['value'])))
         if implant:
             box('nimplant', grow(rect, 100))
+            if well and rule['id'] != 'CONTACT.4':
+                # The n+ strip in nwell is itself the tie. Keep the cut
+                # on the right diffusion, clear of any gate crossing.
+                tap_contact(add, by_id, rect[2]-45, rect[1]+45)
 
     def material(layer, rect):
         if layer == 'active':
@@ -182,6 +214,8 @@ def case(rule, bad=False, delta_nm=2.5, doc=None, variant=None, subject=None):
         box('poly', (0, -100, 50, 400))
         active((-200, 0, 300, 200), implant=False)
         box('nimplant', (-200-implant_margin, -implant_margin, 300+implant_margin, 200+implant_margin))
+        if rule['id'] != 'CONTACT.6':  # CONTACT.6 already lands a cut on active.
+            tap_contact(add, by_id, 200, 45)
         if marker:
             box('vtg', (0, 0, 50, 200))
 
@@ -217,8 +251,9 @@ def case(rule, bad=False, delta_nm=2.5, doc=None, variant=None, subject=None):
 
     backgrounds()
     n = (value - delta if bad else value) if value is not None else None
-    if (rule['id'] in {r['id'] for r in (oxide_policy(doc) or {}).get('rules', [])}
-            or (rule['id'] == 'PRJ.VT.1' and variant and variant.startswith('io-'))):
+    gate_identity = rule['id'] == 'PRJ.VT.1'
+    io_identity = gate_identity and variant and variant.startswith('io-')
+    if rule['id'] in {r['id'] for r in (oxide_policy(doc) or {}).get('rules', [])} or io_identity:
         from checks.drc.thkox import draw
         draw(rule, bad, variant, delta, add, add_polygon, entail, by_id,
              doc['layers.json']['database_unit_nm']['value'])
@@ -291,8 +326,9 @@ def case(rule, bad=False, delta_nm=2.5, doc=None, variant=None, subject=None):
             box('contact', rect)
             cut_support('contact', rect)
         elif rid == 'CONTACT.7':
-            gate()
             size = cuts['contact']
+            # Enclose the higher, passing cut so only the contact moves in the failing case.
+            gate(implant_margin=max(100, value + size + by_id['IMPLANT.2']['value'] + 5))
             rect = (0, 200+n, size, 200+n+size)
             box('contact', rect)
             box('poly', grow(rect, 10))
@@ -346,8 +382,16 @@ def case(rule, bad=False, delta_nm=2.5, doc=None, variant=None, subject=None):
             size = cuts['contact']
             rect = (offset+100, 100, offset+100+size, 100+size)
             box(other, rect)
-            box('poly', grow(rect, 10))
+            landing = grow(rect, 10)
+            if bad and rule['id'] == 'PRJ.POLYRES.3':
+                # Leave room for legal cuts on both leads beyond the resistor marker.
+                lead = by_id['PRJ.POLYRES.2']['value'] + size + 20
+                landing = (landing[0], -lead, landing[2], 300+lead)
+            box('poly', landing)
             cut_support(other, rect)
+        elif bad and rule['id'] == 'PRJ.POLYRES.5':
+            # Preserve the 300 nm square overlap and land the cut beyond the resistor.
+            active((0, 0, 500, 300))
         else:
             material(other, (offset, 0, offset+300, 300))
     elif kind == 'enclosure':
@@ -374,10 +418,12 @@ def case(rule, bad=False, delta_nm=2.5, doc=None, variant=None, subject=None):
         elif rule['id'] == 'ACTIVE.3':
             active((0, 0, 300, 300), well=False)
             box('nwell', grow((0, 0, 300, 300), n))
+            tap_contact(add, by_id, 150, 150)
         elif rule['id'] == 'PRJ.IMPLANT.1':
             active((0, 0, 300, 300), implant=False)
             if not bad:
                 box('nimplant', (0, 0, 300, 300))
+                tap_contact(add, by_id, 150, 150)
             else:
                 # The nearby tap and unimplanted active share one well island.
                 active((1000, 0, 1100, 100))
@@ -512,6 +558,7 @@ def case(rule, bad=False, delta_nm=2.5, doc=None, variant=None, subject=None):
             box('pwell', (-1500, -1500, -500, 1500))
             box('active', (-1200, -1000, -800, 1000))
             box('pimplant', (-1300, -1100, -700, 1100))
+            tap_contact(add, by_id, -1000, 0)
         else:
             distance = value + (delta if bad else 0)
             tap = (-1000, -1000, 0, 1000)
@@ -526,6 +573,7 @@ def case(rule, bad=False, delta_nm=2.5, doc=None, variant=None, subject=None):
                 source = (-500, -100, distance, 100)
             box('active', tap)
             box(tap_implant, tap if label == 'N4' else grow(tap, 100))
+            tap_contact(add, by_id, -500, -500)
             box('active', source)
             box(source_implant, (0, -100, distance, 100) if label == 'N4' else grow(source, 100))
             if label == 'D1':
@@ -534,7 +582,8 @@ def case(rule, bad=False, delta_nm=2.5, doc=None, variant=None, subject=None):
                 # Put the remote same-type tap/island in a child cell, while
                 # the source remains in its parent; the full deck is flat.
                 child_indices = [i for i, shape in enumerate(shapes)
-                                 if shape[0] in ('active', tap_implant, well) and shape[3] <= 50200]
+                                 if shape[0] in ('active', tap_implant, well, 'contact', 'metal1')
+                                 and shape[3] <= 50200]
             else:
                 envelope = (min(tap[0], source[0])-200, min(tap[1], source[1])-200,
                             max(tap[2], source[2])+200, max(tap[3], source[3])+200)
@@ -554,6 +603,7 @@ def case(rule, bad=False, delta_nm=2.5, doc=None, variant=None, subject=None):
             if label != 'ISOLATED':
                 box('active', tap)
                 box(tap_implant, grow(tap, 100))
+                tap_contact(add, by_id, -800, 0)
             if bad:
                 if label != 'ISOLATED':
                     box(well, grow(tap, 200))
@@ -571,7 +621,7 @@ def case(rule, bad=False, delta_nm=2.5, doc=None, variant=None, subject=None):
                 box(well, (0, -400, 1400, 400))
                 if label == 'CHILD':
                     child_indices = [i for i, shape in enumerate(shapes)
-                                     if shape[0] in ('active', tap_implant) and shape[3] < 50000]
+                                     if shape[0] in ('active', tap_implant, 'contact', 'metal1') and shape[3] < 50000]
     elif kind in ('density_min', 'density_max'):
 
         if bad:
@@ -589,8 +639,28 @@ def case(rule, bad=False, delta_nm=2.5, doc=None, variant=None, subject=None):
                      'expected': sorted(expected), 'entailed': entailed, 'shapes': shapes}
     if polygons:
         specification['polygons'] = polygons
-    if 'PRJ.WELL.TAP.2' in by_id and untapped_islands(shapes, doc):
+    if 'PRJ.WELL.TAP.2' in by_id and untapped_islands(shapes, doc, polygons):
         specification['expected'] = sorted(expected | {'PRJ.WELL.TAP.2'})
+    io_controls = io_identity and variant in ('io-double', 'io-double-p', 'io-shared-well')
+    io_orphan = io_identity and variant in ('io-orphan', 'io-orphan-at-limit', 'io-near-orphan')
+    if bad and gate_identity and not io_identity:
+        # The first poly crossing is faulty. The second gate is legally marked.
+        left, _, right, _ = next(coords for name, *coords in shapes if name == 'poly')
+        _, bottom, _, top = next(coords for name, *coords in shapes if name == 'active')
+        specification['target_bbox_nm'] = (left, bottom, right, top)
+        if 'PRJ.VTH.2' in entailed:
+            # Spacing markers can extend beyond the channel. Exclude the control side of the mask gap.
+            fault_right = next(x2 for name, _, _, x2, _ in shapes if name == 'vth')
+            control_left = next(x1 for name, x1, *_ in shapes if name == 'vtg')
+            specification['forbidden_bboxes_nm'] = [((fault_right + control_left)/2, 0, TILE, TILE)]
+    elif bad and (rule['id'] == 'PRJ.VTH.3' or io_controls or io_orphan):
+        # These coupons carry legal devices next to the fault.
+        layer = 'vth' if rule['id'] == 'PRJ.VTH.3' else 'thkox'
+        fault_box = next(coords for name, *coords in (reversed(shapes) if io_orphan else shapes)
+                         if name == layer)
+        specification['target_bbox_nm'] = grow(fault_box, delta)
+    if 'target_bbox_nm' in specification:
+        specification['expected_counts'] = {rule['id']: 1}
     validate_case(specification, doc)
     return specification
 
@@ -642,7 +712,7 @@ def contact_support_cases(doc):
 
 
 def write_layout(cases, path, doc=None):
-    import klayout.db as db  # Native geometry only; geometry construction, not DRC.
+    import klayout.db as db
     doc = doc or load_tech()
     TILE = tile_size(doc)
     layout = db.Layout()
@@ -661,9 +731,10 @@ def write_layout(cases, path, doc=None):
             destination = child if shape_index in specification.get('child_indices', []) else cell
             rect = db.Box(*(round(v/nm_per_dbu) for v in coords))
             if specification['kind'] == 'supported_drawing' and specification['bad'] and name == 'vtg':
-                peer = layout.create_cell('SCALED_PEER')
-                peer.shapes(layer_ids[name]).insert(db.Box(0, 0, rect.width()//2, rect.height()//2))
-                transform = db.ICplxTrans(2, 0, False, rect.left, rect.bottom)
+                peer = layout.create_cell(f'SCALED_PEER_{index}_{shape_index}')
+                # Double the stored dimensions so a 1/2 transform is exact for every DBU.
+                peer.shapes(layer_ids[name]).insert(db.Box(0, 0, rect.width()*2, rect.height()*2))
+                transform = db.ICplxTrans(0.5, 0, False, rect.left, rect.bottom)
                 destination.insert(db.CellInstArray(peer.cell_index(), transform))
             else:
                 destination.shapes(layer_ids[name]).insert(rect)
@@ -673,10 +744,19 @@ def write_layout(cases, path, doc=None):
         if child is not None:
             cell.insert(db.CellInstArray(child.cell_index(), db.Trans()))
         top.insert(db.CellInstArray(cell.cell_index(), db.Trans(round(x/nm_per_dbu), round(y/nm_per_dbu))))
-        locations.append({'rule': specification['rule'], 'case_id': identity,
-                          'kind': specification['kind'], 'expected': specification['expected'],
-                          'entailed': specification['entailed'],
-                          'cell': cell.name, 'bbox_um': [x/1000, y/1000, (x+TILE)/1000, (y+TILE)/1000]})
+        location = {'rule': specification['rule'], 'case_id': identity,
+                    'kind': specification['kind'], 'expected': specification['expected'],
+                    'entailed': specification['entailed'],
+                    'cell': cell.name, 'bbox_um': [x/1000, y/1000, (x+TILE)/1000, (y+TILE)/1000]}
+        if 'expected_counts' in specification:
+            location['expected_counts'] = specification['expected_counts']
+        if 'target_bbox_nm' in specification:
+            x1, y1, x2, y2 = specification['target_bbox_nm']
+            location['target_bbox_um'] = [(x+x1)/1000, (y+y1)/1000, (x+x2)/1000, (y+y2)/1000]
+        if 'forbidden_bboxes_nm' in specification:
+            location['forbidden_bboxes_um'] = [((x+x1)/1000, (y+y1)/1000, (x+x2)/1000, (y+y2)/1000)
+                                              for x1, y1, x2, y2 in specification['forbidden_bboxes_nm']]
+        locations.append(location)
     # Fill the last array row to a full rectangle: otherwise the density
     # checker would correctly report empty windows beyond the last real case.
     for index in range(len(cases), ((len(cases)+9)//10)*10):

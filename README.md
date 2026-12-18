@@ -37,15 +37,15 @@ CMOS process at 1.0 V.
 > Cell names and the installed folder layout follow common practice in
 > open-source kits.
 
-**Release 5.5, predictive only.** `make pdk` installs the 56-cell library
-and measured records for analog layout, mixed-signal faults, and timing
-tables. See the [release notes](docs/release-notes.md#55),
-[evidence cards and limits](docs/limits.md#release-55-evidence-cards), and
-[check results](docs/status.md).
+**Release 6.0, predictive only.** The kit includes six portable `zprobe`
+commands, fixes for thick-oxide and IO parasitic extraction, and a
+placement-only 64×32 SRAM example. See the [release notes](docs/release-notes.md#60),
+[measurement limits](docs/limits.md) and [check results](docs/status.md).
 
-Use `make kit-version VERSION=4.5` or `make kit-version VERSION=5.0`
-to select an earlier kit. Use `make kit-version VERSION=5.5` to return
-to this release. Run `make pdk` after switching.
+Run `make kit-version VERSION=6.0` and then `make pdk` to build this kit.
+To select an earlier kit, run
+`make kit-version VERSION=4.5`, `make kit-version VERSION=5.0`, or
+`make kit-version VERSION=5.5`, then rebuild with `make pdk`.
 
 <details>
 <summary>Release 5.0 preview notes</summary>

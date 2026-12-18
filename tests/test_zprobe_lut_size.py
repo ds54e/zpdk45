@@ -2,11 +2,12 @@
 # SPDX-License-Identifier: Apache-2.0
 """Z-Probe table audit, refusals, controls and receipts; the live replay runs only with ngspice outside fast mode."""
 from hashlib import sha256
-import errno, os, re, shutil, stat, subprocess, tempfile, types, unittest, zipfile
+import ast, errno, functools, json, os, re, shutil, stat, subprocess, sys, tempfile, types, unittest, zipfile
 from pathlib import Path
 from unittest import mock
 import numpy as np
 from checks.analog import zprobe_lut_size as card
+from checks.digital.harvest_replay import body_digest
 from checks.evidence_schema import validate_receipt
 from models.fit import gm_id_lut as lut
 from models.fit.holdout_vault import canonical_json as table_json, parse_json
@@ -33,6 +34,15 @@ def rewrite(source, target, drop=(), dtype=None, edit=None, unit=None):
         for name, array in arrays.items(): meta['arrays'].setdefault(name, {'dtype': '<f8'}).update(sha256=sha256(array.tobytes(order='C')).hexdigest(), shape=list(array.shape))
         meta['sha256'] = sha256(table_json({k: v for k, v in meta.items() if k != 'sha256'})).hexdigest()
     np.savez(target, **arrays, metadata=np.frombuffer(table_json(meta), dtype=np.uint8)); return target
+
+
+def assert_signed(test, receipt):
+    """The sha256 signs the compact body, as the harvest replay recomputes it, and no waveform is retained."""
+    body = {k: v for k, v in receipt.items() if k != 'sha256'}
+    test.assertEqual(receipt['sha256'], sha256(canonical_json(body)[:-1]).hexdigest())
+    test.assertEqual(receipt['sha256'], body_digest(body))
+    test.assertEqual(receipt['metrics']['waveform_bytes_retained'], 0)
+
 
 class Base(unittest.TestCase):
     def setUp(self):
@@ -185,6 +195,90 @@ class ToolFree(Base):
     def test_receipt_is_published_privately_and_unsafe_targets_are_refused(self):
         (out := self.work / 'out').mkdir(mode=0o700); (shared := self.work / 'shared').mkdir(); os.chmod(shared, 0o755); flicker = dict(request=dict(quantity='flicker_noise')); record = card.write_receipt(out / 'r.json', self.tables, SPEC, **flicker); data = (out / 'r.json').read_bytes(); self.assertEqual((stat.S_IMODE((out / 'r.json').stat().st_mode), data, data.count(b'\n')), (0o600, canonical_json(record), 1))
         self.assertRaises(FileExistsError, card.write_receipt, out / 'r.json', self.tables, SPEC, **flicker); (out / 'link.json').symlink_to(out / 'r.json'); self.assertRaises(ValueError, card.write_receipt, out / 'link.json', self.tables, SPEC, **flicker); self.assertRaises(ValueError, card.write_receipt, shared / 'r.json', self.tables, SPEC, **flicker); self.assertEqual(list(shared.iterdir()), [])
+
+
+ROOT = Path(__file__).resolve().parents[1]
+BLOCK = """import json, sys
+class Block:
+    def find_spec(self, name, path=None, target=None):
+        if name.split('.')[0] == 'checks': raise ImportError('blocked ' + name)
+sys.meta_path.insert(0, Block())
+try: import checks; raise SystemExit('the blocker does not block')
+except ImportError: pass
+"""
+
+
+def isolated(code, data):
+    """Run `code` on the JSON `data` in a new interpreter where no checks.* module can be imported; return its JSON."""
+    done = subprocess.run([sys.executable, '-B', '-c', BLOCK + 'data = json.loads(sys.stdin.read())\n' + code], input=json.dumps(data),
+                          cwd=ROOT, env=dict(os.environ, PYTHONPATH=str(ROOT)), capture_output=True, text=True, timeout=120)
+    if done.returncode: raise AssertionError(done.stderr)
+    return json.loads(done.stdout)
+
+
+def checks_imports(name):
+    tree = ast.parse((ROOT / f'generators/zprobe/{name}.py').read_text(), feature_version=(3, 9))
+    found = [alias.name for node in ast.walk(tree) if isinstance(node, ast.Import) for alias in node.names] + [node.module or '' for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)]
+    return [module for module in found if module.split('.')[0] == 'checks']
+
+
+def alien(topology='5t'):
+    """A made-up kit's OTA as CDL and its role map: no ZPDK45 model, supply or instance name."""
+    table = {'5t': 'MM1 x inp t VNB:pair MM2 out inn t VNB:pair MM3 x x VPWR VPB:load MM4 out x VPWR VPB:load MM5 t bias VGND VNB:tail MM6 bias bias VGND VNB:tail',
+             'fc': 'M0 t b1 VGND VNB:tail M1 x1 inp t VNB:pair M2 x2 inn t VNB:pair M3 x1 b2 VPWR VPB:src M4 x2 b2 VPWR VPB:src M5 y b3 x1 VPB:pcas '
+                   'M6 out b3 x2 VPB:pcas M7 y b4 z1 VNB:ncas M8 out b4 z2 VNB:ncas M9 z1 y VGND VNB:mir M10 z2 y VGND VNB:mir'}[topology]
+    rows = [(part.split(), role) for part, role in re.findall(r'(M\w+(?: \w+){4}):(\w+)', table)]; ports = 'inp inn out VPWR VGND VPB VNB ' + ('bias' if topology == '5t' else 'b1 b2 b3 b4')
+    lines = [f'{" ".join(words)} aln_{"p" if role in ("load", "src", "pcas") else "n"}fet_rvt W=1.2u\n+ L = 150n m=2 $ drawn' for words, role in rows]
+    roles = dict(grid_pm=5000, supplies=dict(vdd='VPWR', vss='VGND', vpb='VPB', vnb='VNB'), cdl_subckt=None, models=dict(n='aln_nfet_rvt', p='aln_pfet_rvt'), device_roles={words[0]: role for words, role in rows})
+    return '\n'.join(['* clean-room fixture', f'.SUBCKT aln_ota {ports}', *lines, '.ENDS aln_ota', '']), roles
+
+
+class Portable(Base):
+    def test_the_module_imports_no_checks_code_and_the_old_path_is_the_same_object(self):
+        self.assertEqual(checks_imports('lut_size'), []); self.assertIs(card, sys.modules['generators.zprobe.lut_size'])
+        cdl, roles = alien(); seen = isolated("from generators.zprobe import lut_size as m\ncdl, roles = data\nprint(json.dumps([m.audit_cdl_roles(t, roles)['verdict'] for t in "
+                        "(cdl, cdl.replace('W=1.2u', 'W=1.2013u', 1), cdl.replace('W=1.2u', 'W={wn}', 1))] + [sorted(n for n in sys.modules if n.startswith('checks'))]))", [cdl, roles])
+        self.assertEqual(seen, ['PASS', 'FAIL', 'UNSUPPORTED', []])
+
+    def test_alien_netlists_pass_and_every_defect_is_reported(self):
+        for topology in ('5t', 'fc'):
+            record = card.zprobe_card(None, None, role_map=alien(topology)[1], cdl_text=alien(topology)[0])
+            self.assertEqual((record['verdict'], validate_receipt(record) == record, record['metrics']['waveform_bytes_retained']), ('PASS', True, 0), record); assert_signed(self, record); self.assertEqual([c['passed'] for c in record['negative_controls']], [True, True, True])
+        cdl, roles = alien()
+        defects = {'W=5e-324 m is off': ('W=1.2u', 'W=5e-324'), 'L=5e-324 m is off': ('L = 150n', 'L=5e-324'), 'off the 5000 pm grid': ('W=1.2u', 'W=1.2013u'), 'positive length': ('L = 150n', 'L = -150n'), 'needs aln_nfet_rvt': ('aln_nfet_rvt', 'nfet_core'),
+                   'role load': ('MM4 out x VPWR VPB', 'MM7 out x VPWR VPB'), 'device without a role': ('.ENDS', 'MM9 out x VGND VNB aln_nfet_rvt W=1u L=150n\n.ENDS'), 'floating': ('MM5 t bias', 'MM5 t nowhere'), 'body on': ('MM1 x inp t VNB', 'MM1 x inp t VPB'), 'drain and source': ('MM2 out inn t', 'MM2 t inn t'),
+                   'not a port': ('VGND VPB VNB', 'VPB VNB'), 'positive integer': ('m=2', 'm=0')}
+        for text, (old, new) in defects.items():
+            with self.subTest(text):
+                record = card.audit_cdl_roles(cdl.replace(old, new, 1), roles)
+                self.assertEqual(record['verdict'], 'FAIL'); self.assertTrue(any(text in lever for lever in record['levers']), record['levers']); assert_signed(self, record)
+        rewired = lambda text, *swaps: functools.reduce(lambda made, swap: made.replace(*swap, 1), swaps, text)  # Only connections move.
+        island, grounded = (('MM5 t bias VGND', 'MM5 a bias b'), ('MM6 bias bias VGND', 'MM6 b bias a')), (('MM1 x inp t', 'MM1 x inp VGND'), ('MM2 out inn t', 'MM2 out inn VGND'), ('MM5 t bias', 'MM5 bias bias'))
+        for text, netlist, mapping in (('port inn', rewired(cdl, ('out inn t', 'out inp t')), roles), *((f'net {g} is SPICE global ground', re.sub(r'\bt\b', g, cdl), roles) for g in ('0', 'gnd')),
+                                       ('port out', rewired(cdl, ('MM2 out', 'MM2 x'), ('MM4 out x', 'MM4 x x')), roles), ('topology:', rewired(cdl, *grounded), roles),
+                                       ('net a is floating', rewired(cdl, *island), roles), ('topology:', rewired(cdl, ('MM4 out x', 'MM4 out out')), roles), ('topology:', rewired(cdl, ('VGND VPB VNB', 'VGND VPB VNB x'), ('MM4 out x', 'MM4 out out')), roles), ('topology:', rewired(alien('fc')[0], ('M9 z1 y', 'M9 z1 out'), ('M10 z2 y', 'M10 z2 out')), alien('fc')[1])):
+            record = card.audit_cdl_roles(netlist, mapping); self.assertEqual(record['verdict'], 'UNSUPPORTED' if text == 'topology:' else 'FAIL', text); self.assertTrue(any(text in lever for lever in record['levers']), record['levers'])
+        swapped = rewired(cdl, ('MM1 x inp t', 'MM1 t inp x'), ('.ENDS', 'MM8 out inn t VNB aln_nfet_rvt W=1.2u L=150n\n.ENDS'))  # Source and drain exchanged; a parallel device.
+        self.assertEqual(card.audit_cdl_roles(swapped, roles | dict(device_roles=roles['device_roles'] | {'MM8': 'pair'}))['verdict'], 'PASS')
+        broken = [(cdl.replace(old, new, 1), roles) for old, new in (('W=1.2u', 'W=1.2um'), ('.ENDS aln_ota', ''), ('.ENDS', 'Rbad out VGND 1k\n.ENDS'), ('MM1 x inp t VNB', 'MM1 x inp t'), ('* clean', '.option scale=1u\n* clean'), ('W=1.2u', 'W=1.2u unknown_param=1'), ('aln_nfet_rvt', '/ aln_nfet_rvt'), ('VNB aln_nfet_rvt W=1.2u', 'W=1.2u VNB aln_nfet_rvt'), ('VNB aln_nfet_rvt W=1.2u', 'VNB W=1.2u aln_nfet_rvt'), ('x inp t VNB aln_nfet_rvt W=1.2u', 'W=1.2u x inp t VNB aln_nfet_rvt'))] + [(re.sub(r'\bt\b', net, cdl), roles) for net in ('(0)', '(VGND)', 't,z')]
+        local, named = '.subckt aln_nfet_rvt d g s b\nRopen d s 1T\n.ends\n', roles | dict(cdl_subckt='aln_ota')
+        broken += [(cdl.replace('MM5 t', 'XM5 t') + tail, named | dict(device_roles={name.replace('MM5', 'XM5'): role for name, role in roles['device_roles'].items()})) for tail in ('', local)]  # An external or local X call.
+        for text in (cdl + local, *(re.sub(r'\bt\b', net, cdl) for net in ('gnd!', 'ground'))): self.assertEqual(card.audit_cdl_roles(text, named)['verdict'], 'PASS', text)  # M cards never call it; both nets are local.
+        broken += [(cdl, roles | change) for change in (dict(grid_pm=0), dict(grid_pm=True), dict(cdl_subckt='other'), dict(extra=1), dict(supplies=dict(vdd='a', vss='A')), dict(supplies=dict(vdd='gnd', vss='VGND')), dict(device_roles={'MM1': 'mixer'}))]
+        for text, mapping in broken + [(None, roles), (cdl, {k: v for k, v in roles.items() if k != 'grid_pm'}), (cdl, [])]:
+            record = card.audit_cdl_roles(text, mapping); self.assertEqual((record['verdict'], bool(record['levers'])), ('UNSUPPORTED', True), record); assert_signed(self, record)
+        for parameters in (dict(tables=self.tables, spec=SPEC, role_map=roles, cdl_text=cdl), dict(tables=self.tables, spec=SPEC, cdl_text=cdl)):
+            record = card.zprobe_card(**parameters); self.assertEqual(record['verdict'], 'UNSUPPORTED'); assert_signed(self, record)
+
+    def test_role_map_receipts_are_private_and_the_grid_is_resolved_on_first_use(self):
+        cdl, roles = alien()
+        for mask in (0o022, 0o002):
+            self.addCleanup(os.umask, os.umask(mask)); (out := self.work / f'o{mask}').mkdir(); out.chmod(0o700)
+            record = card.write_receipt(out / 'r.json', None, None, role_map=roles, cdl_text=cdl); self.assertEqual((stat.S_IMODE((out / 'r.json').stat().st_mode), (out / 'r.json').read_bytes()), (0o600, canonical_json(record)))
+            self.assertRaisesRegex(ValueError, r'"\.\."', card.publish, out / '..' / out.name / 'out.json', record); self.assertEqual([f.name for f in out.iterdir()], ['r.json'])
+        self.addCleanup(card._grid_pm.cache_clear); card._grid_pm.cache_clear()
+        with mock.patch.object(card, 'ROOT', self.work): self.assertEqual((card.GRID_PM, card.GRID), (5, 5e-12))
+
 
 @unittest.skipIf(os.environ.get('ZPDK45_TEST_MODE') == 'fast', 'requires pinned ngspice 44.2')
 class Live(Base):  # Real 120 nm tables from ngspice; sizing is confirmed by an independent replay.

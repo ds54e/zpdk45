@@ -38,7 +38,8 @@ EXTRA_TESTS = ROOT/'dev/tests'
 EXTRA_JOBS = EXTRA_TESTS.parent/'jobs'
 sys.path[:0] = [str(ROOT/'tests'), str(ROOT)]
 from checks.common import ELASTIC_SLOTS_ENV, elastic_job_ceiling, elastic_slot_reader, job_budget
-from checks.run_all import enable_child_reaping, process_children, stop_adopted_children, stop_process_trees
+from checks.run_all import (enable_child_reaping, prepend_tools_bin, process_children, stop_adopted_children,
+                            stop_process_trees)
 from generators.klayout.release import includes, kit_version
 from tools.openrcx_rules import SWEEP_STORE_ENV
 from tools.strict_io import atomic_write_file, canonical_json, safe_path
@@ -64,9 +65,15 @@ LONG_RUNNING_GROUPS = (
     'test_release_selection.ReleaseRoundTripCommandTests.'
     'test_complete_saved_passes_survive_a_fresh_build_and_release_round_trip',
     'test_lctime_functions.LctimeFunctionsTest', 'test_v40_passives_and_pdn_synth.Contracts',
-    'test_v40_m1_physics_closure.PhysicsClosure',
-    'test_env.VersionTests', 'test_release_names.ReleaseNameTests',
+    'test_v40_m1_lib_builder.LibraryBuilder', 'test_v40_m1_physics_closure.PhysicsClosure',
+    'test_env.VersionTests', 'test_release_names.ReleaseNameTests', 'test_v40_m2_rtl_pnr_proof.ProofTests',
     'test_env.CacheTests', 'test_v40_reseal_liberty_and_sta_gates.ReSealTests',
+    'test_view_audit_card.ViewAuditSuppliedViewsTest', 'test_view_audit_card.ViewAuditOneCellFaultsViewsTest',
+    'test_view_audit_card.ViewAuditOneCellFaultsSealedTest',
+    'test_corners_kib_and_dnwell_sub.CompiledMemoryTests', 'test_corners_kib_and_dnwell_sub.BenchEntryPointTests',
+    'test_sram_reduce_path_all_rows_and_dout.LiveReadbackTests',
+    'test_set_version_archive_preserve.ArchivePreservationTests',
+    'test_mutation_matrix_and_fuzzer.MutationCatalogTests',
 )
 # Keep the legacy method-only names available to callers.
 LONG_RUNNING_TESTS = tuple(name for name in LONG_RUNNING_GROUPS if name.count('.') == 2)
@@ -599,9 +606,15 @@ def run():
     current_budget = elastic_slot_reader(processes, ceiling)
     current_budget()
     start = time.monotonic()
-    scratch = ROOT/'build/tmp'
-    scratch.mkdir(mode=0o700, parents=True, exist_ok=True)
-    os.chmod(scratch, 0o700)
+    prepend_tools_bin(os.environ)
+    incoming = os.environ.get('TMPDIR')
+    if incoming and not Path(incoming).resolve().is_relative_to(ROOT/'build/checks'):
+        tempfile.tempdir = None
+        scratch = Path(tempfile.gettempdir()).resolve()
+    else:
+        scratch = ROOT/'build/tmp'
+        scratch.mkdir(mode=0o700, parents=True, exist_ok=True)
+        os.chmod(scratch, 0o700)
     os.environ['TMPDIR'] = str(scratch)
     tempfile.tempdir = str(scratch)
     os.environ['ZPDK45_TEST_MODE'] = args.mode

@@ -173,21 +173,29 @@ def input_digests(root, names, *, marker=None):
     integrated = check_dirs + ('devices', 'docs', 'examples', 'generators', 'liberty',
                                'models', 'sources', 'tech', 'tests', 'tools',
                                'Makefile', 'LICENSE', 'LICENSES', 'NOTICE')
+    execution_inputs = ('checks/mixed/execution.py', 'checks/mixed/process_watchdog.py', 'tools/strict_io.py')
+    model_inputs = execution_inputs + ('generators/klayout/release.py', 'generators/klayout/thin')
     source_only = {
         'drc': ('checks/drc', 'checks/lvs/devices', 'devices', 'generators/klayout',
-                'generators/pcells', 'generators/symbols', 'tech', 'tests/test_thkox_drc.py', 'tools'),
+                'generators/pcells', 'generators/symbols', 'models/fit/__init__.py', 'tech',
+                'tests/__init__.py', 'tests/test_thkox_boundary_closure.py', 'tests/test_thkox_drc.py', 'tools'),
         'models/grid': ('checks/models/grid', 'devices/nfet_core.json', 'devices/pfet_core.json',
-                        'models/lib', 'models/fit', 'generators/pcells'),
-        'models': ('checks/models/check.py', 'checks/models/tt_targets.py',
+                        'models/lib', 'models/fit', 'generators/pcells') + model_inputs,
+        'models': ('checks/models/check.py', 'checks/models/live_spice.py', 'checks/models/tt_targets.py',
                    'checks/models/tt_targets.expected.json', 'models', 'devices',
-                   'generators/pcells'),
+                   'generators/pcells') + model_inputs,
         'models/noise': ('checks/models/noise', 'models', 'devices', 'generators/pcells',
-                         'sources/ngspice-44.2.json', 'docs/mos-noise.md'),
-        'models/thkox': ('checks/models/thkox', 'models/fit', 'models/targets/thkox',
-                         'devices/thkox', 'sources', 'tech/kit.json', 'tech/rules.json',
-                         'generators/klayout/release.py'),
+                         'sources/ngspice-44.2.json', 'docs/mos-noise.md') + model_inputs,
+        'models/thkox': ('checks/models/thkox', 'checks/models/grid/decks.py', 'checks/models/grid/readers.py',
+                         'checks/models/hvt/criteria.py', 'checks/models/junction/layout.py',
+                         'checks/models/libraries.py', 'checks/schematic/installed.py',
+                         'generators/inductor/geometry.py', 'generators/io/catalog.py', 'generators/io/frame.py',
+                         'generators/pcells', 'generators/pex/__init__.py', 'generators/pex/corners.py',
+                         'generators/pex/rules.py', 'generators/symbols', 'models/corner', 'models/fit',
+                         'models/mc', 'models/passive', 'models/targets/thkox', 'devices/thkox',
+                         'sources', 'tech/kit.json', 'tech/rules.json') + model_inputs,
         'sram/assembled': ('checks/sram/assembled', 'checks/digital/simulation.py',
-                           'examples/sram/assembled', 'generators'),
+                           'examples/sram/assembled', 'generators', 'models/fit/__init__.py') + execution_inputs,
     }
 
     marker_path = root/'tech/kit.json'

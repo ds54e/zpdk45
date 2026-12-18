@@ -5,6 +5,7 @@
 Every net must have a schema-compatible label. External include/library cards
 are recorded, never opened. No electrical model file is read.
 """
+from collections import Counter
 import json
 from decimal import Decimal, localcontext
 from fractions import Fraction
@@ -12,7 +13,6 @@ import os
 from pathlib import Path
 import re
 import tempfile
-from generators.klayout import lvs
 from generators.klayout import release
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -20,8 +20,167 @@ SELECTOR_INVENTORY_PATH = Path('libs.tech/klayout/lvs/library_selectors.json')
 SELECTOR_INVENTORY = ROOT/'build/pdk'/SELECTOR_INVENTORY_PATH
 TOP_LEVEL_HINT = 'EXPECTED_TOP_SUBCKT: set Xschem option top_is_subckt to true'
 IDENT = re.compile(r'[A-Za-z][A-Za-z0-9_]*\Z')
+SCOPED_NAME = re.compile(r'H(?:[0-9a-f]{2})+(?:_(?:[0-9a-f]{2})+)*', re.I)
 NUMBER = re.compile(r'([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)(meg|[tgkmunpf])?\Z', re.I)
 SCALES = dict(t=12, g=9, meg=6, k=3, m=-3, u=-6, n=-9, p=-12, f=-15)
+INLINE_COMMENT = re.compile(r"""("[^"]*"|'[^']*')|(?://|;|(?<!\S)\$).*""")
+
+
+# Generated helper stays beside the deck. JSON is parsed by pinned Python's
+# standard library; the embedded Ruby needs no optional JSON extension.
+_REFERENCE_TEMPLATE = r'''# zpdk45 project code (Apache-2.0), run by KLayout.
+# KLayout is a separate GPL program used by the PDK, not distributed with it.
+"""Read expected-partition JSON and emit KLayout's own netlist serialization."""
+import json
+from pathlib import Path
+import re
+import sys
+from decimal import Decimal
+from fractions import Fraction
+from importlib.metadata import version
+
+EXPECTED_TOOLS = __EXPECTED_TOOLS__
+
+
+def check_identity(actual_python=None, distribution_version=None):
+    actual_python = actual_python or ".".join(map(str, sys.version_info[:3]))
+    actual_version = distribution_version if distribution_version is not None else version("klayout")
+    expected_python = EXPECTED_TOOLS["python"]
+    policy = expected_python.get("version_match", "exact")
+    observed = actual_python if policy == "exact" else ".".join(actual_python.split(".")[:2])
+    if policy not in ("exact", "major.minor") or observed != expected_python["version"]:
+        raise ValueError("Reference helper Python version mismatch")
+    if actual_version != EXPECTED_TOOLS["klayout_version"]:
+        raise ValueError("Reference helper KLayout distribution version mismatch")
+    return dict(python_version=actual_python, distribution_version=actual_version,
+                admitted_wheel=EXPECTED_TOOLS["wheel"], archive_rehashed=False)
+
+
+def reject_duplicate_keys(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError('Duplicate reference key: ' + key)
+        result[key] = value
+    return result
+
+
+def load_reference(path):
+    spec = json.loads(Path(path).read_text(), object_pairs_hook=reject_duplicate_keys,
+                      parse_float=Decimal, parse_constant=lambda value: (_ for _ in ()).throw(ValueError('NON_NUMERIC: '+value)))
+    if not isinstance(spec, dict) or type(spec.get('schema_version')) is not int or spec['schema_version'] not in (1, 2):
+        raise ValueError('Invalid reference schema')
+    fields = {'schema_version', 'circuit', 'expected_nets'}
+    if spec['schema_version'] == 2:
+        fields.add('devices')
+    if set(spec) != fields:
+        raise ValueError('Invalid reference fields')
+    identifier = re.compile(r'[A-Za-z][A-Za-z0-9_]*')
+__BUS_BIT_PATTERN__    if not isinstance(spec['circuit'], str) or not identifier.fullmatch(spec['circuit']):
+        raise ValueError('Invalid reference circuit')
+    groups = spec['expected_nets']
+    if not isinstance(groups, list) or not groups:
+        raise ValueError('Expected a nonempty net partition')
+    seen = set()
+    for group in groups:
+        if not isinstance(group, list) or not group:
+            raise ValueError('Empty or invalid reference net')
+        for label in group:
+            if __INVALID_LABEL__:
+                raise ValueError('Invalid or duplicate reference label')
+            seen.add(label)
+    if spec["schema_version"] == 2:
+        validate_devices(spec, seen, identifier)
+    return spec
+
+
+def build_reference(spec, db, public=None):
+    reference = db.Netlist()
+    circuit = db.Circuit()
+    circuit.name = spec['circuit']
+    reference.add(circuit)
+    by_label = {}
+    for labels in spec['expected_nets']:
+        name = ','.join(sorted(labels))
+        if public is not None:
+            label, = labels  # Flattened CDL has one label per net.
+            name = public.get(label, '@'+label)
+        net = circuit.create_net(name)
+        for label in sorted(labels):
+            by_label[label] = net
+            if public is None or label in public:
+                pin_name = label if public is None else public[label]
+                circuit.connect_pin(circuit.create_pin(pin_name), net)
+    add_reference_devices(spec, reference, circuit, db, by_label)
+    return reference
+
+
+def main():
+    if len(sys.argv) not in (2, 3):
+        raise ValueError('Supply a partition file and optionally a mixed CDL label map')
+    spec = load_reference(sys.argv[1])
+    identity = check_identity()
+    sys.stderr.write('ZPDK45_REFERENCE_IDENTITY ' + json.dumps(identity, sort_keys=True) + '\n')
+    import klayout.db as db  # Native geometry only; existing pinned package.
+    public = None
+    if len(sys.argv) == 3:
+        public = {flat: name for name, flat in json.loads(Path(sys.argv[2]).read_text()).items()}
+    sys.stdout.write(build_reference(spec, db, public).to_s())
+
+
+if __name__ == '__main__':
+    main()
+'''
+
+
+def reference_base(*, allow_bus_labels=True):
+    """Keep the installed validator byte-identical in earlier kits."""
+    pattern = ''
+    invalid_label = 'not isinstance(label, str) or not identifier.fullmatch(label) or label in seen'
+    if allow_bus_labels:
+        pattern = r"    bus_bit = re.compile(r'[A-Za-z_$][A-Za-z0-9_$/]*\[[0-9]+\]')" + '\n'
+        invalid_label = """(not isinstance(label, str) or label in seen or
+                    not (identifier.fullmatch(label) or
+                         spec['schema_version'] == 2 and bus_bit.fullmatch(label)))"""
+    return _REFERENCE_TEMPLATE.replace('__BUS_BIT_PATTERN__', pattern).replace('__INVALID_LABEL__', invalid_label)
+
+
+REFERENCE_BASE = reference_base()
+
+
+def physical_lines(text):
+    """Split SPICE cards on LF or CRLF and reject other line separators."""
+    text = text.replace('\r\n', '\n')
+    if re.search(r'[\r\f\v\x1c-\x1e\u0085\u2028\u2029]', text):
+        raise ValueError('INVALID_NETLIST_LINE_SEPARATOR')
+    return text.split('\n')
+
+
+def logical_lines(text):
+    cards = []
+    for raw in physical_lines(text):
+        line = raw.strip()
+        if not line or line.startswith(('*', '//', ';', '$')):
+            continue
+        if line.startswith('+'):
+            if not cards:
+                raise ValueError('ORPHAN_CONTINUATION')
+            cards[-1].append(line[1:].strip())
+        else:
+            cards.append([line])
+    lines = []
+    for parts in cards:
+        # A quoted field may span physical lines, but a comment ends at the
+        # physical newline. Keep newlines until quotes and comments are read.
+        uncommented = INLINE_COMMENT.sub(r'\1', '\n'.join(parts))
+        lines.append(' '.join(part for line in uncommented.split('\n') if (part := line.strip())))
+    return lines
+
+
+def card_words(line):
+    if re.match(r'[mx]|\.subckt\b', line, re.I):
+        return re.findall(r'''"[^"]*"|'[^']*'|[^\s(),=]+=\S+|[^\s(),]+''', line)
+    return re.findall(r'''"[^"]*"|'[^']*'|\S+''', line)
 
 
 def reference_kit_version(root=ROOT, *, kit=None):
@@ -37,6 +196,8 @@ def reference_kit_version(root=ROOT, *, kit=None):
 
 def contracts(root=ROOT):
     """MOS interfaces come directly from device contracts."""
+    from generators.klayout import lvs
+
     directory = Path(root)/'devices'
     tech = Path(root)/'tech'
     selected = release.kit_version(tech)
@@ -75,9 +236,20 @@ def instance_name(word):
     return name if IDENT.fullmatch(name) else word
 
 
-def reject_library_definition(words, guarded):
-    """Selectors may be ignored; library contents cannot become user hierarchy."""
+def subcircuit_call(words):
+    """Return the parameter boundary and positional target of an X card."""
+    split = next((i for i, word in enumerate(words) if '=' in word), len(words))
+    return split, words[split-1].lower() if split >= 2 else None
+
+
+def reject_library_card(words, guarded):
+    """Reject library definitions and selector diagnostics before ignoring cards."""
     tag = words[0].lower()
+    if tag == '.include' and len(words) > 1:
+        target = words[1].strip('"\'')
+        for diagnostic in ('ZPDK45 selector conflict:', 'ZPDK45 unsupported mixed Vt section'):
+            if target == diagnostic or target.startswith(diagnostic + ' '):
+                raise ValueError(diagnostic)
     if (tag in ('.model', '.endl') or
             tag == '.lib' and len(words) == 2 or
             tag == '.subckt' and len(words) > 1 and words[1].lower() in guarded):
@@ -136,9 +308,11 @@ def number(text):
 
 
 def namespace(root=ROOT):
+    from generators.klayout import lvs
+
     helper = lvs.REFERENCE_HELPER
     if Path(root) != ROOT and (Path(root)/'tech').is_dir():
-        helper = lvs.reference_helper(lvs.load_tech(Path(root)/'tech'))
+        helper = lvs.reference_helper(lvs.load_tech(Path(root)/'tech'), allow_bus_labels=True)
     ns = {'__name__': 'netlist_reference_validation'}
     exec(compile(helper.replace('__EXPECTED_TOOLS__', '{}'), 'zpdk45_reference.py', 'exec'), ns)
     return ns
@@ -151,8 +325,7 @@ def passive(words, contracts):
     identity in the flat reference (for example XRES becomes RES). Keep the
     prefix for numeric names such as X1 to satisfy the schema's identifier rule.
     """
-    first_parameter = next((i for i, word in enumerate(words) if '=' in word), len(words))
-    kind = words[first_parameter-1].lower()
+    first_parameter, kind = subcircuit_call(words)
     if kind not in contracts:
         raise ValueError('NOT_SUPPORTED_ELEMENT_OR_HIERARCHY')
     contract = contracts[kind]
@@ -196,33 +369,25 @@ def parse(text, cell, root=ROOT, *, kit=None):
     mos_names = {c['name'] for c in mos_contracts.values()}
     passives = {name: c for name, c in validator['MOS_SPEC']['devices'].items()
                 if name not in mos_names}
-    lines = []
-    for raw in text.splitlines():
-        line = raw.strip()
-        if not line or line.startswith('*'):
-            continue
-        if line.startswith('+'):
-            if not lines:
-                raise ValueError('ORPHAN_CONTINUATION')
-            lines[-1] += ' ' + line[1:].strip()
-        else:
-            lines.append(line)
     active = False
     found = False
     ended = False
     devices, ignored = [], []
+    # SPICE spelling of each X-derived device, whose short name may collide.
+    wrapped = {}
     # Keep the first spelling and discovery order with a case-insensitive key.
     nets = {}
     names = set()
-    for line in lines:
-        words = re.findall(r'''"[^"]*"|'[^']*'|\S+''', line)
+    for line in logical_lines(text):
+        words = card_words(line)
         tag = words[0].lower()
-        reject_library_definition(words, guarded)
+        reject_library_card(words, guarded)
         if tag == '.subckt':
             if found or len(words) < 3 or words[1].lower() != cell.lower():
                 raise ValueError('EXPECTED_ONE_SELECTED_SUBCKT')
             cell = words[1]
             ports = words[2:]
+            port_keys = {p.lower() for p in ports}
             nets = {p.lower(): p for p in ports}
             if len(nets) != len(ports):
                 raise ValueError('DUPLICATE_PORT')
@@ -245,9 +410,10 @@ def parse(text, cell, root=ROOT, *, kit=None):
         if tag.startswith('.'):
             raise ValueError('UNSUPPORTED_DOT_CARD')
         guarded_mos = False
+        spelling = words[0]
         if tag.startswith('x'):
-            split = next((i for i, word in enumerate(words) if '=' in word), len(words))
-            contract = guarded.get(words[split-1].lower())
+            split, target = subcircuit_call(words)
+            contract = guarded.get(target)
             if contract is not None:
                 if split-2 != len(contract['terminals']):
                     raise ValueError('WRONG_NODE_COUNT: '+contract['name'])
@@ -259,8 +425,11 @@ def parse(text, cell, root=ROOT, *, kit=None):
             if tag in names:
                 raise ValueError('DUPLICATE_INSTANCE')
             names.add(tag)
+            if 'gnd' not in port_keys and any(net.lower() == 'gnd' for net in nodes):
+                raise ValueError('IMPLICIT_SUBCKT_GND')
             connections = [nets.setdefault(net.lower(), net) for net in nodes]
             instance['terminals'] = dict(zip(terminals, connections))
+            wrapped[len(devices)] = spelling
             devices.append(instance)
             continue
         if not tag.startswith('m') and not guarded_mos:
@@ -324,12 +493,26 @@ def parse(text, cell, root=ROOT, *, kit=None):
                 supplied[key] = Decimal(exact.numerator)/Decimal(exact.denominator)
             if Fraction(supplied[key]) != exact:
                 raise ValueError('NOT_DBU: '+key)
+        if 'gnd' not in port_keys and any(net.lower() == 'gnd' for net in words[1:5]):
+            raise ValueError('IMPLICIT_SUBCKT_GND')
         connections = [nets.setdefault(net.lower(), net) for net in words[1:5]]
+        if guarded_mos:
+            wrapped[len(devices)] = spelling
         devices.append(dict(name=words[0], device=contract['name'],
                             terminals=dict(zip((t['name'] for t in contract['terminals']), connections)),
                             parameters=supplied))
     if not found or not ended or active:
         raise ValueError('MISSING_SUBCKT_OR_ENDS' if found else TOP_LEVEL_HINT)
+    # An X card drops its prefix (XRES -> RES) unless that name collides, with
+    # case folded, with another device (M1 and XM1): then the SPICE spelling stays.
+    while True:
+        counts = Counter(device['name'].lower() for device in devices)
+        clashes = [index for index in wrapped
+                   if counts[devices[index]['name'].lower()] > 1 and devices[index]['name'] != wrapped[index]]
+        if not clashes:
+            break
+        for index in clashes:
+            devices[index]['name'] = wrapped[index]
     spec = dict(schema_version=2, circuit=cell, expected_nets=[[n] for n in nets.values()], devices=devices)
     # Use the existing strict validator, preserving Decimal JSON numbers.
     with tempfile.TemporaryDirectory(prefix='zpdk45-netlist-') as directory:
@@ -351,7 +534,8 @@ def dumps(value):
 
 
 def load(path, cell):
-    return parse(Path(path).read_text(), cell)
+    with Path(path).open(encoding='utf-8', newline='') as stream:
+        return parse(stream.read(), cell)
 
 
 def hierarchy_name(path, name):
@@ -367,23 +551,12 @@ def hierarchy_name(path, name):
 def subcircuits(text, root=ROOT, *, kit=None):
     """Read definitions without opening external cards or model libraries."""
     guarded = guarded_contracts(root)
-    lines = []
-    for raw in text.splitlines():
-        line = raw.strip()
-        if not line or line.startswith('*'):
-            continue
-        if line.startswith('+'):
-            if not lines:
-                raise ValueError('ORPHAN_CONTINUATION')
-            lines[-1] += ' ' + line[1:].strip()
-        else:
-            lines.append(line)
     definitions, ignored = {}, []
     active = None
-    for line in lines:
-        words = re.findall(r'''"[^"]*"|'[^']*'|\S+''', line)
+    for line in logical_lines(text):
+        words = card_words(line)
         tag = words[0].lower()
-        reject_library_definition(words, guarded)
+        reject_library_card(words, guarded)
         if tag == '.subckt':
             if active is not None or len(words) < 3 or not IDENT.fullmatch(words[1]):
                 raise ValueError('INVALID_SUBCKT')
@@ -432,11 +605,15 @@ def flatten(text, cell, root=ROOT, *, kit=None):
     guarded = guarded_contracts(root)
     name, top_ports, _ = definitions[cell.lower()]
     top_labels = {p.lower() for p in top_ports}
-    if any(re.fullmatch(r'H[0-9a-f_]+', p, re.I) for p in top_ports):
+    # Each encoded component has at least one full byte. H0 through HF
+    # cannot be scoped labels, while names such as H61 remain reserved.
+    if any(SCOPED_NAME.fullmatch(p) for p in top_ports):
         raise ValueError('TOP_PORT_SCOPED_NAME_COLLISION')
-    def scoped(path, value, prefix=''):
-        label = prefix + hierarchy_name(path, value)
-        if label.lower() in top_labels:
+    # Top-level internal nets keep their first-seen spelling (case-insensitive).
+    top_nets = {label: label for label in top_labels}
+    def scoped(path, value):
+        label = hierarchy_name(path, value)
+        if label.lower() in top_nets:
             raise ValueError('TOP_PORT_SCOPED_NAME_COLLISION')
         return label
     output = []
@@ -451,8 +628,14 @@ def flatten(text, cell, root=ROOT, *, kit=None):
         def node(value):
             if value == '0':
                 raise ValueError('UNSUPPORTED_SPICE_GROUND')
+            if value.lower() == 'gnd' and 'gnd' not in bindings:
+                raise ValueError('IMPLICIT_SUBCKT_GND')
             if value.lower() in bindings:
                 return bindings[value.lower()]
+            if not path:
+                if SCOPED_NAME.fullmatch(value):
+                    raise ValueError('TOP_PORT_SCOPED_NAME_COLLISION')
+                return top_nets.setdefault(value.lower(), value)
             return scoped(path, value)
         seen = set()
         for words in body:
@@ -462,10 +645,9 @@ def flatten(text, cell, root=ROOT, *, kit=None):
             seen.add(tag)
             if tag.startswith('x'):
                 instance_name(words[0])
-                split = next((i for i, w in enumerate(words) if '=' in w), len(words))
-                if split < 2:
+                split, target = subcircuit_call(words)
+                if target is None:
                     raise ValueError('MALFORMED_INSTANCE')
-                target = words[split-1].lower()
                 if target in definitions:
                     if target in passive_names:
                         raise ValueError('LIBRARY_DEFINITION_NOT_SUPPORTED')
@@ -478,12 +660,12 @@ def flatten(text, cell, root=ROOT, *, kit=None):
                     continue
                 if target not in passive_names and target not in guarded and target != 'var_nmos':
                     raise ValueError('NOT_SUPPORTED_ELEMENT_OR_HIERARCHY: MISSING_SUBCKT')
-                output.append(' '.join([scoped(path, tag, 'X'),
+                output.append(' '.join(['X' + hierarchy_name(path, tag),
                                         *map(node, words[1:split-1]), *words[split-1:]]))
             elif tag.startswith('m'):
                 if len(words) < 6:
                     raise ValueError('MALFORMED_MOS')
-                output.append(' '.join([scoped(path, tag, 'M'),
+                output.append(' '.join(['M' + hierarchy_name(path, tag),
                                         *map(node, words[1:5]), *words[5:]]))
             else:
                 raise ValueError('NOT_SUPPORTED_ELEMENT_OR_HIERARCHY')
@@ -494,10 +676,12 @@ def flatten(text, cell, root=ROOT, *, kit=None):
 def parse_hierarchical(text, cell, root=ROOT, *, kit=None):
     """Add hierarchy while preserving byte-equal results for flat callers."""
     # The legacy route retains every flat error token and ignored-card order.
-    headers = re.findall(r'^\s*\.subckt\s+(\S+)', text, re.I | re.M)
-    calls = re.findall(r'^\s*[xX]\S*\s+([^\n]+)', text, re.M)
+    cards = [card_words(line) for line in logical_lines(text)]
+    headers = [words[1].lower() for words in cards
+               if len(words) > 1 and words[0].lower() == '.subckt']
     if len(headers) <= 1 and not any(
-            call.split()[-1].lower() in {h.lower() for h in headers} for call in calls):
+            subcircuit_call(words)[1] in headers
+            for words in cards if words[0].lower().startswith('x')):
         return parse(text, cell, root, kit=kit)
     flat, ignored = flatten(text, cell, root, kit=kit)
     spec, _ = parse(flat, cell, root, kit=kit)
@@ -505,4 +689,5 @@ def parse_hierarchical(text, cell, root=ROOT, *, kit=None):
 
 
 def load_hierarchical(path, cell):
-    return parse_hierarchical(Path(path).read_text(), cell)
+    with Path(path).open(encoding='utf-8', newline='') as stream:
+        return parse_hierarchical(stream.read(), cell)

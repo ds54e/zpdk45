@@ -328,15 +328,13 @@ def compact_characterization(work, expected, lock):
 
 def compact_observations(bidir):
     slew, load = lib.SMOKE_GRID
-    outside = ((slew[0] // 2, load[0]), (slew[-1] * 2, load[-1]),
-               (slew[0], load[0] // 2), (slew[-1], load[-1] * 2))
+    outside = ((slew[0] // 2, load[0]), (slew[-1] * 2, load[-1]), (slew[0], load[0] // 2), (slew[-1], load[-1] * 2))
     extracted = dict(grid=[], held_out=[])
     refused = []
     for index, (cell, source, target, kind, _, _) in enumerate(lib.ARCS):
         for metric in lib.METRICS:
             key = ['tt', cell, source, target, kind, metric]
-            extracted['grid'].extend([*key, x, y, compact_timing(index, metric, x, y)]
-                                     for x, y in product(slew, load))
+            extracted['grid'].extend([*key, x, y, compact_timing(index, metric, x, y)] for x, y in product(slew, load))
             extracted['held_out'].append([*key, *COMPACT_PROBE, compact_timing(index, metric, *COMPACT_PROBE)])
             refused.extend([*key, *point, True] for point in outside)
     sta = dict(extracted, outside=refused, bidir={'tt': {BIDIR: bidir}})

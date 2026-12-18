@@ -205,6 +205,7 @@ def atomic_publish_dir(parent_fd, staged_name, out_name):
 
 @contextmanager
 def _open_directory(path):
+    path = path.absolute()
     fd = os.open(path.anchor, SEARCH_FLAGS)
     try:
         for name in path.parts[1:-1]:
@@ -843,7 +844,9 @@ def strict_io_ast_audit(paths):
                         kw.arg == 'check' and isinstance(kw.value, ast.Constant) and kw.value.value is True
                         for kw in node.keywords) and not _checks_run_result(node, parents, resolve):
                     message = 'inspect the returncode of subprocess.run or pass check=True'
-            elif isinstance(node, ast.ExceptHandler) and all(isinstance(item, ast.Pass) for item in node.body):
+            elif isinstance(node, ast.ExceptHandler) and all(
+                    isinstance(item, ast.Pass) or isinstance(item, ast.Expr) and isinstance(item.value, ast.Constant)
+                    for item in node.body):
                 if node.type is None or any(
                         isinstance(part, ast.Name) and part.id in ('Exception', 'BaseException')
                         or isinstance(part, ast.Attribute) and part.attr in ('Exception', 'BaseException')

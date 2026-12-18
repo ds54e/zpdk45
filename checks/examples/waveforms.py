@@ -65,9 +65,19 @@ def crossing(x0, x1, y0, y1, level):
 
 
 def edges(rows, column, rising, level=.5):
-    return [crossing(a[0], b[0], a[column], b[column], level)
-            for a, b in zip(rows, rows[1:])
-            if (a[column] < level <= b[column] if rising else a[column] > level >= b[column])]
+    times = []
+    previous = first_at_level = None
+    for row in rows:
+        if row[column] == level:
+            if first_at_level is None:
+                first_at_level = row[0]
+            continue
+        if previous is not None and (previous[column] < level < row[column] if rising
+                                     else row[column] < level < previous[column]):
+            times.append(first_at_level if first_at_level is not None else
+                         crossing(previous[0], row[0], previous[column], row[column], level))
+        previous, first_at_level = row, None
+    return times
 
 
 def _check_inverter_stimulus(rows):
@@ -120,6 +130,7 @@ def compare_ramp(rows, meta):
     threshold = vdd/2
     rising, falling = [], []
     input_crossing = trip_diff = None
+    touched_from_high = False
     for a, b in zip(rows, rows[1:]):
         diff_a, diff_b = a[1]-a[2], b[1]-b[2]
         if diff_a < 0 <= diff_b:
@@ -130,13 +141,15 @@ def compare_ramp(rows, meta):
             trip_diff = crossing(diff_a, diff_b, a[3], b[3], threshold)
         elif b[3] < threshold <= a[3]:
             falling.append(crossing(a[0], b[0], a[3], b[3], threshold))
+        elif a[3] > threshold == b[3]:
+            touched_from_high = True
     if input_crossing is None:
         raise ValueError('comparator_inputs_did_not_cross')
     low = [r[3] for r in rows if r[0] <= meta['ramp_start_s']]
     settled_high_s = (meta['ramp_end_s'] + meta['stop_s'])/2
     high = [r[3] for r in rows if r[0] >= settled_high_s]
     failed = comparator_rails(low, high, meta)
-    clean = len(rising) == 1 and not falling
+    clean = len(rising) == 1 and not falling and not touched_from_high
     if not clean or not meta['ramp_start_s'] < rising[0] < meta['ramp_end_s']:
         failed.append('comparator_transition')
     if clean and abs(trip_diff) > meta['offset_limit_v']:

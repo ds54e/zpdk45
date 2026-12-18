@@ -61,8 +61,9 @@ def synthesize(packets):
         if time:
             point = (time, max(0., current))
             # Decimal readback in ngspice can collapse times a few binary64
-            # steps apart. Keep the last knot, including the final return to zero.
-            if len(points) > 1 and time - points[-1][0] <= 8 * math.ulp(time):
+            # steps apart. Keep the last knot unless it would erase the start of a ramp.
+            if (len(points) > 1 and time - points[-1][0] <= 8 * math.ulp(time)
+                    and (points[-1][1] != 0. or point[1] == 0.)):
                 points[-1] = point
             else:
                 points.append(point)

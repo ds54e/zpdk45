@@ -142,6 +142,16 @@ See the [5.0 release notes](../release-notes.md#50) and the
 '''
 
 [[blocks]]
+when = "release_60"
+text = '''
+
+If the version field reads `6.0`, the kit includes all six commands listed
+in the [release 6.0 notes](../release-notes.md#60). Run
+`make kit-version VERSION=6.0` and then `make pdk` to build this release.
+Run `"$PDK_ROOT/$PDK/bin/zprobe" --help` to list the installed commands.
+'''
+
+[[blocks]]
 when = "release_55"
 text = '''
 

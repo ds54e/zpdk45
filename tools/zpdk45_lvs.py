@@ -33,8 +33,8 @@ consistent whole-net renames, equivalent terminal swaps and exchanges of
 unlabeled branches that preserve all top connections and device parameters
 cannot be detected.
 
-Across the whole top, more than 100 identical transistors in parallel on the
-same four nets give OUT_OF_RANGE: M (exit 2) in the mixed CDL reference.
+Starting with kit 6.0, the M limit applies to each input MOS instance.
+Earlier kits also apply the limit to the sum of identical parallel devices.
 Comparing the inverter example took about four seconds with the pinned tools.
 Use --timeout SECONDS to limit each tool invocation. A KLayout timeout gives
 "KLayout application could not run" (exit 2).
@@ -57,6 +57,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from env.python_requirement import require_python
 require_python()
 
+import gzip
 import json
 import os
 import re
@@ -71,6 +72,48 @@ from generators.klayout.manifest import check_version, validate_manifest, execut
 
 
 INVALID_LVS_SOURCE = 'invalid technology, manifest, reference or generated LVS source'
+POLYRES_NOTICE = ('Notice: Legacy polyres mask LVS matches only 2-terminal res_poly. '
+                  'It cannot distinguish the sheet resistance of 3-terminal res_poly_hr '
+                  'or validate its SUB terminal.')
+
+
+def warn_polyres_schematic(text):
+    """Recognize the target of an X card without accepting it for comparison."""
+    if 'res_poly_hr' not in text.lower():
+        return
+    parser = netlist_parser()
+    try:
+        lines = parser.logical_lines(text)
+    except ValueError:
+        return  # The reference reader reports the syntax error.
+    for line in lines:
+        if line[0].lower() != 'x':
+            continue
+        words = parser.card_words(line)
+        end = next((i for i, word in enumerate(words) if '=' in word or word.lower() == 'params:'),
+                   len(words))
+        if end > 1 and words[end-1].lower() == 'res_poly_hr':
+            print(POLYRES_NOTICE, file=sys.stderr)
+            return
+
+
+def warn_extracted_polyres(report):
+    """Look for a placed resistor in the layout half of the native database."""
+    try:
+        with report.open('rb') as raw:
+            compressed = raw.peek(2).startswith(b'\x1f\x8b')
+            with (gzip.GzipFile(fileobj=raw) if compressed else raw) as stream:
+                if stream.readline().rstrip() != b'#%lvsdb-klayout':
+                    return
+                for line in stream:
+                    if line.startswith(b'reference('):
+                        break
+                    if line.startswith(b'  device(') and re.match(
+                            rb"  device\([0-9]+ (?:res_poly|'res_poly')(?=\s|\))", line):
+                        print(POLYRES_NOTICE, file=sys.stderr)
+                        break
+    except (OSError, EOFError):
+        return  # The comparison verdict does not depend on this diagnostic.
 
 
 @contextmanager
@@ -140,6 +183,15 @@ def selected_kit():
     return (Path(parent)/name).absolute()
 
 
+def comparison_kit(kit):
+    """Keep legacy checkout comparisons and honor the selected release for 6.0."""
+    if kit is not None and (kit/'tech/kit.json').is_file():
+        release = generator().release
+        if max(release.kit_version(kit/'tech'), release.kit_version(ROOT/'tech')) >= (6, 0):
+            return kit
+    return None
+
+
 def deck(cache, tech=ROOT / 'tech', *, routed=False):
     """Audit every generated source, including the reference helper identity."""
     lvs = generator()
@@ -163,11 +215,11 @@ def deck(cache, tech=ROOT / 'tech', *, routed=False):
     return target / 'zpdk45_lvs.rb'
 
 
-def reference(path):
+def reference(path, *, kit=None):
     """Use the generated helper's stdlib-only parser before running any tool."""
-    helper = generator().REFERENCE_HELPER.replace('__EXPECTED_TOOLS__', '{}')
-    namespace = {'__name__': 'zpdk45_reference_validation'}
-    exec(compile(helper, 'zpdk45_reference.py', 'exec'), namespace)
+    root = kit or ROOT
+    with technology_diagnostic(root):
+        namespace = netlist_parser().namespace(root)
     try:
         return namespace['load_reference'](path)
     except json.JSONDecodeError:
@@ -176,6 +228,12 @@ def reference(path):
         # Fixed schema tokens expose no reference text or private paths.
         if str(error) in ('OUT_OF_RANGE: M', 'NOT_INTEGER: M', 'UNKNOWN_PARAMETER'):
             raise CLIError(str(error)) from None
+        if str(error) == 'UNKNOWN_DEVICE':
+            # The strict reader parsed the JSON before rejecting the device.
+            spec = json.loads(Path(path).read_text())
+            if any(isinstance(row, dict) and row.get('device') == 'res_poly_hr'
+                   for row in spec['devices']):
+                print(POLYRES_NOTICE, file=sys.stderr)
         raise CLIError('Invalid reference schema, circuit, empty net or duplicate/invalid label') from None
 
 
@@ -267,7 +325,7 @@ def run(layout, source, report, application, public=None, *, kit=None, routed_in
         raise CLIError('Layout is missing or is not a file')
     if any(report_aliases_input(report, path) for path in (layout, source, routed_input) if path is not None):
         raise CLIError('Report must differ from layout and reference')
-    reference(source)
+    reference(source, kit=comparison_kit(kit))
     if not application or application == 'wheel':
         raise CLIError('Set TOOLS_PREFIX or specify --klayout')
     app = Path(application).expanduser()
@@ -311,6 +369,7 @@ def run(layout, source, report, application, public=None, *, kit=None, routed_in
         result = lvs_invoke('LVS KLayout device extraction', command, timeout)
     if not report.is_file() or not report.stat().st_size:
         raise CLIError('KLayout did not write a nonempty fresh report')
+    warn_extracted_polyres(report)
     code = outcome(result.stdout, mixed=public is not None or routed_input is not None)
     print(lvs_message('match' if code == 0 else 'mismatch'))
     return code
@@ -320,12 +379,23 @@ def lvs_message(status):
     return f'LVS: {status} (connectivity and drawn device parameters)'
 
 
+def _read_netlist_text(path):
+    """Preserve physical line endings for the netlist parser."""
+    try:
+        with Path(path).open(encoding='utf-8', newline='') as stream:
+            return stream.read()
+    except (OSError, UnicodeDecodeError):
+        raise CLIError(INVALID_LVS_SOURCE) from None
+
+
 def parse_netlist(netlist, cell, kit):
     netlist_ref = netlist_parser()
+    root = comparison_kit(kit) or ROOT
     try:
-        text = Path(netlist).read_text()
-        with technology_diagnostic(ROOT):
-            spec, ignored = netlist_ref.parse_hierarchical(text, cell, kit=kit)
+        text = _read_netlist_text(netlist)
+        with technology_diagnostic(root):
+            warn_polyres_schematic(text)
+            spec, ignored = netlist_ref.parse_hierarchical(text, cell, root, kit=kit)
     except ValueError as error:
         raise CLIError(str(error)) from None
     for line in ignored:
@@ -335,14 +405,14 @@ def parse_netlist(netlist, cell, kit):
 
 
 def lvs_batch_setup(work, tools, *, kit, timeout):
-    # Plain-netlist LVS uses the default extraction deck and reference helper.
-    script = deck(work)
+    selected = comparison_kit(kit)
+    script = deck(work, selected/'tech') if selected is not None else deck(work)
     helper = script.with_name('zpdk45_reference.py')
 
     def prepare(entry, case):
         source, native = case/'reference.json', case/'reference.native'
         source.write_text(parse_netlist(entry['netlist'], entry['cell'], kit))
-        reference(source)
+        reference(source, kit=selected)
         prepare_reference(helper, source, native, tools, timeout=timeout)
         return native
 
@@ -351,6 +421,7 @@ def lvs_batch_setup(work, tools, *, kit, timeout):
             raise CLIError('KLayout application failed')
         if not report.is_file() or not report.stat().st_size:
             raise CLIError('KLayout did not write a nonempty fresh report')
+        warn_extracted_polyres(report)
         code = outcome(stdout)
         return code, 'mismatch' if code else 'match'
 
@@ -391,6 +462,16 @@ def _extraction_nodes(text):
     return group()
 
 
+def spice_mos(name, nodes, model, values, exact_nm, maximum):
+    """Serialize a parallel count as contract-sized MOS instances."""
+    w, length = exact_nm(values['W']*values['NF']), exact_nm(values['L'])
+    fields = (*nodes, model, 'W='+w+'n', 'L='+length+'n', 'NF='+str(values['NF']))
+    multiplicity = int(values['M'])
+    for offset in range(0, multiplicity, maximum):
+        instance = name if offset == 0 else f'{name}_{offset}'
+        yield ' '.join((instance, *fields, 'M='+str(min(maximum, multiplicity-offset))))
+
+
 def extracted_spice(path, cell, *, kit=None, include_io=False):
     """Write only layout-side MOS, retaining DBU lengths, NF, M and terminal roles.
 
@@ -414,7 +495,9 @@ def extracted_spice(path, cell, *, kit=None, include_io=False):
         raise ValueError('EXTRACTION_TOP_DIFFERS')
     lvs = generator()
     with technology_diagnostic(root):
-        spec = lvs.mos_specification(lvs.load_tech(root/'tech'), include_io=include_io)
+        tech = lvs.load_tech(root/'tech')
+        spec = lvs.mos_specification(tech, include_io=include_io)
+    per_instance_m = tech['kit_version'] >= (6, 0)
     unit, = one(layout, 'unit')
     if not re.fullmatch(r'[0-9]+(?:\.[0-9]+)?', unit) or Fraction(unit)*1000 != Fraction(spec['dbu_nm']):
         raise ValueError('EXTRACTION_DBU_DIFFERS')
@@ -456,6 +539,7 @@ def extracted_spice(path, cell, *, kit=None, include_io=False):
     for name, contract in supported.items():
         declarations.append('.model '+name+' '+('nmos' if contract['well']=='pwell' else 'pmos'))
     lines = ['* Written from the layout side of a KLayout LVS database', '.subckt '+cell+' '+' '.join(pins)]
+    header_lines = len(lines)
     seen = set()
     devices = rows(circuit, 'device')
     if not devices:
@@ -495,21 +579,22 @@ def extracted_spice(path, cell, *, kit=None, include_io=False):
         values = {key: Fraction(value) for key, value in params}
         for key, value in values.items():
             bounds = contract['parameters'][key]
+            merged_m = per_instance_m and key == 'M' and 'body_tap' not in contract
             if (value.denominator != 1 or value % bounds['grid'] or
-                    not bounds['min'] <= value <= bounds['max'] or
+                    value < bounds['min'] or (not merged_m and value > bounds['max']) or
                     ('values' in bounds and value not in bounds['values'])):
                 if 'body_tap' in contract and key in ('NF', 'M'):
                     raise ValueError('EXTRACTION_PARAMETER_RANGE: '+key)
                 raise ValueError('EXTRACTION_PARAMETER_RANGE')
         terminal_nets = {k:nets[v] for k,v in terminals}
-        lines.append(' '.join(['M'+identifier, *(terminal_nets[t] for t in contract['terminals']), model,
-            'W='+exact_nm(values['W']*values['NF'])+'n', 'L='+exact_nm(values['L'])+'n',
-            'NF='+str(values['NF']), 'M='+str(values['M'])]))
+        lines.extend(spice_mos('M'+identifier, (terminal_nets[t] for t in contract['terminals']),
+                              model, values, exact_nm, contract['parameters']['M']['max']))
+    written = len(lines) - header_lines
     lines += ['.ends '+cell, '']
     body = '\n'.join(lines)
     with technology_diagnostic(root):
         parsed, _ = netlist_ref.parse(body, cell, root)
-    if len(parsed['devices']) != len(devices):
+    if len(parsed['devices']) != written:
         raise ValueError('EXTRACTION_WRITER_COUNT')
     return '\n'.join(declarations)+'\n'+body
 
@@ -535,49 +620,11 @@ def scalar_port_map(reference_ports, layout_ports):
 
 
 def routed_reference(verilog, cell_cdls, cell):
-    """Scalarize structural Verilog vectors before the unchanged CDL builder.
+    """Build the routed CDL using the same parser and supply rules as plain CDL."""
+    from generators.klayout.cdl_builder import build_with_port_map
 
-    Names are injective hexadecimal encodings of complete bit names. Vector
-    direction and index are retained. The original builder still checks every
-    declaration, alias, instance, CDL terminal and device range.
-    """
-    from generators.klayout.cdl_builder import build, NAME
-    text = re.sub(r'/\*.*?\*/|//[^\n]*', '', verilog, flags=re.S)
-    text = re.sub(r'\\(\S+)\s', r'\1 ', text)
-    module = re.fullmatch(r'\s*module\s+'+re.escape(cell)+r'\s*\((.*?)\)\s*;(.*?)\bendmodule\s*',text,re.S)
-    if not module:
-        raise ValueError('EXPECTED_ONE_STRUCTURAL_MODULE')
-    vectors = {}
-    pattern = r'\b(input|output|inout|wire)\s+(?:wire\s+)?\[\s*(\d+)\s*:\s*(\d+)\s*\]\s*([^;]+);'
-    for declaration in re.finditer(pattern,module[2]):
-        high, low = int(declaration[2]), int(declaration[3])
-        if abs(high-low) > 100000:
-            raise ValueError('VECTOR_TOO_LARGE')
-        for name in map(str.strip,declaration[4].split(',')):
-            if not re.fullmatch(r'[A-Za-z_$][A-Za-z0-9_$/]*',name):
-                raise ValueError('INVALID_VECTOR_NAME')
-            bits = [f'{name}[{i}]' for i in range(high,low+(1 if low>=high else -1),1 if low>=high else -1)]
-            if name in vectors and vectors[name] != bits:
-                raise ValueError('CONFLICTING_DECLARATION')
-            vectors[name] = bits
-    header = [p.strip() for p in module[1].split(',')]
-    ports = [bit for name in header for bit in vectors.get(name,[name])]
-    ports += [p for p in ('VDD','VSS') if p not in ports]
-    mapping = scalar_port_map(ports,ports)
-    all_bits = [bit for bits in vectors.values() for bit in bits]
-    all_mapping = scalar_port_map(all_bits,all_bits) if all_bits else {}
-    identifiers = set(re.findall(NAME,text))
-    if any(value in identifiers for value in all_mapping.values()):
-        raise ValueError('SCALAR_PORT_COLLISION')
-    def declaration(match):
-        names = [n.strip() for n in match[4].split(',')]
-        return match[1]+' '+', '.join(all_mapping[b] for n in names for b in vectors[n])+';'
-    body = re.sub(pattern,declaration,module[2])
-    # Replace whole bit tokens, never substrings of another identifier.
-    body = re.sub(NAME,lambda m:all_mapping.get(m[0],m[0]),body)
-    scalar_header = [all_mapping.get(bit,bit) for name in header for bit in vectors.get(name,[name])]
-    normalized = 'module '+cell+' ('+', '.join(scalar_header)+');\n'+body+'\nendmodule\n'
-    return build(normalized,cell_cdls,cell), mapping
+    return build_with_port_map(verilog, cell_cdls, cell,
+                               scalarize=lambda names: scalar_port_map(names, names))
 
 
 # The reader body is the validated implementation; the check harness
@@ -603,6 +650,12 @@ def read_netgen_report(raw, cell, *, native=False, expect_ordered=False):
     if text.count(marker)!=1 or summaries != 1:
         raise ValueError('MISSING_OR_AMBIGUOUS_COMPARISON')
     prefix,final=text.split(marker)
+    # The final record must begin its own line, never trail other text.
+    if prefix and not prefix.endswith('\n'):
+        raise ValueError('MISSING_OR_AMBIGUOUS_COMPARISON')
+    # Every line that carries a record label is validated; a malformed line is
+    # never skipped just because it fails the exact record syntax.
+    labelled = lambda label: [ln for ln in prefix.split('\n') if re.search(label, ln)]
     if ordered_comparison:
         circuit_pair = r'^Circuit 1: (\S+)[ \t]*\|Circuit 2: (\S+)[ \t\r]*$'
         headings = (r'^((?:NET mismatches: Class fragments follow \(with fanout counts\):|'
@@ -620,7 +673,11 @@ def read_netgen_report(raw, cell, *, native=False, expect_ordered=False):
         pairs = re.findall(circuit_pair, prefix, re.M)
         if not pairs or any(pair != (cell, cell) for pair in pairs):
             raise ValueError('COMPARISON_TOP_DIFFERS')
-    lines=re.findall(r'^Number of devices:.*$',prefix,re.M)
+        for title in labelled(r'Circuit\s*[12]\s*:'):
+            title_match = re.fullmatch(circuit_pair, title)
+            if not title_match or title_match.groups() != (cell, cell):
+                raise ValueError('COMPARISON_TOP_DIFFERS')
+    lines=labelled(r'(?i:Number\s+of\s+devices)')
     counts=re.findall(r'^Number of devices: (\d+)( \*\*Mismatch\*\*)?[ \t\r]*'
                       r'\|Number of devices: (\d+)( \*\*Mismatch\*\*)?[ \t\r]*$',prefix,re.M)
     if len(lines)!=1 or len(counts)!=1:
@@ -632,23 +689,80 @@ def read_netgen_report(raw, cell, *, native=False, expect_ordered=False):
     if not left or not right:
         raise ValueError('EMPTY_COMPARISON')
     if final=='Circuits match uniquely.\n.\n':
-        unique_or_ordered = prefix.count('Netlists match uniquely.\n') == 1
-        errors = r'property errors|do not match|failed pin|mismatches|\*\*Mismatch\*\*'
-        if ordered_comparison:
-            intermediate = re.findall(r'^Netlists match .*$', prefix, re.M)
-            unique_or_ordered = len(intermediate) == 1 and re.fullmatch(
-                r'Netlists match (?:uniquely|with 1 symmetry|with (?:[2-9]|[1-9][0-9]+) symmetries)\.',
-                intermediate[0],
-            )
-        equivalence = f'Device classes {cell} and {cell} are equivalent.\n'
-        # Exclude the validated titles, exact equivalence line, and disconnected-node cell fields.
-        diagnostics = re.sub(circuit_pair, '', prefix, flags=re.M)
-        diagnostics = re.sub('^' + re.escape(equivalence), '', diagnostics, flags=re.M)
+        # Netgen states a unique match, or a plural symmetry count for interchangeable
+        # internal nets. Exactly one such statement may appear, never both.
+        # Every line naming a netlist match is a candidate and must be that one statement.
+        statements = labelled(r'(?i:Netlists\s+match)')
+        plural = r'with ([2-9]|[1-9][0-9]+) symmetries'
+        singular = r'with 1 symmetry'
+        allowed = r'(?:uniquely|' + singular + '|' + plural + ')'
+        unique_or_ordered = len(statements) == 1 and bool(
+            re.fullmatch(r'Netlists match ' + allowed + r'\.', statements[0]))
+        # The core path treats `1 symmetry` like a plural count; the ordered path keeps its own rule.
+        counted = plural if ordered_comparison else '(?:' + singular + '|' + plural + ')'
+        symmetric = len(statements) == 1 and bool(re.fullmatch(r'Netlists match ' + counted + r'\.', statements[0]))
+        # Sections: the summary, then at most one pin table that has its own title pair.
+        pin_heading = r'^Subcircuit pins:\n'
+        parts = re.split(pin_heading, prefix, flags=re.M)
+        title = re.compile(r'Circuit 1: (\S+)[ \t]*\|Circuit 2: (\S+)[ \t\r]*')
+        pin_lines = parts[1].split('\n') if len(parts) == 2 else []
+        if len(parts) > 2 or len(labelled(r'(?i:Subcircuit\s+pins)')) != len(parts) - 1:
+            raise ValueError('MISSING_OR_AMBIGUOUS_COMPARISON')
+        for index, section in enumerate(parts):
+            titled = [ln for ln in section.split('\n') if re.search(r'Circuit\s*[12]\s*:', ln)]
+            found = title.fullmatch(titled[0]) if len(titled) == 1 else None
+            if not found or found.groups() != (cell, cell) or (index and titled != pin_lines[:1]):
+                raise ValueError('COMPARISON_TOP_DIFFERS')
+        # Native pin-table rows pair two names, never a failure record; names stay data.
+        pin_row = re.compile(r'(\S+)[ \t]*\|(\S+)[ \t\r]*')
+        rule = re.compile(r'-+(?:\|-+)?[ \t\r]*')
+        pin_equivalent, equivalence = 'Cell pin lists are equivalent.', f'Device classes {cell} and {cell} are equivalent.'
+        rows = []
+        for line in pin_lines[1:]:
+            if line == pin_equivalent:
+                break
+            if line and not rule.fullmatch(line):
+                paired = pin_row.fullmatch(line)
+                # Netgen compares pin names case-insensitively; a crossed row is a mismatch.
+                if not paired or paired[1].casefold() != paired[2].casefold():
+                    raise ValueError('CONTRADICTORY_MATCH')
+                rows.append(line)
+        # Every line naming either equivalence must be the exact standalone statement, once.
+        verdicts = labelled(r'(?i:pin\s+lists|device\s+classes)')
+        # Every paired net count that is present must be well formed, equal and positive.
+        net_count = (r'Number of nets: (\d+)( \*\*Mismatch\*\*)?[ \t\r]*'
+                     r'\|Number of nets: (\d+)( \*\*Mismatch\*\*)?[ \t\r]*')
+        net_lines = labelled(r'(?i:Number\s+of\s+nets)')
+        for net_line in net_lines:
+            net_match = re.fullmatch(net_count, net_line)
+            if not net_match or int(net_match[1]) != int(net_match[3]) or not int(net_match[1]):
+                raise ValueError('CONTRADICTORY_MATCH')
+        if (len(net_lines) > 1 or re.search(r'(?i)Number\s+of\s+nets', ''.join(parts[1:])) or
+                sorted(verdicts) != sorted([pin_equivalent, equivalence]) or
+                (pin_lines and not {pin_equivalent, equivalence} <= set(pin_lines)) or
+                (symmetric and (len(net_lines) != 1 or not pin_lines or not rows))):
+            raise ValueError('CONTRADICTORY_MATCH')
+        # Failure records of the pinned Netgen; the multi-word phrases cannot be cell or net names.
+        errors = (r'property errors|do not match|does not match|failed pin|^(?:NET|DEVICE) mismatches:|'
+                  r'\*\*Mismatch\*\*|\*\*\* MISMATCH \*\*\*|port errors|failed matching|no matching |altered to match|'
+                  r'has no property match|has no match|no match in circuit|Mismatch: Circuit|mismatched instances|'
+                  r'no pin, node is|match locally but not globally|subcells failed to match|different length|'
+                  r'cannot match pins|circuit[12](?::| instance)|property type mismatch|pin count mismatch|'
+                  r'list mismatch|circuits? match')
+        # Exclude the validated titles, the exact equivalence lines, pin-table rows and disconnected-node cell fields.
+        diagnostics = '\n'.join([parts[0]] + [ln for ln in pin_lines[1:] if ln not in rows])
+        diagnostics = re.sub(r'^' + title.pattern + '$', '', diagnostics, flags=re.M)
+        diagnostics = re.sub('^(?:' + re.escape(equivalence) + '|' + re.escape(pin_equivalent) + ')$', '', diagnostics, flags=re.M)
+        # Disconnected nodes are plain data, but the same names (case-insensitively) must appear on both sides.
+        disconnected = [sorted(n.casefold() for n in re.findall(
+            r'^Cell ' + re.escape(cell) + rf' \({side}\) disconnected node: (\S+)[ \t\r]*$', diagnostics, re.M))
+            for side in '01']
+        stray = [ln for ln in diagnostics.split('\n') if re.search(r'(?i)disconnected\s+node', ln) and not re.fullmatch(
+            r'Cell ' + re.escape(cell) + r' \([01]\) disconnected node: \S+[ \t\r]*', ln)]
         diagnostics = re.sub(r'^Cell ' + re.escape(cell) + r'(?= \([01]\) disconnected node: )',
                              'Cell', diagnostics, flags=re.M)
-        if (left!=right or not unique_or_ordered or
-                prefix.count('Cell pin lists are equivalent.\n')!=1 or
-                prefix.count(equivalence)!=1 or re.search(errors, diagnostics, re.I)):
+        if (left!=right or not unique_or_ordered or disconnected[0] != disconnected[1] or stray or
+                re.search(errors, diagnostics, re.I | re.M)):
             raise ValueError('CONTRADICTORY_MATCH')
         matched=True
     elif final in ('Top level cell failed pin matching.\n',
@@ -733,14 +847,13 @@ def ordered_spice_devices(spice, cell, kit):
     spec, _ = netlist_ref.parse(body, cell, kit)
     helper = netlist_ref.namespace(kit)
     rows = []
-    for device in spec['devices']:
-        values = helper['canonical_parameters'](device)
+    for device, values in helper['combined_reference_devices'](spec):
         rows.append((device['device'], *(values[key] for key in ('W', 'L', 'NF', 'M')),
                      *(device['terminals'][key] for key in 'DGSB')))
     ports = next(line.split()[2:] for line in body.splitlines() if line.startswith('.subckt '))
     return rows, ports
 
-def scalar_cdl(text, *, preserve_bus_case=False):
+def scalar_cdl(text):
     """Fold continuation cards and encode bus bits for the reference parser."""
     lines, cards = [], []
     for raw in text.splitlines(keepends=True):
@@ -772,7 +885,7 @@ def scalar_cdl(text, *, preserve_bus_case=False):
             elif char.isspace():
                 token = card[start:end]
                 if bus.fullmatch(token):
-                    name = 'B' + (token if preserve_bus_case else token.lower()).encode('utf-8').hex()
+                    name = 'B' + token.lower().encode('utf-8').hex()
                     encoded.add(name.lower())
                     parts.extend((card[copied:start], name))
                     copied = end
@@ -787,13 +900,13 @@ def scalar_cdl(text, *, preserve_bus_case=False):
 def mixed_reference(text, cell, *, kit=None):
     """Resolve top wiring by its CDL spelling; only descendant nets are private."""
     from generators.klayout import netlist_ref
+    root = comparison_kit(kit) or ROOT
     # Positional expansion checks recursion, node counts and unsupported cards.
     # Child-local names (including CDL bus bits) are already scoped by flatten.
-    flat, ignored = netlist_ref.flatten(text, cell, kit=kit)
-    definitions, _ = netlist_ref.subcircuits(text, kit=kit)
+    flat, ignored = netlist_ref.flatten(text, cell, root, kit=kit)
+    definitions, _ = netlist_ref.subcircuits(text, root, kit=kit)
     _, ports, body = definitions[cell.lower()]
-    public = scalar_port_map(ports, ports)
-    seen = {p.lower() for p in ports}
+    wires, seen = list(ports), {p.lower() for p in ports}
     for words in body:
         if words[0][0].lower() == 'm':
             nodes = words[1:5]
@@ -803,11 +916,21 @@ def mixed_reference(text, cell, *, kit=None):
         for node in nodes:
             if node.lower() not in seen:
                 seen.add(node.lower())
-                public[node] = netlist_ref.hierarchy_name((), node)
-    # Validate all public names and refuse a literal scalar colliding with
-    # the encoding of a bus bit, including on a non-port top wire.
-    scalar_port_map(public, public)
-    spec, _ = netlist_ref.parse(scalar_cdl(flat, preserve_bus_case=True), cell, kit=kit)
+                wires.append(node)
+    # flatten keeps each top wire's first spelling on device terminals, so the
+    # public label is that spelling (bus bits scalarized like the reference).
+    # This also validates names and bus-bit/scalar collisions on every top wire.
+    public = scalar_port_map(wires, wires)
+    # Only node positions are renamed; the circuit name is a separate namespace.
+    folded, cards = {k.lower(): v for k, v in public.items()}, []
+    for card in flat.splitlines():
+        words = card.split()
+        end = next((i for i, word in enumerate(words) if '=' in word), len(words))
+        first, last = (2, len(words)) if words[0] == '.subckt' else (1, 5 if words[0][0] == 'M' else end-1)
+        if words[0] != '.ends':
+            words[first:last] = [folded.get(node.lower(), node) for node in words[first:last]]
+        cards.append(' '.join(words))
+    spec, _ = netlist_ref.parse('\n'.join(cards) + '\n', cell, root, kit=kit)
     present = {name for name, in spec['expected_nets']}
     # A wire to unused formal pins still needs a distinct physical label.
     spec['expected_nets'].extend([name] for name in public.values() if name not in present)
@@ -818,7 +941,9 @@ def netgen_reference_spice(text, cell, *, kit=None):
     """Flatten validated hierarchical CDL, with contract terminal order and units."""
     from generators.klayout import netlist_ref
     root = kit or ROOT
-    text = scalar_cdl(text)
+    # Strip inline comments before joining continuation cards so a comment
+    # on one physical line cannot consume the rest of the logical card.
+    text = scalar_cdl('\n'.join(netlist_ref.logical_lines(text)) + '\n')
     definitions, ignored = netlist_ref.subcircuits(text, root, kit=kit)
     if ignored:
         raise ValueError('EXTERNAL_ROUTED_REFERENCE_CARD')
@@ -848,9 +973,9 @@ def netgen_reference_spice(text, cell, *, kit=None):
         model = device['device']
         if model not in models:
             raise ValueError('ROUTED_MODE_MOS_ONLY')
-        lines.append(' '.join(['M'+str(index), *(device['terminals'][t] for t in models[model]['terminals']), model,
-            'W='+helper['exact_nm'](values['W']*values['NF'])+'n',
-            'L='+helper['exact_nm'](values['L'])+'n','NF='+str(values['NF']),'M='+str(values['M'])]))
+        contract = models[model]
+        lines.extend(spice_mos('M'+str(index), (device['terminals'][t] for t in contract['terminals']),
+                              model, values, helper['exact_nm'], contract['parameters']['M']['max']))
     return '\n'.join(lines+['.ends '+cell,'']), ports
 
 
@@ -941,8 +1066,9 @@ def run_mixed(layout, source, report, application, cell, *, kit=None, timeout=No
     try:
         if kit is None:
             kit = selected_kit()
-        text = source.read_text()
-        with technology_diagnostic(ROOT):
+        text = _read_netlist_text(source)
+        with technology_diagnostic(comparison_kit(kit) or ROOT):
+            warn_polyres_schematic(text)
             spec, public, ignored = mixed_reference(text, cell, kit=kit)
     except ValueError as error:
         raise CLIError(str(error)) from None
@@ -959,7 +1085,7 @@ def run_mixed(layout, source, report, application, cell, *, kit=None, timeout=No
                    str(layout), str(normalized), identity, str(names)], timeout)
         reference_json = work/'reference.json'
         reference_json.write_text(netlist_ref.dumps(spec))
-        return run(normalized, reference_json, report, application, public=names, timeout=timeout)
+        return run(normalized, reference_json, report, application, public=names, kit=comparison_kit(kit), timeout=timeout)
 
 
 def routed_layout_policy(tech, enabled, *, prototype=False):
@@ -981,15 +1107,16 @@ def routed_layout_policy(tech, enabled, *, prototype=False):
     materials = set(tech['hvt.json']['markers'].values())
     for contract in (*tech['devices'].values(), *tech.get('io_devices', {}).values()):
         materials.update(contract['layers'])
-    extra_drawings = []
     if prototype:
         wiring.update(conductors + cuts)
         materials.update(tech['res_poly']['layers'])
         for contract in tech['diodes'].values():
             materials.update(contract['layers'])
         materials.add('pad')
-        extra_drawings = [pair(name, 'pin') for name in sorted(wiring)
-                          if 'pin' in layers[name]['purposes']]
+    # Standard cells use metal1 for rail pins and metal2 for signal pins.
+    pin_layers = sorted(wiring) if prototype else ('metal1', 'metal2')
+    extra_drawings = [pair(name, 'pin') for name in pin_layers
+                      if 'pin' in layers[name]['purposes']]
     return dict(enabled=enabled, marker=pair(marker),
                 grid=lvs.mos_specification(tech)['grid_dbu'],
                 drawings=[pair(name) for name in sorted(wiring | materials)] + extra_drawings,
@@ -1050,8 +1177,9 @@ def run_netgen(layout, source, report, application, cell, binary=None, setup=Non
     if not layout.is_file() or not source.is_file() or not setup.is_file():
         raise CLIError('Routed layout, CDL or netgen setup is missing')
     try:
-        text = source.read_text()
+        text = _read_netlist_text(source)
         with technology_diagnostic(root):
+            warn_polyres_schematic(text)
             spice, ports = netgen_reference_spice(text, cell, kit=kit)
     except netlist_ref.LibrarySelectorInventoryError as error:
         raise CLIError(str(error)) from None
@@ -1220,6 +1348,8 @@ def main(argv=None):
             if not args.routed_netlist or args.netgen or args.netgen_setup:
                 raise CLIError('--routed-io-prototype requires --routed-netlist and uses KLayout')
             from generators.klayout.routed_io import compare
+            if Path(args.routed_netlist).is_file():
+                warn_polyres_schematic(_read_netlist_text(args.routed_netlist))
             return compare(args.layout, args.routed_netlist, args.report, args.klayout, args.cell, kit=kit)
         if args.mixed_netlist:
             return run_mixed(args.layout, args.mixed_netlist, args.report, args.klayout, args.cell,
@@ -1227,6 +1357,10 @@ def main(argv=None):
         if args.routed_netlist:
             return run_netgen(args.layout,args.routed_netlist,args.report,args.klayout,
                               args.cell,args.netgen,args.netgen_setup,kit=kit,timeout=args.timeout)
+        options = dict(timeout=args.timeout)
+        selected = comparison_kit(kit)
+        if selected is not None:
+            options['kit'] = selected
         if args.netlist:
             if report_aliases_input(Path(args.report).resolve(), Path(args.netlist).resolve()):
                 raise CLIError('Report must differ from netlist')
@@ -1234,8 +1368,8 @@ def main(argv=None):
             with tempfile.TemporaryDirectory(prefix='zpdk45-spice-') as directory:
                 source = Path(directory)/'reference.json'
                 source.write_text(prepared)
-                return run(args.layout, source, args.report, args.klayout, timeout=args.timeout)
-        return run(args.layout, args.reference, args.report, args.klayout, timeout=args.timeout)
+                return run(args.layout, source, args.report, args.klayout, **options)
+        return run(args.layout, args.reference, args.report, args.klayout, **options)
     except CLIError as error:
         print(f'Error: {error}', file=sys.stderr)
     except (OSError, ValueError, KeyError, TypeError, ImportError):

@@ -97,7 +97,7 @@ if writer_pids or (launch_deadline <= time.monotonic() + guard
     expected = pid_count() + (2 if writer_pids else int(os.environ.get('WATCHDOG_TEST_PIDS_PER_LAUNCH', '1')))
     wait_for_tree = process_watchdog.wait_for_tree
 
-    def wait_after_startup(leader, deadline, interval, cancelled):
+    def wait_after_startup(leader, deadline, interval, cancelled, **options):
         startup_limit = time.monotonic() + 5
         while not cancelled() and time.monotonic() < startup_limit:
             if pid_count() >= expected:
@@ -107,7 +107,7 @@ if writer_pids or (launch_deadline <= time.monotonic() + guard
             if not writer_pids and os.waitid(os.P_PID, leader, os.WEXITED | os.WNOHANG | os.WNOWAIT):
                 break
             time.sleep(.005)
-        return wait_for_tree(leader, deadline, interval, cancelled)
+        return wait_for_tree(leader, deadline, interval, cancelled, **options)
 
     process_watchdog.wait_for_tree = wait_after_startup
 """
@@ -407,7 +407,7 @@ else:
                     self.launch_writer(mode, mode, guard, capture=mode != 'blocked')
                 self.assertLess(time.monotonic()-started, 5)
                 if mode != 'blocked':
-                    self.assertEqual(timeout.exception.output, b'leader finished\nunfinished output\n')
+                    self.assertEqual(timeout.exception.output, 'leader finished\nunfinished output\n')
                 self.assert_timing(self.work/f'{mode}.execution.json', mode, guard)
                 self.assert_writer_reaped(mode)
 
@@ -1028,5 +1028,30 @@ else:
                   self.assertRaisesRegex(mixed.SimulationTimeout, 'write_setup-00: ngspice exceeded') as timeout):
                 pilot.ngspice(work, 'bench.cir')
             self.assert_reaped(1)
-            relative = (work/'spice.log').relative_to(execution.ROOT)
-            self.check_status_diagnostic('sram/pilot', timeout.exception, 1, f'see {relative}', jobs=2)
+            row = dict(name='sram/pilot', status='could not run', counts={}, error=str(timeout.exception))
+            table = run_all.render([row], 1, 2)
+            self.assertIn(f'see {(work/"spice.log").relative_to(execution.ROOT)}', table)
+            self.assertNotRegex(table, r'(?<![\w./-])/')
+
+
+class ProcessWatchdogCleanupTests(unittest.TestCase):
+    def test_interrupt_after_reaping_the_leader_kills_and_reaps_the_descendant(self):
+        leader, descendant = 42, 43
+        child = SimpleNamespace(pid=leader, returncode=None)
+        running = (0, 0, None)
+        usage = object()
+        interrupt = KeyboardInterrupt('interrupted after leader exit')
+        report = io.StringIO()
+        waits = [(leader, 7 << 8, usage), running, running, running, (descendant, signal.SIGKILL, usage), ChildProcessError]
+        with (patch.object(signal, 'signal'), patch.object(process_watchdog, 'prctl'),
+              patch.object(process_watchdog, 'CHILDREN', Mock(read_text=lambda: str(descendant))),
+              patch.object(subprocess, 'Popen', return_value=child), patch.object(os, 'kill') as kill,
+              patch.object(os, 'wait4', side_effect=waits) as wait,
+              patch.object(time, 'monotonic', return_value=10),
+              patch.object(time, 'sleep', side_effect=[interrupt, None]),
+              self.assertRaises(KeyboardInterrupt) as caught):
+            process_watchdog.supervise(report, os.getppid(), 20, .01, ['simulator'])
+        self.assertIs(caught.exception, interrupt)
+        self.assertEqual(child.returncode, 7)
+        kill.assert_called_once_with(descendant, signal.SIGKILL)
+        self.assertEqual(wait.call_count, len(waits))

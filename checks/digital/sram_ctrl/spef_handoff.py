@@ -18,7 +18,7 @@ require_python()
 
 from checks.digital.sram_ctrl import physical, routed_power, routed_spef
 from checks.digital.sram_ctrl.physical import reject_if
-from generators.digital.flow.validate import macro_plan
+from generators.digital.flow.validate import MACRO_SCRIPTS, macro_plan
 from generators.digital.library import LIBERTY_PATH, read as read_libraries
 from generators.digital.rcx import geometry, routed, spef
 from generators.sram.verilog import render as render_model
@@ -84,14 +84,21 @@ def _copy_files(source, target, files):
         shutil.copy2(source / relative, path, follow_symlinks=False)
 
 
+def _script_files(macro, root):
+    return {macro[key].relative_to(root) for key in MACRO_SCRIPTS}
+
+
 def stage_physical(source, target, pdk):
     """Copy the bound route and its installed overlay into a fresh SPEF run."""
     files, _ = _tree(source)
     _require_files(files, PHYSICAL_FILES)
     binding = routed_spef.bind_physical(source, pdk)
+    macro = macro_plan(source / 'macro-flow.json', source / 'pdk')
+    required = PHYSICAL_FILES | _script_files(macro, source.resolve())
+    _require_files(files, required)
     target.mkdir()
     try:
-        _copy_files(source, target, PHYSICAL_FILES | {path for path in files if path.is_relative_to('pdk')})
+        _copy_files(source, target, required | {path for path in files if path.is_relative_to('pdk')})
         _tree(target)
         if routed_spef.bind_physical(target, pdk) != binding:
             raise ValueError('Physical binding changed while staging the routed SPEF input')
@@ -199,7 +206,8 @@ def _manifest(root, pdk, files, *, listed=None):
         overlay = {*(path.relative_to(kit) for key in routed.MACRO_VIEWS for path in macro[key]),
                    contract_file, behavior, QUALIFICATION,
                    *(CLOCK_LIBRARY / 'liberty' / name for name in DRIVER_LIBERTIES)}
-        required = REQUIRED_FILES | {kit_prefix / path for path in set(map(Path, base)) | overlay}
+        required = (REQUIRED_FILES | _script_files(macro, root)
+                    | {kit_prefix / path for path in set(map(Path, base)) | overlay})
         _require_files(files, required)
         if listed is not None and files != required | {MANIFEST}:
             raise ValueError('Unexpected handoff paths: ' + ', '.join(sorted(map(str, files - required - {MANIFEST}))))

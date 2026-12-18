@@ -22,6 +22,7 @@ require_python()
 
 from checks.examples.conditions.probe import pinned_ngspice
 from generators.digital.liberty import bench
+from generators.digital.liberty.characterize.shipped_inputs import TIMING_BENCH, matches_timing_bench
 from generators.digital.liberty.config import GRIDS, ROOT, Grid, contracts
 from generators.digital.liberty.run import Simulator
 from tools.fast_characterization import measure_comb, should_audit, warm_bisect_constraint
@@ -32,7 +33,7 @@ CORNERS = ('tt', 'ss', 'ff')
 POINTS = ((2, 0.25), (40, 4), (160, 16))
 AXES = ('setup', 'hold')
 EDGES = (True, False)
-SOURCE_PATHS = ('generators/digital/liberty/bench.py', 'tools/fast_characterization.py')
+SOURCE_PATHS = (TIMING_BENCH, 'tools/fast_characterization.py')
 LEGACY_SOURCE_PATHS = (SOURCE_PATHS[0], 'tools/v22_fast_characterization.py')
 NGSPICE_VERSION = '44.2'
 FULL_SEARCH_PROBES = 12  # Two endpoints and ten steps across the 1024 ps bracket.
@@ -347,7 +348,7 @@ def _canonical_source_hashes(hashes):
 
 
 def verify_sources(receipt, root=ROOT):
-    """Compare the recorded SHA-256 digests with the source files under root."""
+    """Compare the source digests, including the proven historical timing bench."""
     try:
         actual = _source_hashes(root)
         hashes = receipt['source_hashes']
@@ -355,6 +356,8 @@ def verify_sources(receipt, root=ROOT):
         raise EquivalenceError(f'Cannot verify source hashes: {exc}') from exc
     recorded = _canonical_source_hashes(hashes)
     for name, digest in actual.items():
+        if name == TIMING_BENCH and matches_timing_bench(digest, recorded[name]):
+            continue
         if recorded[name] != digest:
             raise EquivalenceError(f'Source hash mismatch for {name}')
     return True

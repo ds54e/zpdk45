@@ -9,7 +9,8 @@ import os
 import stat
 
 from checks.evidence_schema import validate_receipt
-from checks.mixed import counterfactual_f0 as f0, zprobe_ms_check as zprobe
+from checks.mixed import counterfactual_f0 as f0
+from generators.zprobe import ms_check as zprobe
 from models.fit.assume import decode_json, finite_number
 from tools.strict_io import (_open_directory, atomic_write_file, canonical_json, parse_strict_json,
                              private_parent, require_int, safe_path)
@@ -96,9 +97,9 @@ def _complete(matrix, seed_count):
     return len({fault for fault, _ in cells}) == 20 and len(cells) == 20 * len(f0.CORNERS) and all(cells.values())
 
 
-def _verify(source, seed_count):
-    """Return the verdict, profiles or reason, parsed matrix, calibration bytes and its controls."""
-    matrix = raw = None
+def _verify(source, seed_count, *, limit=None):
+    """Return the verdict, profiles or reason, parsed matrix, opposing paths and controls."""
+    matrix = None
     try:
         # Supplied bytes reach the loader unchanged, so it applies its own number checks to them.
         raw = canonical_json(source) if isinstance(source, dict) else source
@@ -106,11 +107,11 @@ def _verify(source, seed_count):
         decode_json(raw)
         if not _complete(matrix, seed_count):
             zprobe._seal(matrix)
-            return 'UNSUPPORTED', 'The calibration needs all 20 faults, six corners and exact seed sets.', matrix, raw, []
-        profiles, controls = zprobe.load_calibration(raw)
-        return 'PASS', profiles, matrix, raw, controls
+            return 'UNSUPPORTED', 'The calibration needs all 20 faults, six corners and exact seed sets.', matrix, {}, []
+        profiles, controls, opposing = zprobe._read_calibration(raw, limit=limit)
+        return 'PASS', profiles, matrix, opposing, controls
     except (AttributeError, KeyError, TypeError, ValueError, OverflowError, RecursionError) as error:
-        return 'FAIL', f'Calibration verification failed. {error}', matrix, raw, []
+        return 'FAIL', f'Calibration verification failed. {error}', matrix, {}, []
 
 
 def assemble_calibration_matrix(source, *, seed_count=36, negative_controls=None):
@@ -161,11 +162,12 @@ def _missed_control(seed_count, held_out, limit):
     return dict(control_id='missed_above_limit_control', expected='FAIL', observed=observed, passed=observed == 'FAIL')
 
 
-def _profile(points):
+def _profile(points, *, limit):
     """Build one fault's corner signature and cancellation witnesses as zprobe._read_calibration does."""
-    floor = f0.LIMITS['shapley_residual_v']
-    bands = {key: zprobe._interval([p[key] for p in points], min_half_width=floor if key in zprobe.OFF else 0)
-             for key in points[0]}
+    bands = {key: zprobe._interval([p[key] for p in points],
+                                  min_half_width=zprobe.SHAPLEY_RESIDUAL_V if key in zprobe.OFF else 0)
+             for key in points[0] if key != 'disturbance_v'}
+    bands['disturbance_v'] = zprobe.prediction_interval([p['disturbance_v'] for p in points], limit=limit)
     witnesses = {path: {other for other in zprobe.OFF
                         if any(p[path] < 0 < p[other] or p[other] < 0 < p[path] for p in points)}
                  for path in zprobe.OFF}
@@ -184,7 +186,8 @@ def _classify_trials(matrix, profiles, opposing, limit, held_out):
                 continue
             others = points[:index] + points[index+1:] if held_out else points
             known = [other['disturbance_v'] for other in others]
-            bands, witnesses = _profile(others)
+            bands, witnesses = (_profile(others, limit=limit) if held_out else
+                                (profiles[corner][fault], opposing[corner][fault]))
             observed = dict(verdict='UNSUPPORTED', metrics={})
             zprobe._classify(observed, {**profiles[corner], fault: bands}, {**opposing[corner], fault: witnesses},
                              v, v, limit)
@@ -197,13 +200,11 @@ def _classify_trials(matrix, profiles, opposing, limit, held_out):
             counts['unsupported'] += unsupported
             unmatched += [f'{fault}/{corner}/{row["samples"][index]["seed"]}'] if unsupported else []
             counts['undetected'] += missed or unsupported
-            counts['outside'] += not min(known) <= v <= max(known)
+            counts['outside'] += not min(known) <= v <= max(known)  # Keep reporting raw training extrema.
     return counts, unmatched
 
 
-def _metrics(matrix, raw, profiles, limit, held_out):
-    # The public loader omits the per-sample cancellation witnesses.
-    _, _, opposing = zprobe._read_calibration(raw)
+def _metrics(matrix, profiles, opposing, limit, held_out):
     faults = sorted(profiles[f0.CORNERS[0]])
     counts = [len(row['samples']) for row in matrix['rows']]
     trials, unmatched = _classify_trials(matrix, profiles, opposing, limit, held_out)
@@ -211,7 +212,7 @@ def _metrics(matrix, raw, profiles, limit, held_out):
     for corner, rows in profiles.items():
         # A known sub-limit 000 probe stays clean if no fault signature covers it.
         clean = dict(verdict='PASS', metrics={})
-        zprobe._classify(clean, rows, opposing[corner], 0.0, 0.25 * limit, limit)
+        zprobe._classify(clean, rows, opposing[corner], 0.0, zprobe.CLEAN_PROBE_FRACTION * limit, limit)
         alarms += clean['verdict'] != 'PASS'
     for fault in faults:
         leaders = Counter()
@@ -228,11 +229,12 @@ def _metrics(matrix, raw, profiles, limit, held_out):
     miss = trials['missed'] / trials['scored'] if above else None
     # An unsupported trial is not a detection, so it lowers detection_rate without counting as a miss.
     detection = 1.0 - trials['undetected'] / trials['scored'] if above else None
-    # Two faults are confused unless some corner and quantity keeps their intervals apart.
+    # Fault matching uses disturbance voltage, so only a gap in its bands can separate a pair.
     resolution = f0.LIMITS['shapley_residual_v']
-    confused = [(a, b) for a, b in combinations(faults, 2) if not any(
-        max(band['lower'] - rows[b][key]['upper'], rows[b][key]['lower'] - band['upper']) > resolution
-        for rows in profiles.values() for key, band in rows[a].items())]
+    disturbance = [{fault: row['disturbance_v'] for fault, row in rows.items()} for rows in profiles.values()]
+    confused = [(a, b) for a, b in combinations(faults, 2) if all(
+        max(bands[a]['lower'], bands[b]['lower']) - min(bands[a]['upper'], bands[b]['upper']) <= resolution
+        for bands in disturbance)]
     signatures = {canonical_json([profiles[corner][fault] for corner in f0.CORNERS]) for fault in faults}
     return dict(fault_count=len(faults), corner_count=len(profiles), cells_evaluated=len(counts),
                 min_seeds_per_cell=min(counts), max_seeds_per_cell=max(counts), above_limit_cells=above,
@@ -257,7 +259,7 @@ def robustness_card(calibration, *, limit_v, expected_seed_count=36, variant_id=
     except (TypeError, ValueError, RecursionError):
         attached = None
     source = _source(calibration, negative_controls)
-    verdict, result, matrix, raw, controls = _verify(source, expected_seed_count)
+    verdict, result, matrix, opposing, controls = _verify(source, expected_seed_count, limit=limit_v)
     next_probe, candidates, evidence = None, [], {}
     metrics = dict(disturbance_limit_v=limit_v)
     summary, lever = result, 'Check the calibration seal, controls and full fault, corner and seed coverage.'
@@ -267,7 +269,7 @@ def robustness_card(calibration, *, limit_v, expected_seed_count=36, variant_id=
         held_out = expected_seed_count > 1
         evidence.update(evaluation_mode='leave-one-seed-out' if held_out else 'calibration-interval-replay',
                         seed_completeness_verified=True)
-        measured, confused, unmatched, trials = _metrics(matrix, raw, result, limit_v, held_out)
+        measured, confused, unmatched, trials = _metrics(matrix, result, opposing, limit_v, held_out)
         # Receipt metrics must be finite numbers, so an undefined rate is left out.
         metrics.update((name, value) for name, value in measured.items() if value is not None)
         controls = [*controls, *_negative_controls(matrix, expected_seed_count),

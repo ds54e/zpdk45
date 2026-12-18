@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: 2026 The ZPDK45 contributors
 # SPDX-License-Identifier: Apache-2.0
 from hashlib import sha256
+import json
 from pathlib import Path
 from shutil import copytree
 from tempfile import TemporaryDirectory
@@ -47,7 +48,15 @@ class ResPolySheetResistanceTests(unittest.TestCase):
 
     def test_device_contract_schema_and_bounds_are_frozen(self):
         digest = sha256((ROOT / 'devices/res_poly.json').read_bytes()).hexdigest()
-        self.assertEqual(digest, '2f31b968813b9b8e7c96dee6edab1e3b7654902a98aaf3ed919e3dba95a5c82f')
+        self.assertEqual(digest, '36b9c7305c4c683b5765da71ea39502248f9e349a7779f980465fc0c58f2fa8f')
+        for name in ('res_poly', 'cap_mom', 'dio_np', 'dio_pn'):
+            with self.subTest(device=name):
+                text = (ROOT / 'devices' / f'{name}.json').read_text()
+                for stale in ('Geometry-only', 'no electrical value or model', 'no LVS'):
+                    self.assertNotIn(stale, text)
+                description = json.loads(text)['description']
+                for feature in ('predictive SPICE subcircuit', 'zpdk45_passive.lib', 'KLayout LVS comparison'):
+                    self.assertIn(feature, description)
 
     def test_typical_square_matches_shipped_library(self):
         data = Inputs()

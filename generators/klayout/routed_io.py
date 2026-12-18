@@ -33,6 +33,7 @@ def read_reference(text, cell, kit):
     (name, pins, cards), = definitions.values()
     if name != cell or not cards:
         raise ValueError('Expected a single named IO subcircuit with ordered ports')
+    spec, ignored = netlist_ref.parse(text, cell, kit, kit=kit)
     devices = lvs.device_specification(lvs.load_tech(kit/'tech'))['devices']
     classes = {name for name, spec in devices.items() if tuple(spec['terminals']) == tuple('DGSB')
                and ('class_by_marker' in spec or 'body_tap' in spec)} | PASSIVES
@@ -51,13 +52,12 @@ def read_reference(text, cell, kit):
             raise ValueError('Expected flat IO device instances')
         for net in row[1:first_parameter-1]:
             validate_net(net)
-    spec, ignored = netlist_ref.parse(text, cell, kit, kit=kit)
     if ignored or not spec['devices'] or any(d['device'] not in classes for d in spec['devices']):
         raise ValueError('Expected only MOS, poly resistors and clamp diodes in the IO subcircuit')
     return Reference(spec, tuple(pins))
 
 
-def compare(layout, source, report, application, cell, *, kit=None):
+def compare(layout, source, report, application, cell, *, kit=None, timeout=None):
     """Use the native guarded recognizer and compare every named route."""
     from tools.zpdk45_lvs import (CLIError, ROUTED_NORMALIZER, lvs_invoke, routed_layout_policy, run)
 
@@ -71,8 +71,14 @@ def compare(layout, source, report, application, cell, *, kit=None):
     if not lvs.routed_io_enabled(kit):
         raise CLIError('Select an installed kit with thick-oxide IO devices')
     try:
-        reference = read_reference(source.read_text(), cell, kit)
-    except (ValueError, KeyError, TypeError):
+        with source.open(encoding='utf-8', newline='') as stream:
+            raw_text = stream.read()
+        reference = read_reference(raw_text, cell, kit)
+    except ValueError as error:
+        if str(error) in ('IMPLICIT_SUBCKT_GND', 'INVALID_NETLIST_LINE_SEPARATOR'):
+            raise CLIError(str(error)) from None
+        raise CLIError('Invalid routed IO reference') from None
+    except (OSError, KeyError, TypeError):
         raise CLIError('Invalid routed IO reference') from None
     tech = lvs.load_tech(kit/'tech')
     policy = routed_layout_policy(tech, True, prototype=True)
@@ -85,7 +91,7 @@ def compare(layout, source, report, application, cell, *, kit=None):
         normalized = work/'layout.gds'
         result = lvs_invoke('Routed IO layout normalization', [executable('python'), '-I', '-c',
                             ROUTED_NORMALIZER, str(saved), str(normalized), identity,
-                            '--routed', json.dumps(policy)])
+                            '--routed', json.dumps(policy)], timeout)
         if result.stdout.strip() == 'ZPDK45_ROUTED_IO_UNMARKED':
             raise CLIError('Saved IO layout requires a thick-oxide marker')
         if result.stdout.strip() != 'ZPDK45_ROUTED_IO_MARKED':
@@ -94,4 +100,4 @@ def compare(layout, source, report, application, cell, *, kit=None):
         names.write_text(json.dumps({name: name for name in reference.nets}))
         spec = work/'reference.json'
         spec.write_text(netlist_ref.dumps(reference.specification))
-        return run(normalized, spec, report, application, public=names, kit=kit, routed_input=saved)
+        return run(normalized, spec, report, application, public=names, kit=kit, routed_input=saved, timeout=timeout)

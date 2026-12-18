@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from hashlib import sha256
 from io import BytesIO
 from itertools import batched, groupby, product
+from math import ulp
 import numpy as np
 from models.fit import config
 from models.fit.holdout_vault import canonical_json, parse_json
@@ -47,6 +48,12 @@ def qualification_limit(family, corner, temperature_c, quantity=None, vdd=1.0):
     return f'ANA-{option.upper()}-PVT' if off_nominal else None
 
 
+def _outside_bias_domain(family, vgs, vds, vbs):
+    option = family.rsplit('_', 1)[1]
+    limit = {'hvt': 1.0, 'thkox': 1.8}.get(option, np.inf)
+    return max(vgs, vds) - vbs > limit + 1e-12
+
+
 @dataclass(frozen=True)
 class SealedCard:
     """One family at one corner of the shipped corner library, simulated as users do."""
@@ -77,23 +84,34 @@ def _axis(values, name):
 
 
 def _deck(card, temperature_c, points):
-    """Return the model lines and, per point, (source lines, instance line, operating-point device)."""
+    """Return model lines and, per point, source lines, instance line, device and setup commands."""
     number, thick = config.spice_number, card.family.endswith('_thkox')
     sign = 1 if card.family[0] == 'n' else -1
-    if isinstance(card, SealedCard):
+    sealed = isinstance(card, SealedCard)
+    if sealed:
         head = [f'.temp {number(temperature_c)}', f'.lib "{card.library}" {card.corner}']
-        model, tail = card.family + ('_x' if thick else ''), ''
+        model = card.family + ('_x' if thick else '')
     else:
         head = ['.options wnflag=1', f'.temp {number(temperature_c)}', model_text((card,))]
-        model, tail = card.instance_model, ' ad=0 as=0 pd=0 ps=0'
+        model = card.instance_model
     parts = []
     for i, point in enumerate(points):
         point.validate(card.family)
         name = f'{"x" if thick else "m"}{i}'
         sources = [f'vd{i} d{i} 0 {number(sign * point.vds)}', f'vg{i} g{i} 0 {number(sign * point.vgs)} ac 1',
                    f'vs{i} s{i} 0 0', f'vb{i} b{i} 0 {number(sign * point.vbs)}']
-        instance = f'{name} d{i} g{i} s{i} b{i} {model} w={number(point.w)} l={number(point.l)}{tail}'
-        parts.append((sources, instance, f'm.{name}.m1' if thick else name))
+        device = f'm.{name}.m1' if thick else name
+        explicit_junction = any(point.junction_geometry)
+        geometry = point.spice_geometry(junction=not sealed or (not thick and explicit_junction))
+        instance = f'{name} d{i} g{i} s{i} b{i} {model} {geometry}'
+        setup = []
+        if sealed and thick and explicit_junction:
+            # The shipped wrapper derives its geometry and has no override parameters.
+            for pin, value in zip(('ad', 'as', 'pd', 'ps'), point.junction_geometry, strict=True):
+                source = f'vgeom{i}{pin}'
+                sources.append(f'{source} {source[1:]} 0 {number(value)}')
+                setup.append(f'alter {device} {pin} = @{source}[dc]')
+        parts.append((sources, instance, device, setup))
     return head, parts
 
 
@@ -113,20 +131,65 @@ def _collect(vectors, reads):
 def _simultaneous(evaluator, card, points, vectors, temperature_c):
     """Pointwise reference for library cards: one independent instance per bias point."""
     head, parts = _deck(card, temperature_c, points)
-    names = ' '.join(f'@{device}[{name}]' for name in vectors for *_, device in parts)
-    lines = [*head, *(line for sources, instance, _ in parts for line in (*sources, instance))]
+    names = ' '.join(f'@{device}[{name}]' for name in vectors for _, _, device, _ in parts)
+    lines = [*head, *(line for sources, instance, _, _ in parts for line in (*sources, instance))]
+    setup = [cmd for _, _, _, commands in parts for cmd in commands]
     op, ac = evaluator.run('\n'.join(lines), [
-        'save all ' + names, 'op', 'write op.raw ' + names, f'ac lin 1 {AC_FREQUENCY:g} {AC_FREQUENCY:g}',
+        *setup, 'save all ' + names, 'op', 'write op.raw ' + names, f'ac lin 1 {AC_FREQUENCY:g} {AC_FREQUENCY:g}',
         'write gate.raw ' + ' '.join(f'i(vg{i})' for i in range(len(points)))], ['op.raw', 'gate.raw'])
-    return _collect(vectors, [(op, device, ac, f'vg{i}') for i, (*_, device) in enumerate(parts)])
+    return _collect(vectors, [(op, device, ac, f'vg{i}') for i, (_, _, device, _) in enumerate(parts)])
+
+
+def measure_short_circuit_ft(card, point, *, temperature_c=TEMPERATURE_DEFAULT,
+                             frequency_hz=(1., 1e12), evaluator=None):
+    """Measure the first falling unity crossing of |Id/Ig| in Hz at one bias.
+
+    The gate is driven with AC 1 V. The ideal DC supplies AC-ground the drain,
+    source and bulk. The crossing is interpolated on the log-frequency axis.
+    """
+    start, stop = map(config.spice_number, frequency_hz)
+    lower, upper = float(start), float(stop)
+    if not 0 < lower < upper:
+        raise ValueError('fT sweep requires positive, increasing frequencies')
+    head, [(sources, instance, _, setup)] = _deck(card, temperature_c, (point,))
+    # A decade sweep can overshoot or undershoot the stop. Solve both bounds
+    # explicitly and keep only the decade samples strictly between them.
+    sweep, first, last = (evaluator or BatchEvaluator()).run('\n'.join([*head, *sources, instance]), [
+        *setup, f'ac dec 100 {start} {stop}', 'write gain.raw i(vd0) i(vg0)',
+        f'ac lin 1 {start} {start}', 'write first.raw i(vd0) i(vg0)',
+        f'ac lin 1 {stop} {stop}', 'write last.raw i(vd0) i(vg0)'], ['gain.raw', 'first.raw', 'last.raw'])
+    samples = _axis(sweep['frequency'].real, 'fT sweep frequencies')
+    # ngspice's decimal conversion can round a requested endpoint by a few ULPs.
+    endpoints = ((first['frequency'], lower), (last['frequency'], upper))
+    if samples[0] <= 0 or any(
+        sample.shape != (1,) or not np.isfinite(sample[0]) or sample[0].imag != 0
+        or sample[0].real <= 0 or abs(sample[0].real - bound) > 4 * ulp(bound)
+        for sample, bound in endpoints
+    ):
+        raise ValueError('Invalid short-circuit sweep frequencies')
+    inside = (lower < samples) & (samples < upper)
+    frequency = np.r_[lower, samples[inside], upper]
+    drain, gate = (np.r_[first[key], sweep[key][inside], last[key]] for key in ('i(vd0)', 'i(vg0)'))
+    with np.errstate(divide='ignore', invalid='ignore', over='ignore'):
+        gain = np.abs(drain / gate)
+    if not np.isfinite(gain).all():
+        raise ValueError('Nonfinite short-circuit current gain')
+    crossings = np.flatnonzero((gain[:-1] >= 1) & (gain[1:] <= 1) & (gain[:-1] > gain[1:]))
+    if not crossings.size:
+        raise ValueError('No falling unity short-circuit current-gain crossing in sweep')
+    i = crossings[0]
+    left, right = frequency[i:i + 2]
+    log_left, log_right = np.log([left, right])
+    fraction = (gain[i] - 1) / (gain[i] - gain[i + 1])
+    return float(np.clip(np.exp(log_left + fraction * (log_right - log_left)), left, right))
 
 
 def _dc_alter(evaluator, card, points, vectors, temperature_c):
     """One transistor of the one geometry in points, stepped by alter. alter rounds a decimal unlike the netlist
     reader, so it copies each voltage from an unconnected source: results equal the pointwise ones bit for bit."""
-    head, [(first, instance, device)] = _deck(card, temperature_c, points[:1])
+    head, [(first, instance, device, setup)] = _deck(card, temperature_c, points[:1])
     names = ' '.join(f'@{device}[{name}]' for name in vectors)
-    commands, outputs, values = ['save ' + names + ' i(vg0)'], [], {}
+    commands, outputs, values = [*setup, 'save ' + names + ' i(vg0)'], [], {}
     for i, point in enumerate(points):
         point.validate(card.family)
         for pin, value in (('g', point.vgs), ('d', point.vds), ('b', point.vbs)):
@@ -148,7 +211,7 @@ def measure_points(evaluator, card, points, *, temperature_c=TEMPERATURE_DEFAULT
     batch_size = min(batch_size, 768 // len(vectors))  # ngspice drops a save/write line of much over 768 vectors.
     if batch_mode == 'dc_alter':
         parts = [_dc_alter(evaluator, card, group, vectors, temperature_c) for _, same in
-                 groupby(points, key=lambda p: (p.w, p.l)) for group in batched(same, 1024)]
+                 groupby(points, key=lambda p: (p.w, p.l, p.junction_geometry)) for group in batched(same, 1024)]
     else:
         parts = [_simultaneous(evaluator, card, batch, vectors, temperature_c) if isinstance(card, SealedCard) else
                  evaluator.measure(card, batch, temperature_c=temperature_c, vectors=vectors, ac_gate=True)
@@ -172,7 +235,7 @@ def _quantities(card, op, width):
 
 
 def generate_lut(path, card, w, l, vgs, vds, *, vbs=None, temperature_c=TEMPERATURE_DEFAULT,
-                 evaluator=None, batch_size=256, batch_mode='pointwise'):
+                 evaluator=None, batch_size=256, batch_mode='pointwise', manifest_digest=None):
     """Write a 4D .npz (Vbs = 0), or 5D (adds vdsat, vth) when vbs is a grid; return its canonical metadata."""
     names, grids = (AXES, (w, l, vgs, vds)) if vbs is None else (AXES_5D, (w, l, vgs, vds, vbs))
     axes = tuple(_axis(values, name) for name, values in zip(names, grids, strict=True))
@@ -193,6 +256,9 @@ def generate_lut(path, card, w, l, vgs, vds, *, vbs=None, temperature_c=TEMPERAT
         **({'unsupported': {'ft': 'ANA-HVT-FT'}} if card.family.endswith('_hvt') else {}),
         'arrays': {name: {'shape': list(array.shape), 'unit': UNITS[name], 'dtype': '<f8',
                           'sha256': sha256(array.tobytes(order='C')).hexdigest()} for name, array in arrays.items()}}
+    # Keep the original metadata bytes when reproducing an older manifest seal.
+    if manifest_digest is None or manifest_digest != sha256(canonical_json(metadata)).hexdigest():
+        metadata['ft_definition'] = 'gm / (2*pi*Cgg) quasi-static approximation'
     metadata['sha256'] = sha256(canonical_json(metadata)).hexdigest()
     np.savez(buffer := BytesIO(), **arrays, metadata=np.frombuffer(canonical_json(metadata), dtype=np.uint8))
     atomic_write_file(path, buffer.getvalue())
@@ -227,11 +293,10 @@ class Table:
         """The numerical part of query, without the family qualification gate."""
         if quantity not in self.arrays or quantity in self.metadata['axes']:
             raise ValueError(f'unknown table quantity {quantity!r}')
+        if _outside_bias_domain(self.family, vgs, vds, vbs):
+            return unsupported('ANA-BIAS-DOMAIN', 'gate or drain to body above the device bias limit')
         if len(self.axes) == 4 and vbs != 0:
             return unsupported('ANA-LUT-BOUNDS', 'a 4D table holds Vbs = 0 only')
-        stress = max(vgs, vds) - (vbs if self.family.endswith('_thkox') else 0)
-        if stress > {'hvt': 1.0, 'thkox': 1.8}.get(self.family.rsplit('_', 1)[1], np.inf) + 1e-12:
-            return unsupported('ANA-BIAS-DOMAIN', 'thick-oxide to body above 1.8 V, or high-threshold above 1.0 V')
         weights = []
         for name, axis, x in zip(AXES_5D, self.axes, (w, l, vgs, vds, vbs)):
             slack = 1e-9 * max(abs(axis[0]), abs(axis[-1]), 1e-9)
@@ -259,6 +324,11 @@ def verify_inclusion(table, card, evaluator=None, *, samples=256, seed=45):
     """Record errors against live ngspice at held-out points; sampled maxima, not a proof over the domain."""
     if card.family != table.family or identity(card) != {key: table.metadata.get(key) for key in identity(card)}:
         raise ValueError('the card is not the one the table was generated from')
+    if limit := qualification_limit(table.family, table.corner, table.temperature_c):
+        raise ValueError(f'cannot verify inclusion for {table.family} {table.corner}: {limit}')
+    quantities = set(table.arrays) - set(table.metadata['axes']) - set(table.metadata.get('unsupported', {}))
+    if not quantities:
+        raise ValueError('the table has no quantities to verify')
     random, drawn, axes = np.random.default_rng(seed), {}, table.axes
     free = (axes[0], axes[2], axes[3], axes[4] if len(axes) == 5 else np.zeros(1))
     if any(len(axis) < 2 for axis in free[:len(axes) - 1]):  # L is never interpolated; 4D has no Vbs.
@@ -268,7 +338,7 @@ def verify_inclusion(table, card, evaluator=None, *, samples=256, seed=45):
         w = point[0] = round(w / 2.5e-9) * 2.5e-9
         inside = all(len(axis) == 1 or axis[0] < x < axis[-1] and np.abs(axis - x).min() > 1e-9 * np.abs(axis).max()
                      for axis, x in zip(free, point))
-        if inside and not (table.family.endswith('_thkox') and vbs < 0 and max(vgs, vds) - vbs > 1.8):
+        if inside and not _outside_bias_domain(table.family, vgs, vds, vbs):
             drawn[Bias(w, float(random.choice(axes[1])), vgs, vds, vbs)] = None
         if len(drawn) == samples:
             break
@@ -281,10 +351,12 @@ def verify_inclusion(table, card, evaluator=None, *, samples=256, seed=45):
     saturated = ((np.array([p.vds for p in points]) >= live['vdsat'] + 0.05)
                  & (live['gm_id'] >= 5) & (live['gm_id'] <= 25))
     errors = {}
-    for name in set(table.arrays) - set(table.metadata['axes']) - set(table.metadata.get('unsupported', {})):
-        found = [table.interpolate(name, p.w, p.l, p.vgs, p.vds, p.vbs) for p in points]
+    for name in sorted(quantities):
+        found = [table.query(name, p.w, p.l, p.vgs, p.vds, p.vbs) for p in points]
         relative = np.array([abs(r['value'] / live[name][i] - 1) if r['status'] == 'OK' and live[name][i] else np.nan
                              for i, r in enumerate(found)])
+        if not np.isfinite(relative).any():
+            raise ValueError(f'no valid inclusion evaluations for {name}')
         errors[name] = {}
         for region, mask in (('all', True), ('saturated', saturated)):
             kept = relative[mask & np.isfinite(relative)]
@@ -320,10 +392,12 @@ def main():
             with tempfile.TemporaryDirectory(prefix='.stage-', dir=out_path.parent) as stage:  # Checks, then publish.
                 stage_fd = os.open(Path(stage).name, DIRECTORY_FLAGS, dir_fd=parent_fd)
                 try:
+                    expected = (grid.get('tables', {}).get(f'{card.family}.{card.corner}')
+                                if args.check_manifest and isinstance(card, SealedCard) else None)
                     metadata = generate_lut(Path(stage, 'table'), card, *(axes[name] for name in AXES), vbs=axes.get(
-                        'Vbs'), temperature_c=args.temperature_c, batch_mode=args.batch_mode)
-                    if args.check_manifest and (not isinstance(card, SealedCard) or metadata['sha256'] !=
-                                                grid.get('tables', {}).get(f'{card.family}.{card.corner}')):
+                        'Vbs'), temperature_c=args.temperature_c, batch_mode=args.batch_mode,
+                        manifest_digest=expected)
+                    if args.check_manifest and metadata['sha256'] != expected:
                         raise ValueError(f'table digest {metadata["sha256"]} differs from the grid manifest')
                     if args.verify_inclusion:  # Stage and sync the receipt too: only then does any output change.
                         receipt = canonical_json(verify_inclusion(Table(Path(stage, 'table')), card)) + b'\n'

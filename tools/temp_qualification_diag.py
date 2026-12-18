@@ -3,11 +3,13 @@
 # SPDX-License-Identifier: Apache-2.0
 """Diagnose shipped MOS temperature behavior and run a necessary re-qualification pre-screen."""
 import argparse
+from fractions import Fraction
 from hashlib import sha256
 from itertools import combinations
 import math
 from pathlib import Path
 import re
+import struct
 import subprocess
 import sys
 sys.dont_write_bytecode = True
@@ -70,14 +72,27 @@ def audit_model_temperature_params(library_path, model_name, *, length_nm):
     if len(models) != 1: raise ValueError(f'{library.name}: expected a single .model {model_name} in .lib tt')
 
     params = dict.fromkeys(MODEL_PARAMS)
+    exact, literals = {}, {}
     for key, literal in MODEL_ASSIGNMENT.findall(models[0]):
         try:
             value = float(literal)
+            simulated = _ngspice_eval(literal)
         except ValueError as exc:
             raise ValueError(f'{model_name}: invalid {key} value {literal!r}') from exc
-        if not math.isfinite(value) or params[key] is not None:
+        if not math.isfinite(value) or not math.isfinite(simulated) or params[key] is not None:
             raise ValueError(f'{model_name}: non-finite or repeated {key}')
+        # A value the simulator reads as non-zero must not be taken as zero (it would hide an unsupported term).
+        if simulated and not value: value = simulated
         params[key] = value
+        literals[key] = literal
+        # Keep the card's decimal spelling so a zero exactly on a margin is not rounded across it. Underflowed
+        # literals stay at zero so a huge negative exponent cannot expand.
+        exact[key] = Fraction(literal) if value else Fraction(0)
+
+    if params['tnom'] is not None:
+        # BSIM4 divides by the nominal temperature in Kelvin, so it must be positive in both evaluations.
+        if exact['tnom'] + Fraction('273.15') <= 0 or _ngspice_eval(literals['tnom']) + 273.15 <= 0:
+            raise ValueError(f'{model_name}: nominal temperature {literals["tnom"]!r} is not above absolute zero')
 
     unsupported = {key: params[key] for key in VSAT_MODEL_PARAMS if params[key]}
     # Effective length affects Vsat only through length-dependent velocity or temperature terms.
@@ -87,13 +102,145 @@ def audit_model_temperature_params(library_path, model_name, *, length_nm):
     tnom = 27.0 if params['tnom'] is None else params['tnom']
     at = 33000.0 if params['at'] is None else params['at']
     vsat = None if unsupported or extra_bins else params['vsat']
-    if vsat is not None and params['lvsat']: vsat += params['lvsat'] * (1000.0 / length_nm)
-    zero = tnom + vsat * (tnom + 273.15) / at if vsat is not None and at > 0 else None
+    zero = None
+    if vsat is not None:
+        vsat, zero = _effective_vsat_and_zero(params, exact, literals, tnom, at, length_nm)
     if any(value is not None and not math.isfinite(value) for value in (vsat, zero)):
         raise ValueError(f'{model_name}: non-finite analytical Vsat')
     return dict(params, length_nm=length_nm, tnom_eff_c=tnom, at_eff_m_s=at, vsat_eff_m_s=vsat, t_vsat_zero_c=zero,
                 unsupported_vsat_params=unsupported, extra_bins=sorted(extra_bins),
                 explicit_temp_param_count=sum(params[key] is not None for key in TEMPERATURE_PARAMS))
+
+SPICE_NUMBER = re.compile(r'([+-]?)(\d*)(?:\.(\d*))?(?:[ed]([+-]?)(\d+))?(t|g|meg|k|mil|m|u|n|p|f|a)?')
+MAX_SPICE_EXPONENT = 1_000_000
+SPICE_SCALES = dict(t=12, g=9, meg=6, k=3, mil=-6, m=-3, u=-6, n=-9, p=-12, f=-15, a=-18)
+
+def _ngspice_eval(literal):
+    """Evaluate a decimal literal the way ngspice 44.2 `inpeval.c` does, so it can differ from `float()` by ulps or
+    underflow to zero. Digits accumulate in binary64 as C's `10 * mantis + *here - '0'` (the character code is added
+    first, then 48 is subtracted, with a rounding after each), then the result is scaled once by `pow(10, exponent)`."""
+    match = SPICE_NUMBER.fullmatch(literal.lower())
+    if not match or not (match[2] or match[3]): raise ValueError(f'invalid SPICE number {literal!r}')
+    # ngspice counts exponent digits in a 32-bit C `int`, so a huge exponent wraps around to another value. Refuse any
+    # exponent far inside that range instead of guessing which value the simulator would read.
+    digits = (match[5] or '').lstrip('0')
+    if (len(digits) > len(str(MAX_SPICE_EXPONENT)) or int(digits or 0) > MAX_SPICE_EXPONENT
+            or len(match[3] or '') > MAX_SPICE_EXPONENT):
+        raise ValueError(f'SPICE number {literal!r} has an exponent beyond the supported range')
+    mantis = 0.0
+    for digit in (match[2] or '') + (match[3] or ''):
+        mantis = (10.0 * mantis + ord(digit)) - 48.0
+    exponent = -len(match[3] or '') + (-1 if match[4] == '-' else 1) * int(digits or 0)
+    if match[6]:
+        exponent += SPICE_SCALES[match[6]]
+        if match[6] == 'mil': mantis *= 25.4
+    if abs(exponent) > MAX_SPICE_EXPONENT:
+        raise ValueError(f'SPICE number {literal!r} has an exponent beyond the supported range')
+    try:
+        scale = math.pow(10.0, float(exponent))
+    except OverflowError:
+        scale = math.inf if exponent > 0 else 0.0
+    return (-1.0 if match[1] == '-' else 1.0) * mantis * scale
+
+def _effective_vsat_and_zero(params, exact, literals, tnom, at, length_nm):
+    """Return the effective Vsat and the Vsat zero, both on the side that fails closed.
+
+    Two evaluations must agree: the exact decimal value of the card (the deck spells the length `l=<length_nm>n`)
+    and the simulator's own binary64 evaluation of the same literals (`INPevaluate` and `b4temp.c`). A non-positive
+    nominal Vsat in either one is reported as such. The zero is the root closest to Tnom among the exact root and
+    the simulator-coefficient root, rounded toward Tnom, then walked toward Tnom while the simulator's float64 Vsat(T)
+    is not positive.
+    """
+    leff = _ngspice_eval(f'{length_nm}n')
+    inv_l = 1.0e-6 / leff if leff else math.inf
+    lvsat_sim = _ngspice_eval(literals['lvsat']) if 'lvsat' in literals else 0.0
+    vsat_sim = _ngspice_eval(literals['vsat']) + (lvsat_sim * inv_l if lvsat_sim else 0.0)
+    tnom_sim = _ngspice_eval(literals['tnom']) if 'tnom' in literals else 27.0
+    at_sim = _ngspice_eval(literals['at']) if 'at' in literals else 33000.0
+    if not all(math.isfinite(value) for value in (vsat_sim, tnom_sim, at_sim)): return math.inf, math.inf
+    exact_vsat = exact['vsat'] + exact.get('lvsat', Fraction(0)) * 1000 / Fraction(str(length_nm))
+    vsat = vsat_sim
+    if exact_vsat <= 0 or vsat_sim <= 0:
+        try:
+            exact_float = float(exact_vsat)
+        except OverflowError:
+            exact_float = -sys.float_info.max
+        vsat = min(exact_float, vsat_sim)
+    if at == 0 or not math.isfinite(vsat): return vsat, None
+    # Evaluate the roots in rational arithmetic so neither an intermediate float overflow nor rounding moves a root
+    # across a strict margin; only a root beyond the float range (a tiny finite AT) saturates, on its own side.
+    exact_tnom = exact.get('tnom', Fraction(tnom))
+    roots = [exact_tnom + exact_vsat * (exact_tnom + Fraction('273.15')) / exact.get('at', Fraction(at))]
+    if at_sim:
+        roots.append(Fraction(tnom_sim) + Fraction(vsat_sim) * (Fraction(tnom_sim) + Fraction(273.15)) / Fraction(at_sim))
+    root = min(roots) if at > 0 else max(roots)
+    try:
+        zero = float(root)
+    except OverflowError:
+        return vsat, sys.float_info.max if root > 0 else -sys.float_info.max
+    if at > 0 and Fraction(zero) > root: zero = math.nextafter(zero, -math.inf)
+    if at < 0 and Fraction(zero) < root: zero = math.nextafter(zero, math.inf)
+    return vsat, _first_float64_zero(vsat_sim, at_sim, tnom_sim, zero)
+
+def _float_order(value):
+    """Map a finite binary64 to an integer that grows with the value, so floats can be bisected exactly."""
+    bits = struct.unpack('>Q', struct.pack('>d', value))[0]
+    return bits ^ (1 << 63) if bits < 1 << 63 else bits ^ (2 ** 64 - 1)
+
+def _float_from_order(key):
+    bits = key ^ (1 << 63) if key >= 1 << 63 else key ^ (2 ** 64 - 1)
+    return struct.unpack('>d', struct.pack('>Q', bits))[0]
+
+def _first_float64_zero(vsat_sim, at_sim, tnom_sim, zero):
+    """Return the temperature closest to Tnom where the simulator's binary64 Vsat(T) is not positive.
+
+    `b4temp.c` evaluates Vsat(T) = Vsat - AT * ((T + 273.15) / (Tnom + 273.15) - 1). Every step is a monotone rounding,
+    so on the decaying side of Tnom the test is false up to a first float and true from there on. That float is found
+    by bisecting the ordered binary64 values between Tnom and the analytical zero (at most 64 steps). An overflowing
+    product counts as not positive; NaN does too. The zero is kept when it is on the wrong side of Tnom or when the
+    simulator is still positive there.
+    """
+    if not at_sim or (zero <= tnom_sim if at_sim > 0 else zero >= tnom_sim): return zero
+    kelvin = tnom_sim + 273.15
+
+    def gone(temperature):
+        return not vsat_sim - at_sim * ((temperature + 273.15) / kelvin - 1.0) > 0
+
+    if gone(tnom_sim) or not gone(zero): return zero
+    clear, lost = _float_order(tnom_sim), _float_order(zero)
+    while abs(clear - lost) > 1:
+        middle = (clear + lost) // 2
+        if gone(_float_from_order(middle)): lost = middle
+        else: clear = middle
+    return _float_from_order(lost)
+
+def vsat_shortfall_c(at, zero, minimum=150.0):
+    """Return how far the Vsat zero misses its margin in C (< 0 passes), None when AT == 0.
+
+    Vsat(T) = Vsat(Tnom) - AT * (T / Tnom - 1): AT > 0 reaches zero above Tnom, AT < 0 below it.
+    The zero is compared directly with the hot limit `minimum` or the mirrored cold limit so no
+    reflection can round a root across the margin. Returns inf when the zero is unusable.
+    """
+    if at is not None and not qualification.finite_number(at):
+        return math.inf
+    if at == 0:
+        return None
+    if not qualification.finite_number(zero):
+        return math.inf
+    # A missing AT is judged by the reported zero alone, as before.
+    if at is None or at > 0:
+        return minimum - zero
+    return zero - (REQUIRED_TEMPERATURES[0] + REQUIRED_TEMPERATURES[-1] - minimum)
+
+
+def vsat_margin_ok(at, zero, minimum=150.0):
+    """Require the Vsat zero strictly beyond the hot limit `minimum` (AT > 0) or the mirrored cold limit (AT < 0).
+
+    A missing AT keeps the legacy hot-side rule, where a zero exactly at `minimum` still passes.
+    """
+    shortfall = vsat_shortfall_c(at, zero, minimum)
+    return shortfall is None or shortfall < 0 or (shortfall == 0 and at is None)
+
 
 def dc_succeeded(row):
     return (isinstance(row, dict) and row.get('converged') is True
@@ -168,6 +315,8 @@ def evaluate_requalification_gate(device, param_audit, samples, *, supply_v, dc_
     vsat, zero = param_audit.get('vsat_eff_m_s'), param_audit.get('t_vsat_zero_c', math.nan)
     at = param_audit.get('at_eff_m_s')
     margin = (finite(at) and at <= 0) if zero is None else (finite(zero) and zero >= 150)
+    if not (zero is None and finite(at) and at == 0):
+        margin = vsat_margin_ok(at, zero)
     if unsupported or not finite(vsat) or vsat <= 0 or not margin:
         reasons.append('vsat_margin_insufficient')
 

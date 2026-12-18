@@ -9,50 +9,63 @@ def rising_samples(path, clock, signals):
 
 
 def clock_samples(path, clock, signals, *, level):
-    """Read outputs after the clock transitions to the selected level."""
+    """Read settled clock edges, including the first low sample for reset."""
     names = {clock, *signals}
     codes, values = {}, {}
     trace = []
     depth = 0
     definitions_complete = False
-    event = previous_tick = None
+    in_comment = False
+    previous_tick, previous_clock = 0, None
 
     def record():
-        if event == level:
+        nonlocal previous_clock
+        value = values.get(codes[clock])
+        edge = previous_clock == '0' if level == '1' else previous_clock != '0'
+        if edge and value == level:
             trace.append(tuple(values[codes[name]] for name in signals))
+        previous_clock = value
 
     with path.open() as stream:
         for raw in stream:
             line = raw.strip()
-            if line.startswith('$scope '):
-                depth += 1
-            elif line.startswith('$upscope '):
-                depth -= 1
-            elif line.startswith('$var ') and depth == 1:
-                _, _, _, code, name, *_ = line.split()
-                if name in names:
-                    codes[name] = code
-            elif line.startswith('$enddefinitions'):
-                assert codes.keys() == names, 'Incomplete testbench VCD'
-                definitions_complete = True
-            elif definitions_complete and line.startswith('#'):
+            command = line.split(None, 1)[0] if line.startswith('$') else None
+            if in_comment or command == '$comment':
+                in_comment = '$end' not in line.split()
+                continue
+            if not definitions_complete:
+                if command == '$scope':
+                    depth += 1
+                elif command == '$upscope':
+                    depth -= 1
+                elif command == '$var' and depth == 1:
+                    _, _, _, code, name, *_ = line.split()
+                    if name in names:
+                        codes[name] = code
+                elif command == '$enddefinitions':
+                    assert codes.keys() == names, 'Incomplete testbench VCD'
+                    definitions_complete = True
+                continue
+            if not line or command is not None:
+                continue
+            if line.startswith('#'):
                 if not re.fullmatch(r'#[0-9]+', line):
                     raise AssertionError(f'Malformed VCD time marker {line!r}')
                 tick = int(line[1:])
-                if previous_tick is not None and tick < previous_tick:
+                if tick < previous_tick:
                     raise AssertionError(f'VCD time decreased from tick {previous_tick} to tick {tick}')
-                record()
-                previous_tick, event = tick, None
-            elif previous_tick is not None and line:
+                if tick > previous_tick:
+                    record()
+                    previous_tick = tick
+            else:
                 if line[0] == 'b':
                     value, code = line[1:].split()
                 else:
                     value, code = line[0], line[1:]
                 if code in codes.values():
                     values[code] = value
-                    if code == codes[clock]:
-                        event = value
-    record()
+    if definitions_complete:
+        record()
     assert codes.keys() == names and trace, 'Incomplete testbench VCD'
     return trace
 

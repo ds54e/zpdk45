@@ -16,6 +16,7 @@ import json
 import re
 
 from generators.klayout import release
+from generators.klayout.netlist_ref import reference_base
 
 ROOT = Path(__file__).resolve().parents[2]
 VERSION = '1'
@@ -24,111 +25,15 @@ GAPS = ('Bent/serpentine resistor extraction NOT_TESTED', 'MOM native extraction
         'Hierarchical extraction NOT_SUPPORTED', 'Schematic import NOT_SUPPORTED')
 
 
-# Generated helper stays beside the deck. JSON is parsed by pinned Python's
-# standard library; the embedded Ruby needs no optional JSON extension.
-REFERENCE_HELPER = r'''# zpdk45 project code (Apache-2.0), run by KLayout.
-# KLayout is a separate GPL program used by the PDK, not distributed with it.
-"""Read expected-partition JSON and emit KLayout's own netlist serialization."""
-import json
-from pathlib import Path
-import re
-import sys
-from decimal import Decimal
-from fractions import Fraction
-from importlib.metadata import version
-
-EXPECTED_TOOLS = __EXPECTED_TOOLS__
-
-
-def check_identity(actual_python=None, distribution_version=None):
-    actual_python = actual_python or ".".join(map(str, sys.version_info[:3]))
-    actual_version = distribution_version if distribution_version is not None else version("klayout")
-    expected_python = EXPECTED_TOOLS["python"]
-    policy = expected_python.get("version_match", "exact")
-    observed = actual_python if policy == "exact" else ".".join(actual_python.split(".")[:2])
-    if policy not in ("exact", "major.minor") or observed != expected_python["version"]:
-        raise ValueError("Reference helper Python version mismatch")
-    if actual_version != EXPECTED_TOOLS["klayout_version"]:
-        raise ValueError("Reference helper KLayout distribution version mismatch")
-    return dict(python_version=actual_python, distribution_version=actual_version,
-                admitted_wheel=EXPECTED_TOOLS["wheel"], archive_rehashed=False)
-
-
-def reject_duplicate_keys(pairs):
-    result = {}
-    for key, value in pairs:
-        if key in result:
-            raise ValueError('Duplicate reference key: ' + key)
-        result[key] = value
-    return result
-
-
-def load_reference(path):
-    spec = json.loads(Path(path).read_text(), object_pairs_hook=reject_duplicate_keys,
-                      parse_float=Decimal, parse_constant=lambda value: (_ for _ in ()).throw(ValueError('NON_NUMERIC: '+value)))
-    if not isinstance(spec, dict) or type(spec.get('schema_version')) is not int or spec['schema_version'] not in (1, 2):
-        raise ValueError('Invalid reference schema')
-    fields = {'schema_version', 'circuit', 'expected_nets'}
-    if spec['schema_version'] == 2:
-        fields.add('devices')
-    if set(spec) != fields:
-        raise ValueError('Invalid reference fields')
-    identifier = re.compile(r'[A-Za-z][A-Za-z0-9_]*')
-    if not isinstance(spec['circuit'], str) or not identifier.fullmatch(spec['circuit']):
-        raise ValueError('Invalid reference circuit')
-    groups = spec['expected_nets']
-    if not isinstance(groups, list) or not groups:
-        raise ValueError('Expected a nonempty net partition')
-    seen = set()
-    for group in groups:
-        if not isinstance(group, list) or not group:
-            raise ValueError('Empty or invalid reference net')
-        for label in group:
-            if not isinstance(label, str) or not identifier.fullmatch(label) or label in seen:
-                raise ValueError('Invalid or duplicate reference label')
-            seen.add(label)
-    if spec["schema_version"] == 2:
-        validate_devices(spec, seen, identifier)
-    return spec
-
-
-def build_reference(spec, db, public=None):
-    reference = db.Netlist()
-    circuit = db.Circuit()
-    circuit.name = spec['circuit']
-    reference.add(circuit)
-    by_label = {}
-    for labels in spec['expected_nets']:
-        name = ','.join(sorted(labels))
-        if public is not None:
-            label, = labels  # Flattened CDL has one label per net.
-            name = public.get(label, '@'+label)
-        net = circuit.create_net(name)
-        for label in sorted(labels):
-            by_label[label] = net
-            if public is None or label in public:
-                pin_name = label if public is None else public[label]
-                circuit.connect_pin(circuit.create_pin(pin_name), net)
-    add_reference_devices(spec, reference, circuit, db, by_label)
-    return reference
-
-
-def main():
-    if len(sys.argv) not in (2, 3):
-        raise ValueError('Supply a partition file and optionally a mixed CDL label map')
-    spec = load_reference(sys.argv[1])
-    identity = check_identity()
-    sys.stderr.write('ZPDK45_REFERENCE_IDENTITY ' + json.dumps(identity, sort_keys=True) + '\n')
-    import klayout.db as db  # Native geometry only; existing pinned package.
-    public = None
-    if len(sys.argv) == 3:
-        public = {flat: name for name, flat in json.loads(Path(sys.argv[2]).read_text()).items()}
-    sys.stdout.write(build_reference(spec, db, public).to_s())
-
-
-if __name__ == '__main__':
-    main()
-'''
+def project_passive_contract(contract, selected):
+    name = contract.get('name')
+    if selected >= (6, 0) or name not in ('res_poly', 'cap_mom', 'dio_np', 'dio_pn'):
+        return contract
+    projected = dict(contract, description=f'Geometry-only {name}; no electrical value or model.')
+    if name.startswith('dio_'):
+        prefix, marker, _ = contract['range_policy'].partition('Diode ID marker remains MISSING')
+        projected['range_policy'] = prefix + marker + '; no LVS, electrical junction value or model is assigned.'
+    return projected
 
 
 def load_tech(directory=ROOT / 'tech', *, selected=None):
@@ -136,16 +41,13 @@ def load_tech(directory=ROOT / 'tech', *, selected=None):
 
     directory = Path(directory)
     devices = directory.parent/'devices'
-    # The source release configuration also uses kit.json and owns the components.
     marker = directory/'kit.json'
     installed_kit = ((directory.parent/'libs.tech').is_dir()
                      or (marker.is_file() and 'components' not in release.read(marker)))
-    if installed_kit:
-        for path in (devices, devices/'hvt'):
-            if not path.is_dir():
-                raise FileNotFoundError(ENOENT, 'Missing installed kit directory', str(path))
-    # Legacy partial input trees override individual base contracts and rules.
-    # A complete kit supplies its own validated threshold rules and classes.
+    for path in (devices, devices/'hvt') if installed_kit else ():
+        if not path.is_dir():
+            raise FileNotFoundError(ENOENT, 'Missing installed kit directory', str(path))
+    # Legacy partial inputs overlay the source contracts and rules.
     base_overlay = (devices.is_dir() and directory != ROOT/'tech'
                     and not (devices/'hvt').exists() and not (directory/'hvt.json').exists())
     projection_dir = ROOT/'tech' if base_overlay else directory
@@ -162,21 +64,15 @@ def load_tech(directory=ROOT / 'tech', *, selected=None):
     else:
         tech = load_effective_tech(directory, projection=selection)
         tech['rules.json']['rules'] = tech.pop('base_rules')
-        # The DRC title can carry an explicit version. The LVS identity hashes
-        # only the projected technology, even when read from a newer source.
-        tech.pop('kit_version', None)
-    if not devices.is_dir():
-        devices = ROOT/'devices'
-    # In the source tree the pinned fit reader sees the full technology.
-    # Installed contracts resolve against the kit's projected inputs.
+    devices = devices if devices.is_dir() else ROOT/'devices'
+    # The pinned fit reader sees the full source technology or the installed projection.
     reader, _ = release.mos_reader(not installed_kit or selection.oxide)
     try:
         resolved = reader.load_contracts(ROOT if base_overlay else devices.parent)
     except ValueError as error:
         if not installed_kit or str(error) != 'Expected one HVT variant of each core MOS':
             raise
-        # The reader validates the contracts before checking for a complete pair.
-        # Name the absent contract when exactly one standard path is missing.
+        # Name the absent HVT or base contract when exactly one standard path is missing.
         standard = ('nfet_core.json', 'pfet_core.json', 'hvt/nfet_hvt.json', 'hvt/pfet_hvt.json')
         missing = [devices/name for name in standard if not (devices/name).exists()]
         if len(missing) == 1:
@@ -185,8 +81,7 @@ def load_tech(directory=ROOT / 'tech', *, selected=None):
     paths = {p.name: p for p in devices.glob('*.json')}
     required = selection.ownership.installed_non_mos_devices
     if installed_kit and required is not None:
-        missing = sorted({name + '.json' for name in required} - paths.keys())
-        if missing:
+        if missing := sorted({name + '.json' for name in required} - paths.keys()):
             raise FileNotFoundError(ENOENT, 'Missing installed device', str(devices/missing[0]))
     elif installed_kit or base_overlay:
         for source in (ROOT/'devices').glob('*.json'):
@@ -199,12 +94,12 @@ def load_tech(directory=ROOT / 'tech', *, selected=None):
                 raise FileNotFoundError(ENOENT, 'Missing installed device', str(devices/source.name))
             if base_overlay:
                 paths[source.name] = source
-
     core, diodes, passives = {}, {}, {}
     for filename, path in sorted(paths.items()):
         contract = json.loads(path.read_bytes())
         if not selection.includes('devices/' + filename, contract):
             continue
+        contract = contract if installed_kit else project_passive_contract(contract, selection.version)
         name = contract['name']
         if contract.get('spice_model'):
             core[name] = contract
@@ -214,19 +109,20 @@ def load_tech(directory=ROOT / 'tech', *, selected=None):
             passives[name] = contract
 
     variants = {}
-    for name, contract in resolved.items():
-        if contract['threshold'] == 'hvt':
-            relative = f'devices/hvt/{name}.json'
-            path = (ROOT if base_overlay else devices.parent) / relative
-            if selection.includes(relative, json.loads(path.read_bytes())):
-                variants[name] = {key: contract[key] for key in
-                                  ('well', 'implant', 'threshold', 'spice_model', 'spice_wrapper')}
+    for name in (name for name, contract in resolved.items() if contract['threshold'] == 'hvt'):
+        contract = resolved[name]
+        relative = f'devices/hvt/{name}.json'
+        path = (ROOT if base_overlay else devices.parent) / relative
+        if selection.includes(relative, json.loads(path.read_bytes())):
+            variants[name] = {key: contract[key] for key in
+                              ('well', 'implant', 'threshold', 'spice_model', 'spice_wrapper')}
     if selection.includes('devices/thkox'):
         io_dir = ROOT/'devices' if base_overlay and not (devices/'thkox').is_dir() else devices
         owners = selection.ownership if io_dir == devices else release.checkout_ownership()
         tech['io_body_modes'] = owners.body_modes(selection.version)
         tech['io_devices'] = io_contracts(io_dir, owners, selection.version)
-    return tech | {'devices': core, 'variants': variants, **passives, 'diodes': diodes}
+    return tech | {'devices': core, 'variants': variants, **passives, 'diodes': diodes,
+                   'kit_version': selection.version}
 
 
 def io_contracts(devices, owners, selected):
@@ -242,6 +138,7 @@ def io_contracts(devices, owners, selected):
 
 
 def fingerprint(doc):
+    doc = {key: value for key, value in doc.items() if key != 'kit_version'}
     return hashlib.sha256(json.dumps(doc, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
 
 
@@ -309,8 +206,7 @@ def generic_text_guard(doc, *, inductor=False):
     """Preflight geometry only; never let a generic text bridge physical nets."""
     layers, conductors, cuts, edges, taps = specification(doc)
     needed = set(conductors + cuts)
-    for parts, _, _ in taps.values():
-        needed.update(parts)
+    needed.update(part for parts, _, _ in taps.values() for part in parts)
     labelled = sorted(set(conductors) | {v[2] for v in taps.values()})
     connected = {name for pair in edges for name in pair} | set(taps) | {v[1] for v in taps.values()}
     if 'text' not in layers:
@@ -706,7 +602,7 @@ def zpdk45_io_source(region, sides, d, s, b, host, spec, marker_polygon, local)
 end
 '''
 
-def mos_runtime(io):
+def mos_runtime(io, *, per_instance_m=False, check_diffusion=False):
     """Render the MOS extractor for the selected device contracts."""
     ordered_terminals = r'''def zpdk45_mos_terminals(spec, nets)
   d, g, s, b = nets
@@ -751,7 +647,52 @@ end
                  'nets[1], nets[3], *[nets[0], nets[2]].sort')
     groups = 'groups.each do |topology, group|' if io else 'groups.values.each do |group|'
     key_nets = 'key[4,4]' if io else 'key[4..-1]'
-    return (r'''
+    diffusion_index = r'''    sd_islands = Zpdk45ShapeIndex.islands(sd, owned)
+''' if check_diffusion else ''
+    check_polarity = r'''      adjacent = sides.map do |side|
+        probe = probes[side]
+        hits = sd_islands.hits(probe, true)
+        raise "GATE_SD_EDGES" unless hits.size == 1
+        [hits.first, sd_islands.local(probe.bbox, temporary, hits.first)]
+      end
+      unless spec.key?("body_tap") # IO already validates its own active and tap.
+        island = islands.local(box, temporary, island_hits.first)
+        local_material = ->(name, shape) { material_indexes.fetch(name).local(shape.bbox, temporary) }
+        unless covers.call(island, local_material.call(host[:well], island)) &&
+               other_wells.none? { |well| overlaps.call(island, local_material.call(well, island)) }
+          raise "MOS_ACTIVE_WELL"
+        end
+        adjacent.each do |_, diffusion|
+          unless covers.call(diffusion, local_material.call(host[:implant], diffusion)) &&
+                 !overlaps.call(diffusion, local_material.call(host[:opposite_implant], diffusion))
+            raise "MOS_SD_IMPLANT"
+          end
+        end
+      end
+''' if check_diffusion else ''
+    gather = r'''      gate_id, body_id, *diffusion_ids = [g, b, d, s].map { |net| net ? net.cluster_id : -1 }
+      topology = [island_hits.first, kind, gate_id, body_id, diffusion_ids.sort]
+      (groups[topology] ||= []) << {
+        kind: kind, w: w, l: length, sd: adjacent.map(&:first),
+        terminals: {"D" => d, "G" => g, "S" => s, "B" => b}
+      }
+''' if check_diffusion else r'''      pair = [d,s].sort_by { |net| zpdk45_net_name(net) }
+      topology = [island_hits.first, kind, zpdk45_net_name(g), zpdk45_net_name(b), pair.map { |net| zpdk45_net_name(net) }]
+      if groups.key?(topology)
+        previous = groups[topology]
+        raise "AMBIGUOUS_GATE_DIMENSIONS" unless previous[:w] == w && previous[:l] == length
+        previous[:nf] += 1
+      else
+        groups[topology] = {kind: kind, w: w, l: length, nf: 1, terminals: {"D" => d, "G" => g, "S" => s, "B" => b}}
+      end
+'''
+    if check_diffusion:
+        groups = 'zpdk45_mos_chains(groups) do |topology, group|' if io else 'zpdk45_mos_chains(groups) do |_, group|'
+    # Each extracted island contributes one unit to the parallel count.
+    check_merged_m = r'''      bounds = specs.fetch(group[:kind])[:parameters].fetch("M")
+      raise "OUT_OF_RANGE_M" unless bounds[:min] <= group[:m] && group[:m] <= bounds[:max] && group[:m] % bounds[:grid] == 0
+''' if not per_instance_m else ''
+    return ((MOS_CHAINS if check_diffusion else '') + r'''
 def zpdk45_mos_class(netlist, kind, cache, spec)
   return cache[kind] if cache.key?(kind)
   cls = RBA::DeviceClass.new
@@ -861,7 +802,7 @@ def zpdk45_mos_extract(owner, circuit, raw_active, gate, sd, poly, material_laye
     end
     islands = Zpdk45ShapeIndex.islands(raw_active, owned)
     sd_index = Zpdk45ShapeIndex.material(sd, owned)
-    material_indexes = material_layers.transform_values { |layer| Zpdk45ShapeIndex.material(layer, owned) }
+''' + diffusion_index + r'''    material_indexes = material_layers.transform_values { |layer| Zpdk45ShapeIndex.material(layer, owned) }
     hosts = specs.select { |_, spec| spec.key?("class_by_marker") }
     svt, hvt = markers.fetch("svt"), markers.fetch("hvt")
     groups = {}
@@ -922,7 +863,7 @@ def zpdk45_mos_extract(owner, circuit, raw_active, gate, sd, poly, material_laye
         raise "OUT_OF_RANGE_#{key}" unless bounds[:min] <= value && value <= bounds[:max]
 ''' + check_choices + r'''      end
       raise "AMBIGUOUS_ACTIVE_ISLAND" unless island_hits.size == 1
-      if kind == "var_nmos"
+''' + check_polarity + r'''      if kind == "var_nmos"
         # Require the PCell's explicit S/D conductor join. The n-well alone
         # must not turn an unjoined transistor-shaped island into this device.
         # This second graph omits well/body connections, but retains every
@@ -955,16 +896,7 @@ def zpdk45_mos_extract(owner, circuit, raw_active, gate, sd, poly, material_laye
 ''' + order_diffusions + r'''      if kind == "var_nmos"
         raise "VARACTOR_WELL_TERMINAL" unless d && s && b && d.cluster_id == s.cluster_id && d.cluster_id == b.cluster_id
       end
-      pair = [d,s].sort_by { |net| zpdk45_net_name(net) }
-      topology = [island_hits.first, kind, zpdk45_net_name(g), zpdk45_net_name(b), pair.map { |net| zpdk45_net_name(net) }]
-      if groups.key?(topology)
-        previous = groups[topology]
-        raise "AMBIGUOUS_GATE_DIMENSIONS" unless previous[:w] == w && previous[:l] == length
-        previous[:nf] += 1
-      else
-        groups[topology] = {kind: kind, w: w, l: length, nf: 1, terminals: {"D" => d, "G" => g, "S" => s, "B" => b}}
-      end
-    end
+''' + gather + r'''    end
     parallel = {}
     varactors = []
     ''' + groups + r'''
@@ -985,9 +917,7 @@ def zpdk45_mos_extract(owner, circuit, raw_active, gate, sd, poly, material_laye
     end
     classes = {}
     parallel.values.each_with_index do |group, index|
-      bounds = specs.fetch(group[:kind])[:parameters].fetch("M")
-      raise "OUT_OF_RANGE_M" unless bounds[:min] <= group[:m] && group[:m] <= bounds[:max] && group[:m] % bounds[:grid] == 0
-      device = circuit.create_device(zpdk45_mos_class(owner.netlist, group[:kind], classes, specs.fetch(group[:kind])), "MOS#{index+1}")
+''' + check_merged_m + r'''      device = circuit.create_device(zpdk45_mos_class(owner.netlist, group[:kind], classes, specs.fetch(group[:kind])), "MOS#{index+1}")
       {"W" => group[:w], "L" => group[:l], "NF" => group[:nf], "M" => group[:m]}.each { |key, value| device.set_parameter(key, value) }
       group[:terminals].each { |terminal, net| device.connect_terminal(terminal, net) if net }
       record = [group[:kind], group[:w], group[:l], group[:nf], group[:m], *%w[D G S B].map { |terminal| zpdk45_net_name(group[:terminals][terminal]) }]
@@ -1012,7 +942,35 @@ end
 ''')
 
 
-MOS_RUNTIME = mos_runtime(True)
+MOS_CHAINS = r'''
+def zpdk45_mos_chains(groups)
+  groups.each do |topology, fingers|
+    by_sd = Hash.new { |hash, id| hash[id] = [] }
+    fingers.each_with_index { |finger, i| finger[:sd].each { |id| by_sd[id] << i } }
+    seen = Array.new(fingers.size, false)
+    fingers.each_with_index do |first, i|
+      next if seen[i]
+      stack = [i]
+      seen[i] = true
+      nf = 0
+      until stack.empty?
+        finger = fingers[stack.pop]
+        raise "AMBIGUOUS_GATE_DIMENSIONS" unless finger.values_at(:w, :l) == first.values_at(:w, :l)
+        nf += 1
+        finger[:sd].each do |id|
+          # Exhaust each diffusion's adjacency list only once.
+          (by_sd.delete(id) || []).each do |neighbor|
+            next if seen[neighbor]
+            seen[neighbor] = true
+            stack << neighbor
+          end
+        end
+      end
+      yield topology, first.merge(nf: nf)
+    end
+  end
+end
+'''
 
 
 RES_RUNTIME = r'''
@@ -1182,7 +1140,37 @@ end
 '''
 
 
-MOM_RUNTIME = r'''
+def mom_runtime(hardened):
+    frame = r'''      # Normalize horizontal fingers by exchanging X and Y in the probes.
+      transpose = RBA::Trans.new(1, true, 0, 0)
+      has_buses = lambda do |axis|
+        b = box.transformed(axis)
+        metals.values.any? do |metal|
+          next false unless overlaps.call(metal, domain)
+          [[b.left,b.bottom-1,b.right,b.bottom], [b.left,b.top,b.right,b.top+1]].all? do |coords|
+            covers.call(metal, region.call(coords, axis))
+          end
+        end
+      end
+      axis = RBA::Trans.new
+      if has_buses.call(transpose)
+        raise "MOM_OUTSIDE_MARKER" if has_buses.call(axis)
+        axis = transpose
+      end
+      box = box.transformed(axis)
+''' if hardened else ''
+    frame_arg = ', axis' if hardened else ''
+    region_arg = ', axis = nil' if hardened else ''
+    region_box = 'axis ? RBA::Box.new(*coords).transformed(axis) : RBA::Box.new(*coords)' if hardened else 'RBA::Box.new(*coords)'
+    finger_box = 'piece.bbox.transformed(axis)' if hardened else 'piece.bbox'
+    pitch = r'''      selected.zip(rows).each do |layer, fingers|
+        width, space = stack.fetch("pitch").fetch("metal#{layer}")
+        raise "MOM_FINGER_WIDTH" unless fingers.all? { |_, _, left, right| right-left == width }
+        raise "MOM_FINGER_PITCH" unless fingers.each_cons(2).all? { |a,b| b[2]-a[3] == space }
+      end
+''' if hardened else ''
+    edges = ',b.left,b.right' if hardened else ''
+    return r'''
 def zpdk45_mom_extract(owner, circuit, marker, metal_layers, active, poly, spec, grid)
   owned = []
   begin
@@ -1211,8 +1199,8 @@ def zpdk45_mom_extract(owner, circuit, marker, metal_layers, active, poly, spec,
     classes = {}
     zpdk45_each_polygon(marker) do |polygon, index, temporary|
       raise "MOM_NONRECTANGULAR_MARKER" unless polygon.is_box?
-      region = lambda do |coords|
-        shape = RBA::Region.new(RBA::Box.new(*coords))
+      region = lambda do |coords''' + region_arg + r'''|
+        shape = RBA::Region.new(''' + region_box + r''')
         temporary << shape
         shape
       end
@@ -1230,7 +1218,7 @@ def zpdk45_mom_extract(owner, circuit, marker, metal_layers, active, poly, spec,
       terminal_nets = [[],[]]
       probe_box = box.enlarged(1)
       metals = metal_indexes.transform_values { |index| index.local(probe_box, temporary) }
-      metals.each do |name, metal|
+''' + frame + r'''      metals.each do |name, metal|
         clip = metal & domain
         temporary << clip
         pieces = clip.each_merged.to_a
@@ -1239,32 +1227,32 @@ def zpdk45_mom_extract(owner, circuit, marker, metal_layers, active, poly, spec,
         # A bus entering the marker occupies a complete inner horizontal strip.
         inner = [[box.left,box.bottom,box.right,box.bottom+1],
                  [box.left,box.top-1,box.right,box.top]]
-        raise "MOM_BUS_OVERLAP" if inner.any? { |coords| covers.call(metal, region.call(coords)) }
+        raise "MOM_BUS_OVERLAP" if inner.any? { |coords| covers.call(metal, region.call(coords''' + frame_arg + r''')) }
         # With equal left edges, finger diagnostics depend on the tool's
         # original enumeration of the clip. Keep that tie order exactly.
-        if pieces.map { |piece| piece.bbox.left }.uniq.size < pieces.size
+        if pieces.map { |piece| ''' + finger_box + r'''.left }.uniq.size < pieces.size
           original_clip = metal_layers.fetch(name) & domain
           temporary << original_clip
           pieces = original_clip.each_merged.to_a
         end
-        pieces = pieces.sort_by { |piece| piece.bbox.left }
+        pieces = pieces.sort_by { |piece| ''' + finger_box + r'''.left }
         layer_rows = []
         pieces.each do |piece|
           raise "MOM_NONRECTANGULAR_FINGER" unless piece.is_box?
-          b = piece.bbox
+          b = ''' + finger_box + r'''
           raise "MOM_OFF_GRID" unless [b.left,b.right,b.bottom,b.top].all? { |v| v % grid == 0 }
           side_probes = [[b.left-1,b.bottom,b.left,b.top], [b.right,b.bottom,b.right+1,b.top]]
           # Only the marker's outer vertical boundaries need outside probes.
-          raise "MOM_OUTSIDE_MARKER" if side_probes.each_with_index.any? { |coords,i| (i == 0 ? b.left == box.left : b.right == box.right) && overlaps.call(metal,region.call(coords)) }
+          raise "MOM_OUTSIDE_MARKER" if side_probes.each_with_index.any? { |coords,i| (i == 0 ? b.left == box.left : b.right == box.right) && overlaps.call(metal,region.call(coords''' + frame_arg + r''')) }
           edges = []
           edges << 0 if b.bottom == box.bottom
           edges << 1 if b.top == box.top
           raise "MOM_BUS_CONNECTION" unless edges.size == 1
           side = edges.first
-          probe = region.call(side == 0 ? [b.left,b.bottom-1,b.right,b.bottom] : [b.left,b.top,b.right,b.top+1])
+          probe = region.call(side == 0 ? [b.left,b.bottom-1,b.right,b.bottom] : [b.left,b.top,b.right,b.top+1]''' + frame_arg + r''')
           raise "MOM_BUS_CONNECTION" unless covers.call(metal,probe)
           terminal_nets[side] << net_indexes[name].net(probe, "MOM_BUS_CONNECTION", true)
-          layer_rows << [side,b.height]
+          layer_rows << [side,b.height''' + edges + r''']
           extremes << [b.left,b.right]
         end
         rows << layer_rows
@@ -1275,7 +1263,7 @@ def zpdk45_mom_extract(owner, circuit, marker, metal_layers, active, poly, spec,
       stack = spec.fetch("stacks")["metal#{bottom}:#{top}"]
       raise "MOM_UNSUPPORTED_STACK" unless stack
       raise "MOM_UNEQUAL_COUNTS" unless rows.map(&:size).uniq.size == 1
-      lengths = rows.flatten(1).map { |entry| entry[1] }.uniq
+''' + pitch + r'''      lengths = rows.flatten(1).map { |entry| entry[1] }.uniq
       raise "MOM_UNEQUAL_LENGTHS" unless lengths.size == 1
       raise "MOM_NOT_ALTERNATING" unless rows.all? { |row| row.each_cons(2).all? { |a,b| a[0] != b[0] } }
       count, length = rows.first.size, lengths.first
@@ -1288,7 +1276,7 @@ def zpdk45_mom_extract(owner, circuit, marker, metal_layers, active, poly, spec,
       # Both outer edges must be actual full buses, not clipped finger ends.
       metals.select { |name,metal| selected.include?(name.delete_prefix("metal").to_i) }.each_value do |metal|
         [[box.left,box.bottom-1,box.right,box.bottom], [box.left,box.top,box.right,box.top+1]].each do |coords|
-          raise "MOM_OUTSIDE_MARKER" unless covers.call(metal,region.call(coords))
+          raise "MOM_OUTSIDE_MARKER" unless covers.call(metal,region.call(coords''' + frame_arg + r'''))
         end
       end
       nets = terminal_nets.map do |items|
@@ -1577,7 +1565,7 @@ end
 
 def routed_io_guards(doc, policy):
     """Use the original GDS drawing checks and the selected oxide marker rules."""
-    from generators.klayout.generate import IO_DRAWING_FORMS, OXIDE_RUNTIME, oxide_expression
+    from generators.klayout.generate import KIT_RELEASE, OXIDE_RUNTIME, io_drawing_forms, oxide_expression
 
     layers, *_ = specification(doc)
     oxide = policy['marker']
@@ -1612,7 +1600,7 @@ def routed_io_guards(doc, policy):
         if rule['kind'] != 'supported_drawing':
             check = oxide_expression(rule, names, dbu)
             checks.append(f'raise "IO_INVALID_MARKER" unless {check}.is_empty?')
-    return [OXIDE_RUNTIME.rstrip(), IO_DRAWING_FORMS.rstrip(), ROUTED_IO_CLASS_ERROR.rstrip()], checks
+    return [OXIDE_RUNTIME.rstrip(), io_drawing_forms(doc.get('kit_version', KIT_RELEASE) >= (6, 0)).rstrip(), ROUTED_IO_CLASS_ERROR.rstrip()], checks
 
 
 ROUTED_IO_TAP_GUARD = r'''
@@ -1632,8 +1620,7 @@ def render_api(doc, *, routed_policy=None):
     """Plain Ruby API product. Reference facts: admitted class-page captures."""
     layers, conductors, cuts, edges, taps = specification(doc)
     needed = set(conductors + cuts)
-    for parts, _, _ in taps.values():
-        needed.update(parts)
+    needed.update(part for parts, _, _ in taps.values() for part in parts)
     if 'text' not in layers:
         raise ValueError('Missing text label layer')
     out = ['# zpdk45 project code (Apache-2.0), run by KLayout.',
@@ -1644,12 +1631,18 @@ def render_api(doc, *, routed_policy=None):
     out += ['# GAP ' + gap for gap in GAPS]
     spiral = 'ind_spiral' in doc
     io = 'io_devices' in doc
-    runtime = MOS_RUNTIME if io else mos_runtime(False)
+    hardened = doc.get('kit_version', ()) >= (6, 0)
+    runtime = mos_runtime(io, per_instance_m=hardened, check_diffusion=hardened)
+    lookup = LOOKUP_RUNTIME
+    if hardened:
+        lookup = lookup.replace('def local(box, temporary)', 'def local(box, temporary, ordinal = nil)').replace(
+            'region.insert(shape.polygon) }',
+            'region.insert(shape.polygon) if ordinal.nil? || shape.property(1) == ordinal }')
     if not excluded_markers(doc):
         runtime = runtime.replace(OXIDE_GATE_GUARD, '')
     if not spiral:
         runtime = runtime.replace(SPIRAL_PARAMETERS, '').replace(SPIRAL_NETS, '')
-    out += [LOOKUP_RUNTIME.rstrip(), runtime.rstrip()]
+    out += [lookup.rstrip(), runtime.rstrip()]
     if io:
         io_runtime = IO_RUNTIME
         if routed_policy is not None:
@@ -1669,9 +1662,12 @@ def render_api(doc, *, routed_policy=None):
         out.append('$mixed = true')
     if spiral:
         out.append(INDUCTOR_RUNTIME.rstrip())
+    resistor = RES_RUNTIME.rstrip()
+    if hardened:
+        resistor = resistor.replace('pieces.size == 1 && pieces.first.is_box?', '!pieces.empty? && pieces.all?(&:is_box?)')
     out += [
-            *([RES_RUNTIME.rstrip()] if 'res_poly' in doc else []), DIO_RUNTIME.rstrip(),
-            *([MOM_RUNTIME.rstrip()] if 'cap_mom' in doc else []),
+            *([resistor] if 'res_poly' in doc else []), DIO_RUNTIME.rstrip(),
+            *([mom_runtime(hardened).rstrip()] if 'cap_mom' in doc else []),
             fill_guard(doc).rstrip(), generic_text_guard(doc, inductor=spiral).rstrip(),
             'raise "input, reference_native and report are required" unless $input && $reference_native && $report',
             'layout = RBA::Layout.new',
@@ -1684,6 +1680,10 @@ def render_api(doc, *, routed_policy=None):
             'tops = layout.top_cells',
             'raise "Expected exactly one layout top cell" unless tops.size == 1',
             'top = tops.first']
+    if hardened:
+        out += ['# Same contract as --mixed-netlist: subcell text stays local, then the hierarchy is flattened.',
+            'layout.each_cell { |cell| layout.layer_indexes.each { |l| cell.shapes(l).each(RBA::Shapes::STexts).to_a.each(&:delete) } unless cell.cell_index == top.cell_index }',
+            'top.flatten(-1, true)']
     if spiral:
         out += [f'ind_layer = layout.find_layer({layers["inductor"]["gds_layer"]}, {layers["inductor"]["purposes"]["drawing"]})',
             'ind_markers = zpdk45_ind_markers(top, ind_layer)',
@@ -1691,7 +1691,7 @@ def render_api(doc, *, routed_policy=None):
             'ind_bodies = []',
             'if ind_markers',
             '  collections << ind_markers',
-            '  top.flatten(-1, true) # flat analog recognition in placed coordinates',
+            *([] if hardened else ['  top.flatten(-1, true) # flat analog recognition in placed coordinates']),
             'else',
             '  zpdk45_guard_generic_text($input, nil) # release preflight geometry before building the main netlist',
             'end']
@@ -1779,10 +1779,13 @@ def render_api(doc, *, routed_policy=None):
             (', mos_spec' if io else '')+')',
             'else',
             '  matched = owner.compare(comparer) && mos_equal',
+            *(['  partition = ->(circuit) { circuit.each_net.map { |net| net.each_pin.map { |item| item.pin.name }.sort }.reject(&:empty?).sort }',
+               '  matched &&= partition.call(extracted) == partition.call(reference_top)'] if hardened else []),
             'end',
             'owner.write($report)',
             'rescue => error',
             *(['warn "MOS_CAUSE #{error.message}" if error.message.start_with?("IO_")'] if io else []),
+            *(['warn "MOS_CAUSE #{error.message}" if %w[MOS_ACTIVE_WELL MOS_SD_IMPLANT].include?(error.message)'] if hardened else []),
             'warn "MOS_CAUSE #{error.message}" if %w[DBU_MISMATCH NONRECTANGULAR_GATE GATE_OUTSIDE_WELL AMBIGUOUS_WELL BOTH_IMPLANTS UNSUPPORTED_GATE_CLASS MISSING_IMPLANT MISSING_VTG PARTIAL_VTH UNSUPPORTED_VTH'+(' UNSUPPORTED_THKOX' if excluded_markers(doc) else '')+' GATE_SD_EDGES OFF_GRID OUT_OF_RANGE_W OUT_OF_RANGE_L AMBIGUOUS_ACTIVE_ISLAND AMBIGUOUS_TERMINAL_GEOMETRY AMBIGUOUS_GATE_DIMENSIONS OUT_OF_RANGE_NF OUT_OF_RANGE_M VARACTOR_WELL_TERMINAL].include?(error.message)',
             'warn "RES_CAUSE #{error.message.sub(/^RES_/, "")}" if error.message.start_with?("RES_")',
             *(['warn "IND_CAUSE #{error.message}" if error.message.start_with?("IND_")'] if spiral else []),
@@ -2081,8 +2084,10 @@ def mom_specification(doc, common):
                     [exact(resolver.resolve(item[k])/scale) for k in ('min','max','grid')]))
                 if params[key]['min'] > params[key]['max']:
                     raise ValueError('Empty MOM range')
-            _, _, _, _, _, _, _, _, gap = _mom_plan(resolver, resolver.metals)
-            stacks[bottom+':'+str(top)] = dict(parameters=params, gap=exact(gap))
+            metals, widths, spaces, _, _, _, _, _, gap = _mom_plan(resolver, resolver.metals)
+            stack = stacks[bottom+':'+str(top)] = dict(parameters=params, gap=exact(gap))
+            if doc.get('kit_version', ()) >= (6, 0):
+                stack['pitch'] = {metal: [exact(widths[metal]), exact(spaces[metal])] for metal in metals}
     if not stacks:
         raise ValueError('Empty MOM connection set')
     # Stack-dependent L bounds are selected before reference conversion.
@@ -2152,12 +2157,17 @@ SPIRAL_REFERENCE = r'''    if instance['device'] == 'ind_spiral':
             raise ValueError('IND_WIDE_SPACE')
 '''
 
-def device_reference(io):
+def device_reference(io, *, per_instance_m=False):
     choices = " or ('values' in bounds and value not in bounds['values'])" if io else ''
     parallel_test = r'''        contract = MOS_SPEC['devices'][instance['device']]
         if 'body_tap' in contract or not {'W','L','NF','M'} <= contract['parameters'].keys():
 ''' if io else r'''        if not {'W','L','NF','M'} <= MOS_SPEC['devices'][instance['device']]['parameters'].keys():
 '''
+    # canonical_parameters checks each input M before it can enter a group.
+    check_merged_m = r'''        bounds = MOS_SPEC['devices'][instance['device']]['parameters']['M']
+        if not bounds['min'] <= groups[key][1]['M'] <= bounds['max']:
+            raise ValueError('OUT_OF_RANGE: M')
+''' if not per_instance_m else ''
     return (r'''
 
 def numeric(value, key):
@@ -2285,10 +2295,7 @@ def combined_reference_devices(spec):
         else:
             groups[key] = (instance, values)
             result.append(groups[key])
-        bounds = MOS_SPEC['devices'][instance['device']]['parameters']['M']
-        if not bounds['min'] <= groups[key][1]['M'] <= bounds['max']:
-            raise ValueError('OUT_OF_RANGE: M')
-    return result
+''' + check_merged_m + r'''    return result
 
 
 def add_reference_devices(spec, reference, circuit, db, by_label):
@@ -2314,26 +2321,24 @@ def add_reference_devices(spec, reference, circuit, db, by_label):
 ''')
 
 
-def reference_helper(doc):
-    prefix = 'MOS_SPEC = '+repr(device_specification(doc))+'\n'
-    # Definitions must precede main() execution in the generated standalone file.
-    position = REFERENCE_BASE.index("if __name__ == '__main__':")
-    device_reader = device_reference('io_devices' in doc)
+def reference_helper(doc, *, allow_bus_labels=None):
+    hardened = doc.get('kit_version', ()) >= (6, 0)
+    base = reference_base(allow_bus_labels=hardened if allow_bus_labels is None else allow_bus_labels)
+    position = base.index("if __name__ == '__main__':")
+    device_reader = device_reference('io_devices' in doc, per_instance_m=hardened)
     if 'ind_spiral' not in doc:
         device_reader = device_reader.replace(SPIRAL_REFERENCE, '')
-    return REFERENCE_BASE[:position]+prefix+device_reader+'\n'+REFERENCE_BASE[position:]
+    return f'{base[:position]}MOS_SPEC = {device_specification(doc)!r}\n{device_reader}\n{base[position:]}'
 
 
-REFERENCE_BASE = REFERENCE_HELPER
-REFERENCE_HELPER = reference_helper(load_tech())
+REFERENCE_HELPER = reference_helper(load_tech(), allow_bus_labels=True)
 
 
 def generate(out, tech=ROOT / 'tech', *, routed_policy=None):
     path = Path(out) / 'libs.tech/klayout/lvs/zpdk45.lvs'
     doc = load_tech(tech)
-    text = render(doc)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text)
+    path.write_text(render(doc))
     path.with_name('zpdk45_lvs.rb').write_text(render_api(doc, routed_policy=routed_policy))
     from generators.klayout.manifest import validate_manifest
     tools = validate_manifest()['tools']
@@ -2347,8 +2352,7 @@ def generate(out, tech=ROOT / 'tech', *, routed_policy=None):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--out', type=Path, required=True)
-    args = parser.parse_args()
-    generate(args.out)
+    generate(parser.parse_args().out)
 
 
 if __name__ == '__main__':

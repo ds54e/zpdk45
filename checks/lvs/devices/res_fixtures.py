@@ -89,8 +89,13 @@ def fault_cases():
                         i.rectangle('metal1',(x2,min(y1,y2),x2+w,max(y1,y2)+w))]
     base=single()
     def opened(c):
-        contacts=[r for r in c['shapes'] if r.layer==names['contact']]
-        c['shapes'].remove(min(contacts,key=lambda r:r.x1))
+        pad, = c['raw'][0]['geometry'].terminals['A']
+        contact = i.layers['contact']
+        c['shapes'] = [
+            r for r in c['shapes'] if not (
+                (r.layer, r.datatype) == (contact['gds_layer'], contact['purposes']['drawing'])
+                and pad.x1 <= r.x1 <= r.x2 <= pad.x2 and pad.y1 <= r.y1 <= r.y2 <= pad.y2)
+        ]
     add('N-OPEN',base,opened)
     add('N-SHORT',base,lambda c:bridge(c,'X0A','X0B'))
     pair=fixture('RES_PAIR',[dict(W=1000,L=1000),dict(W=1500,L=1000)])

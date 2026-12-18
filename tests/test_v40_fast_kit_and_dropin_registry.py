@@ -5,14 +5,18 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shlex
 import stat
 import tempfile
 import unittest
 from unittest.mock import patch
 
+from models.fit.holdout_vault import GENESIS, evaluate_holdout
+from tools import shard_plan
 from tools.dropin_registry import load_registry, partition_lpt_shards
-from tools.fast_kit_fixture import (MANIFEST, create_readonly_fixture, main, make_tech_overlay,
+from tests.fast_kit_fixture import (MANIFEST, create_readonly_fixture, main, make_tech_overlay,
                                     teardown_readonly_fixture, weighted_set_cover)
+from tools.zpdk45_assume import analyze_assumptions
 
 
 class FixtureTests(unittest.TestCase):
@@ -94,7 +98,7 @@ class SetCoverTests(unittest.TestCase):
                                   'total_wall_s': 6.5, 'coverage_pct': 100.0})
         self.assertEqual(result, weighted_set_cover(reversed(self.modules), budget_s=6.5,
                                                    mandatory=self.mandatory))
-        with patch('tools.fast_kit_fixture.MAX_SEARCH_NODES', 1):
+        with patch('tests.fast_kit_fixture.MAX_SEARCH_NODES', 1):
             result = weighted_set_cover(self.modules, mandatory=self.mandatory)
             self.assertEqual((result['total_wall_s'], result['coverage_pct']), (10.5, 100.0))
 
@@ -178,3 +182,44 @@ class RegistryTests(unittest.TestCase):
                 self.assertEqual([sum(row['typical_seconds'] for row in s) for s in shards], totals)
         with self.assertRaises(ValueError):
             partition_lpt_shards(items, shard_count=2, shard_index=0)
+
+
+class GuardTests(unittest.TestCase):
+    def test_holdout_head_recovery_and_rollback(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        anchor = root / 'holdout_ledger.head'
+        evaluate_holdout(root, 'test', {}, dict)
+        anchor.write_text(GENESIS, encoding='ascii')
+        evaluate_holdout(root, 'test', {}, dict)
+        anchor.write_text(GENESIS, encoding='ascii')
+        with self.assertRaisesRegex(ValueError, 'rolled back'):
+            evaluate_holdout(root, 'test', {}, dict)
+
+    def test_holdout_refuses_symlinks(self):
+        for name in ('holdout_ledger.head', 'holdout_ledger.json', '.holdout_ledger.lock'):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as work:
+                root = Path(work)
+                evaluate_holdout(root, 'test', {}, dict)
+                path = root / name
+                path.rename(root / 'saved')
+                path.symlink_to('saved')
+                with self.assertRaises((ValueError, OSError)):
+                    evaluate_holdout(root, 'test', {}, dict)
+
+    def test_constant_band_offset(self):
+        ledger = analyze_assumptions({'p': .1}, {'p': (0, 1)}, {},
+                                     lambda p: {'gain': 4 if p['p'] == .1 else 1},
+                                     inventory={'gain': []})
+        record, = ledger.records
+        self.assertEqual((record.sensitivity, record.variance_fraction), (-.75, 1.0))
+
+    def test_inline_python_command_guards(self):
+        snapshot = shard_plan.Snapshot.__new__(shard_plan.Snapshot)
+        snapshot.entries = {'dev.secret'.replace('.', '/') + '.py': ('100644', '')}
+        snapshot.ignored = lambda paths: sorted(path for path in paths if path in snapshot.entries)
+        for code, error in (('from models.fit import v40_pipeline', 'holdout'), ('import dev.secret', 'export-ignored'),
+                            ("__import__('dev.secret')", 'export-ignored'),
+                            ("importlib.import_module('dev.secret')", 'export-ignored'), ('import', 'invalid Python')):
+            with self.subTest(code=code), self.assertRaisesRegex(ValueError, error):
+                snapshot.check_paths({'cmd': 'python3 -c ' + shlex.quote(code), 'dir': '/stage'}, [], {})
+        snapshot.check_paths({'cmd': "python3 -c 'print(1)'", 'dir': '/stage'}, [], {})

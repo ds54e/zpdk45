@@ -48,6 +48,7 @@ R_SCALE = 1.3
 NOISE_FLOOR_PS = 1e-4
 POCV_QUANTILE = 3
 ZERO_VARIATION_PS = 1e-6
+MIN_DELAY_MEAN_PS = -500.0
 ZERO_CC_PS = 1e-3
 SI_METRIC_TOL_PS = 1e-3
 RSS_REL_TOL = 1e-3
@@ -899,18 +900,13 @@ def check_lvf_row(row):
 
 
 EDGES = ('rise', 'fall', 'quiet')
-# Numeric evidence for a required control must lie inside the task's limit for it (verdict words are not numeric).
 CONTROL_LIMITS = {'zero_variation': (0.0, ZERO_VARIATION_PS)}
-# Required controls with one accepted outcome: the deliberately inverted PMOS stimulus must be rejected (FAIL/FAIL).
-# An unresolved INCONCLUSIVE/UNSUPPORTED pair does not count as recorded; any other evidence is a FAIL.
+# The inverted PMOS stimulus must be rejected. Unresolved pairs do not count as recorded.
 CONTROL_OUTCOMES = {'pmos_polarity_inverted': 'FAIL'}
 UNRESOLVED = ('INCONCLUSIVE', 'UNSUPPORTED')
-# Required controls that state verdict evidence only; a number or an interval is not evidence for them.
 TEXT_CONTROLS = ('quiet_aggressor', 'no_coupling', 'pmos_polarity_inverted')
 
-
-# Collected receipts state limits with their unit (strictly ps) and directions as fixed text. In them each of these
-# identifiers accepts only its own form; the stated limit may tighten the canonical one but never relax it.
+# Collected receipts use fixed direction text and limits in ps that may only tighten the canonical limits.
 THRESHOLD = re.compile(rf'<= ?({NUMBER}) ?ps', re.ASCII)
 # The canonical limits as the exact decimals written above (the binary 1e-3 is slightly larger than 0.001).
 ZERO_VARIATION_LIMIT, ZERO_CC_LIMIT, SI_METRIC_LIMIT = (
@@ -919,7 +915,7 @@ THRESHOLD_LIMITS = {'zero_variation': ZERO_VARIATION_LIMIT, 'zero_variation_sigm
                     'zero_cc_identical_delay': ZERO_CC_LIMIT}
 DIRECTIONS = {'pmos_spatial_sign_ss_correlated': 'slower_at_+20mV', 'si_miller_monotonicity': 'anti>quiet>in_phase',
               'mulu0_mobility_sensitivity': 'slower_at_mulu0=0.85'}
-PMOS_DIR_TEXTS = frozenset({'slower_at_+20mV', 'slower_baseline_at_+20mV'})
+PMOS_DIR_TEXTS = frozenset({'slower_at_+20mV', 'slower_baseline_at_+20mV', 'both_edges_slower_at_+20mV'})
 MULU_DIR_TEXTS = frozenset({'slower_at_mulu0=0.85', 'slower_baseline_at_mulu0=0.85'})
 GT_ZERO_PS_RE = re.compile(r'> ?0 ?ps', re.ASCII)
 
@@ -1099,22 +1095,26 @@ def collected_table(entries, fields):
 
 
 def check_lvf_tables(entries, metrics):
-    """Check a collected LVF table and its zero-variation run; return the number of entries.
-
-    early_sigma_ps and late_sigma_ps are optional; if present they must be finite and >= 0.
-    """
+    """Check collected LVF delay and slew statistics and the zero-variation run."""
     if not 0 <= number(metrics, 'zero_var_sigma_ps') <= ZERO_VARIATION_LIMIT:
         raise AuditError('zero_var_sigma_ps must be within [0, 1e-6] ps')
-    table = collected_table(entries, ('delay_mean_ps', 'delay_sigma_ps', 'slew_mean_ps', 'slew_sigma_ps'))
-    for name, entry in (entries.items() if isinstance(entries, dict) else ()):
+    if not isinstance(entries, dict):
+        raise AuditError('expected an object of named entries')
+    for name, entry in entries.items():
+        if not isinstance(entry, dict):
+            raise AuditError(f'{name}: not an object')
+        # A slow input can cross its threshold after the output does.
+        if number(entry, 'delay_mean_ps') < MIN_DELAY_MEAN_PS:
+            raise AuditError(f'{name}: delay_mean_ps must be >= {MIN_DELAY_MEAN_PS} ps')
+        for field in ('delay_sigma_ps', 'slew_mean_ps', 'slew_sigma_ps'):
+            if number(entry, field) <= 0:
+                raise AuditError(f'{name}: {field} must be > 0')
         for opt in ('early_sigma_ps', 'late_sigma_ps'):
-            if isinstance(entry, dict) and opt in entry and number(entry, opt) < 0:
+            if opt in entry and number(entry, opt) < 0:
                 raise AuditError(f'{name}: negative {opt}')
-        if min(table[name]['delay_mean_ps'], table[name]['delay_sigma_ps']) <= 0:
-            raise AuditError(f'{name}: delay_mean_ps and delay_sigma_ps must be > 0')
-    if not table:
+    if not entries:
         raise ZeroSamples('0 lvf_tables entries')
-    return len(table)
+    return len(entries)
 
 
 def check_lvf_constraint_tables(entries, metrics):

@@ -6,6 +6,7 @@ from generators.digital.platform.choices import SYNTH_DONT_USE
 from generators.digital.platform.routing import ROUTED_ANTENNA_CHECK, antenna_repair
 from generators.sram.timing.view_guard import guard_file
 from . import choices
+from .kit_select import lef_site_size
 
 
 def quote(value):
@@ -85,29 +86,68 @@ def floorplan(platform, lef):
                          r'-core_area \{([^}]+)\}', fixed, re.M)
     site, core = geometry.groups()
     orient = re.search(r'\[\$row getOrient\] ne "(\w+)"', fixed)[1]
-    x, y, right, top = map(float, core.split())
-    pitch, height = map(float, re.search(
-        rf'^SITE {site}\n.*?\bSIZE ([\d.]+) BY ([\d.]+) ;',
-        lef, re.M | re.S).groups())
+    x, y = map(float, core.split()[:2])
+    pitch, height = map(float, lef_site_size(lef, site).groups())
     return f'''
 set block [ord::get_db_block]
 set units [$block getDbUnitsPerMicron]
+if {{round({pitch} * $units) <= 0 || round({height} * $units) <= 0}} {{error "SITE {site} is under one database unit"}}
 set tap [[ord::get_db] findMaster {tap_master(platform)}]
-set occupied 0
+set sdbu [expr {{round({pitch} * $units)}}]; set tap_sites [expr {{[$tap getWidth] / $sdbu}}]
+lassign {{0 {{}} {{}}}} occupied sites named
 foreach inst [$block getInsts] {{
  set master [$inst getMaster]
  set occupied [expr {{$occupied + ([$master getWidth] + [$tap getWidth]) * [$master getHeight]}}]
+ lappend sites [expr {{([$master getWidth] + [$tap getWidth] + $sdbu - 1) / $sdbu}}]
+ lappend named [list [$inst getName] [expr {{[$master getWidth] + [$tap getWidth]}}]]
 }}
 set occupied [expr {{double($occupied) / $units / $units}}]
 set utilization {choices.TAPPED_UTILIZATION}
-if {{$occupied <= {((right-x)*(top-y)/2):.9f} * $utilization}} {{
- source {quote(platform/'floorplan.tcl')}
-}} else {{
+proc fits {{sites free}} {{
+ foreach w [lsort -integer -decreasing $sites] {{
+  for {{set i 0}} {{$i < [llength $free] && [lindex $free $i] < $w}} {{incr i}} {{}}
+  if {{[catch {{lset free $i [expr {{[lindex $free $i] - $w}}]}}]}} {{return 0}}
+ }}
+ return 1
+}}
+# Mirror tapcell.tcl on the rows the fixed floorplan keeps: name order, next row, no revisits.
+proc packs {{named guard}} {{
+ set rows [lsort -command {{apply {{{{a b}} {{expr {{[lindex [$a getOrigin] 1] - [lindex [$b getOrigin] 1]}}}}}}}} [[ord::get_db_block] getRows]]
+ set caps [lmap row $rows {{expr {{([$row getSiteCount] - $guard) * [[$row getSite] getWidth]}}}}]
+ lappend caps -1 -1
+ set i 0; set cursor 0
+ foreach item [lsort -index 0 $named] {{
+  set w [lindex $item 1]
+  if {{$cursor + $w > [lindex $caps $i]}} {{incr i; set cursor 0}}
+  if {{$w > [lindex $caps $i]}} {{return 0}}
+  incr cursor $w
+ }}
+ return 1
+}}
+# A cell wider than the fixed core makes initialize_floorplan fail: scale instead of aborting.
+set failed [catch {{source {quote(platform/'floorplan.tcl')}}} err]
+if {{$failed && $err ne "IFP-0002"}} {{error $err}}
+set avail 0
+foreach row [$block getRows] {{
+ set avail [expr {{$avail + [$row getSiteCount] * [[$row getSite] getWidth] * [[$row getSite] getHeight]}}]
+}}
+if {{$failed || $occupied > double($avail) / $units / $units * $utilization || ![packs $named 0] || ![packs $named $tap_sites]}} {{
  set side [expr {{sqrt(2 * $occupied / $utilization)}}]
- set width [expr {{ceil($side / {pitch}) * {pitch}}}]
- set height [expr {{ceil($side / (2 * {height})) * (2 * {height})}}]
- set die [list 0 0 [expr {{$width + 2 * {x}}}] [expr {{$height + 2 * {y}}}]]
- set core [list {x} {y} [expr {{$width + {x}}}] [expr {{$height + {y}}}]]
+ set wide [tcl::mathfunc::max {{*}}$sites]
+ set cols [expr {{max(int(ceil($side / {pitch})), $wide + $tap_sites)}}]
+ set rows [expr {{int(ceil($side / (2 * {height})))}}]
+ while {{![fits $sites [lrepeat $rows [expr {{$cols - $tap_sites}}]]]}} {{
+  if {{($rows + 1) * 2 * {height} <= ($cols + $wide) * {pitch}}} {{incr rows}} else {{incr cols $wide}}
+ }}
+ # OpenROAD snaps the core origin up to the site grid and drops partial rows: snap here, in DBU.
+ set hdbu [expr {{round({height} * $units)}}]
+ set ox [expr {{(round({x} * $units) + $sdbu - 1) / $sdbu * $sdbu}}]
+ set oy [expr {{(round({y} * $units) + $hdbu - 1) / $hdbu * $hdbu}}]
+ set width [expr {{double($cols * $sdbu) / $units}}]
+ set height [expr {{double($rows * 2 * $hdbu) / $units}}]
+ set ox [expr {{double($ox) / $units}}]; set oy [expr {{double($oy) / $units}}]
+ set die [list 0 0 [expr {{$width + 2 * $ox}}] [expr {{$height + 2 * $oy}}]]
+ set core [list $ox $oy [expr {{$width + $ox}}] [expr {{$height + $oy}}]]
  initialize_floorplan -site {site} -die_area $die -core_area $core
  foreach row [$block getRows] {{
   if {{[$row getOrient] ne {quote(orient)}}} {{odb::dbRow_destroy $row}}

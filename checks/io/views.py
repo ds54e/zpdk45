@@ -11,9 +11,10 @@ from generators.digital.stdcells.junction import decimal
 from generators.io.cells import SPECS
 from generators.io.frame import CORE_SUPPLIES, Frame, RAIL_METAL, SUPPLIES
 from generators.io.logic import LOGIC_PORTS
-from generators.io.views import LIBRARY, USES, cell_site, direction, write_gds
+from generators.io.views import LIBRARY, USES, _wide_pin_access, cell_site, direction, wide_spacing_tiers, write_gds
 from generators.klayout.manifest import executable
 from generators.klayout.netlist_ref import subcircuits
+from generators.klayout.release import kit_version
 
 
 def check_installed_gds(out, library, cells):
@@ -85,8 +86,8 @@ def metal_components(layout, cell, frame):
     return drawing, regions, component, root
 
 
-def gds_geometry(path, name, frame, *, internal_labels=()):
-    """Read the cell bounds, labeled pin rectangles and blocked metal regions."""
+def gds_geometry(path, name, frame, *, internal_labels=(), selected=None):
+    """Derive the selected release's pin and obstruction geometry from GDS."""
     import klayout.db as db
 
     layout, cell = read_gds(path, name, frame)
@@ -105,8 +106,10 @@ def gds_geometry(path, name, frame, *, internal_labels=()):
 
     pins = defaultdict(Counter)
     blocked = {}
+    selected = kit_version(frame.inputs.root / 'tech') if selected is None else selected
+    tiers = wide_spacing_tiers(frame.inputs) if selected >= (6, 0) else {}
     for layer in metals:
-        exposed = db.Region()
+        access = defaultdict(list)
         for shape in shapes(layout, cell, frame, layer, 'pin'):
             assert shape.is_box(), f'{name}: nonrectangular pin'
             box = shape.box
@@ -115,8 +118,20 @@ def gds_geometry(path, name, frame, *, internal_labels=()):
                 f'{name}: pin shape extends outside drawing')
             node = root(local)
             assert node in labels, f'{name}: pin shape disconnected from its label'
-            pins[labels[node]][(layer, box.left, box.bottom, box.right, box.top)] += 1
-            exposed.insert(box)
+            access[labels[node]].append((box.left, box.bottom, box.right, box.top))
+        layer_tiers = tiers.get(layer, ())
+        rectangles = []
+        if access and layer_tiers:
+            for shape in shapes(layout, cell, frame, layer):
+                box = shape.box
+                rectangles.append((box.left, box.bottom, box.right, box.top))
+        exposed = db.Region()
+        for pin, boxes in access.items():
+            if rectangles:
+                boxes = _wide_pin_access(boxes, rectangles, layer_tiers)
+            for bounds in boxes:
+                pins[pin][(layer, *bounds)] += 1
+                exposed.insert(db.Box(*bounds))
         blocked[name, layer] = drawing[layer] - exposed
     if name not in LOGIC_PORTS:
         assert pins.keys() == nets - set(internal_labels), f'{name}: label without pin geometry'
@@ -216,36 +231,101 @@ def compare_geometry(actual, expected):
                                 f'Unexpected {list((actual-expected).elements())}.')
 
 
-def reject_polygon_obstructions(text):
-    """Check shape keywords that OpenDB's rectangle view can hide."""
-    words = re.findall(r'"(?:\\.|[^"\\])*"|#[^\n]*|[^\s;#"][^\s;"]*|;', text)
-    tokens = (word for word in words if not word.startswith('#'))
-    master = block = layer = None
+def _lef_tokens(text):
+    """Scan once, keeping quoted strings intact and dropping comments."""
+    cursor = 0
+    while cursor < len(text):
+        start = cursor
+        char = text[cursor]
+        cursor += 1
+        if char.isspace():
+            continue
+        if char == '#':
+            while cursor < len(text) and text[cursor] not in '\r\n':
+                cursor += 1
+            continue
+        if char == '"':
+            while cursor < len(text):
+                char = text[cursor]
+                cursor += 1
+                if char == '"':
+                    break
+                if char == '\\':
+                    cursor += 1
+            else:
+                raise AssertionError('Unterminated quoted string in LEF')
+        elif char != ';':
+            while cursor < len(text) and not text[cursor].isspace() and text[cursor] not in ';"':
+                cursor += 1
+        yield text[start:cursor]
+
+
+def _skip_lef_section(tokens, name, *, nondefault=False):
     for word in tokens:
         keyword = word.upper()
-        if keyword == 'MACRO':
-            master = next(tokens, None)
-        elif master is not None:
-            if keyword in ('OBS', 'PORT', 'DENSITY'):
-                block = keyword
-                layer = None
+        if keyword == 'END':
+            if next(tokens, '').upper() == name.upper():
+                return
+            break
+        if nondefault and keyword in ('LAYER', 'VIA', 'SPACING'):
+            child = keyword if keyword == 'SPACING' else next(tokens, '')
+            _skip_lef_section(tokens, child)
+        elif not any(field == ';' for field in tokens):
+            break
+    raise AssertionError(f'Missing END {name} in LEF')
+
+
+def reject_polygon_obstructions(text):
+    """Check shape keywords that OpenDB's rectangle view can hide."""
+    tokens = _lef_tokens(text)
+    master = pin = block = layer = None
+    for word in tokens:
+        keyword = word.upper()
+        if master is None:
+            if keyword == 'MACRO':
+                master = next(tokens, None)
+            elif keyword in ('PROPERTYDEFINITIONS', 'SPACING', 'UNITS'):
+                _skip_lef_section(tokens, keyword)
+            elif keyword in ('LAYER', 'SITE', 'VIA', 'VIARULE'):
+                _skip_lef_section(tokens, next(tokens, ''))
+            elif keyword == 'NONDEFAULTRULE':
+                _skip_lef_section(tokens, next(tokens, ''), nondefault=True)
+            elif keyword == 'BEGINEXT':
+                if not any(field.upper() == 'ENDEXT' for field in tokens):
+                    raise AssertionError('Missing ENDEXT in LEF')
             elif keyword == 'END':
-                if block is not None:
-                    block = None
-                elif next(tokens, None) == master:
-                    master = None
-            elif keyword == 'PIN':
                 next(tokens, None)
-            else:
-                if block == 'OBS':
-                    if keyword == 'POLYGON':
-                        location = f'{master} {layer}' if layer else master
-                        raise AssertionError(f'{location}: unsupported LEF POLYGON obstruction')
-                    if keyword == 'LAYER':
-                        layer = next(tokens, None)
+            elif keyword != ';':
                 for field in tokens:
                     if field == ';':
                         break
+            continue
+        if keyword == 'END':
+            if block is not None:
+                block = None
+            else:
+                name = next(tokens, None)
+                if pin is not None:
+                    if name == pin:
+                        pin = None
+                elif name == master:
+                    master = None
+        elif block is None and keyword == 'PIN':
+            pin = next(tokens, None)
+        elif block is None and keyword in ('OBS', 'PORT', 'DENSITY'):
+            block = keyword
+            layer = None
+        else:
+            if block in ('OBS', 'PORT'):
+                if keyword in ('POLYGON', 'PATH', 'VIA'):
+                    location = f'{master} {layer}' if layer else master
+                    scope = 'obstruction' if block == 'OBS' else 'port geometry'
+                    raise AssertionError(f'{location}: unsupported LEF {keyword} {scope}')
+                if keyword == 'LAYER':
+                    layer = next(tokens, None)
+            for field in tokens:
+                if field == ';':
+                    break
 
 
 def compare_obstructions(actual, expected, *, lef_text):
@@ -287,6 +367,7 @@ def check_views(out, library, tech):
     import klayout.db as db
 
     frame = Frame()
+    selected = kit_version(library.parent.parent / 'tech')
     layout = db.Layout()
     layout.read(str(tech))
     combined = library / 'lef' / f'{LIBRARY}.lef'
@@ -299,7 +380,7 @@ def check_views(out, library, tech):
     cells, blocked = {}, {}
     lef_scale = Fraction(str(layout.dbu)) * 1000 / frame.inputs.dbu_nm
     for name, (sites, _, pad) in SPECS.items():
-        size, pins, cell_blocked = gds_geometry(library/'gds'/f'{name}.gds', name, frame)
+        size, pins, cell_blocked = gds_geometry(library/'gds'/f'{name}.gds', name, frame, selected=selected)
         assert size == (sites*frame.pitch, frame.pitch), f'{name}: GDS size mismatch'
         extra = (pad,) if pad == 'ANA' or pad in CORE_SUPPLIES else LOGIC_PORTS.get(name, ())
         pin_names = [*SUPPLIES, *extra]

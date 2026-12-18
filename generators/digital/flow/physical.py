@@ -275,14 +275,16 @@ def merge(pdk,out,top_name,macro_manifest=None):
     import klayout.db as db
     cells,pins,ports,counts = inventory(out/'inventory.tsv')
     sys.path.insert(0,str(Path(__file__).resolve().parents[3]))
-    from generators.digital.flow.validate import connectivity, macro_plan
+    from generators.digital.flow.validate import (cell_contracts, connectivity, installed_libraries,
+                                                   macro_plan)
     from generators.digital.flow.scripts import tap_master
     repairs = [path.read_text().splitlines() if path.exists() else ()
                for path in (out/'design-buffers.txt', out/'clock-repair-buffers.txt')]
     macro = macro_plan(macro_manifest, pdk) if macro_manifest else None
     intended = {} if macro else None
     verified = connectivity(json.loads((out/'synth.json').read_text()),top_name,cells,pins,ports,
-                            tap_master(pdk/'libs.tech/openroad'), *repairs, macro=macro, intended=intended)
+                            tap_master(pdk/'libs.tech/openroad'), *repairs, macro=macro, intended=intended,
+                            contracts=cell_contracts(installed_libraries(pdk)))
     library = pdk/'libs.ref/zpdk45_std'
     tech = json.loads((pdk/'tech/layers.json').read_text())
     dbu = tech['database_unit_nm']['value']/1000

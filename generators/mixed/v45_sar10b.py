@@ -56,18 +56,23 @@ def selected_kit_version():
     return tuple(map(int, version.split('.')))
 
 
-def library_sections(corner):
+def library_sections(corner, *, historical_models=False):
     """Inline the selected shipped sections so emitted decks are relocatable."""
     sections = []
     for name, section in selectors(corner):
-        contents = (ROOT / 'models/lib' / name).read_text('ascii')
+        library = ROOT / 'models/lib' / name
+        archived = library.parent / 'sar_replay'
+        if (historical_models and archived.is_dir()
+                and name in ('zpdk45_mc.lib', 'zpdk45_passive.lib')):
+            library = archived / name
+        contents = library.read_text('ascii')
         start = contents.index(f'.lib {section}\n') + len(f'.lib {section}\n')
         stop = contents.index(f'.endl {section}\n', start)
         sections.extend([f'* {name} [{section}]', contents[start:stop]])
     return '\n'.join(sections)
 
 
-def deck(corner, stimulus='sine', fault=None, start=0, count=TONE, *, kit_version=None):
+def deck(corner, stimulus='sine', fault=None, start=0, count=TONE, *, kit_version=None, historical_models=False):
     """One warm-up frame precedes each contiguous measurement block."""
     if corner not in CORNERS or fault not in (None, FAULT):
         raise ValueError('unknown corner or circuit fault')
@@ -98,7 +103,7 @@ def deck(corner, stimulus='sine', fault=None, start=0, count=TONE, *, kit_versio
     selected = selected_kit_version() if kit_version is None else kit_version
     evaluate = f'{vdd}*v(clock)*v(convert)'
     lines = [
-        'ZPDK45 10-bit bootstrapped SAR ADC', library_sections(corner),
+        'ZPDK45 10-bit bootstrapped SAR ADC', library_sections(corner, historical_models=historical_models),
         f'.temp {temp}', '.options method=gear reltol=0.0002',
         f'Vdd dd 0 {vdd}', f'Vbase base 0 {vbase}', f'Vsrc src 0 {vspan}',
         f'Vin vin 0 {vin}', 'Rref src ref 4', 'Cref ref 0 5p',
@@ -235,7 +240,7 @@ def linearity(histogram):
     return float(np.max(np.abs(dnl.cumsum()))), float(np.max(np.abs(dnl)))
 
 
-def blocks(corner, *, kit_version=None):
+def blocks(corner, *, kit_version=None, historical_models=False):
     selected = selected_kit_version() if kit_version is None else kit_version
     for stimulus, fault, first, last in (
         ('sine', None, 0, TONE), ('sine', FAULT, 0, TONE),
@@ -243,7 +248,8 @@ def blocks(corner, *, kit_version=None):
     ):
         for start in range(first, last, 64):
             count = min(64, last - start)
-            yield stimulus, fault, start, count, deck(corner, stimulus, fault, start, count, kit_version=selected)
+            yield stimulus, fault, start, count, deck(corner, stimulus, fault, start, count,
+                                                      kit_version=selected, historical_models=historical_models)
 
 
 def input_digest(decks):
@@ -317,7 +323,7 @@ def verify(report):
     digest = input_digest(blocks(corner, kit_version=selected))
     if selected >= TEN_EVAL_RELEASE and payload.get('input_digest') != digest:
         # Newer kits still install the sealed 4.5 measurements.
-        digest = input_digest(blocks(corner, kit_version=(4, 5)))
+        digest = input_digest(blocks(corner, kit_version=(4, 5), historical_models=True))
     expected = dict(corner=corner, vdd_v=vdd, temp_c=temp, ngspice_version='44.2', fault=FAULT,
                     input_digest=digest)
     evidence = payload.get('evidence')

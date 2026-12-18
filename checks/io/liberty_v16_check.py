@@ -26,7 +26,7 @@ from checks.io import v16_liberty_release_contract as release_contract
 from checks.io.dual_domain_switching import edge_timing, stage_models
 from checks.liberty.interpolation import bracket
 from env.lock import load_lock
-from generators.digital.liberty.parse import numbers, parse
+from generators.digital.liberty.parse import LEX, numbers, parse
 from generators.io import liberty_v16 as lib
 from generators.io.catalog import BANKS, Bank
 from generators.klayout.manifest import executable
@@ -57,6 +57,7 @@ class Readback:
     grid: tuple
     pins: dict
     tables: dict
+    cell_names: dict | None = None
 
 
 def named_groups(group, kind, expected):
@@ -81,6 +82,44 @@ def read_matrix(table, grid):
     return matrix
 
 
+def numeric_attrs_match(attrs, expected):
+    for key, target in expected.items():
+        token = attrs.get(key)
+        if not isinstance(token, str) or '_' in token:
+            return False
+        try:
+            value = float(token)
+        except ValueError:
+            return False
+        if not math.isfinite(value) or value != target:
+            return False
+    return True
+
+
+_ASCII_NUMBER = re.compile(r'[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?')
+
+
+def split_value_attrs(text, keys):
+    """Return numeric attributes whose value is not one plain ASCII numeral (the parser would join or normalize it)."""
+    tokens = [m[0] for m in LEX.finditer(text) if not (m[0].startswith(('/*', '//')) or re.fullmatch(r'\\\r?\n', m[0]))]
+    bad = set()
+    for index, token in enumerate(tokens):
+        if token in keys and tokens[index + 1:index + 2] == [':'] and (index == 0 or tokens[index - 1] in (';', '{', '}', '\\')):
+            end = next((i for i in range(index, len(tokens)) if tokens[i] == ';'), len(tokens))
+            value = tokens[index + 2] if end - index == 3 else ''
+            # OpenSTA falls back to defaults for a leading plus inside quotes.
+            if value.startswith('"+') or not _ASCII_NUMBER.fullmatch(value[1:-1] if value.startswith('"') else value):
+                bad.add(token)
+    return bad
+
+
+_THRESHOLD_STEMS = ('input_threshold', 'output_threshold', 'slew_lower_threshold', 'slew_upper_threshold')
+# Pin scope may carry neither spelling of a threshold, nor signal-level overrides (mirrors the bridge).
+PIN_OVERRIDES = frozenset(f'{stem}_{suffix}' for stem in _THRESHOLD_STEMS
+                          for suffix in ('rise_pct', 'fall_pct', 'pct_rise', 'pct_fall')
+                          ) | {'input_signal_level', 'output_signal_level', 'input_voltage', 'output_voltage'}
+
+
 def read_library(path, cfg, provenance):
     text = path.read_text()
     for key in ('frozen_sha', 'thkox_sha256', 'rc_corner', 'core_corner', 'ngspice_version', 'tool_lock_sha256'):
@@ -90,24 +129,40 @@ def read_library(path, cfg, provenance):
         if re.findall(rf'^ \* {cell} layout_sha256: (.+)$', text, re.M) != [digest]:
             raise EvidenceError(f'{cell}: Liberty layout provenance differs')
 
+    conditions = dict(process=1, voltage=cfg.v_core, temperature=cfg.temp)
+    nominal = {f'nom_{key}': value for key, value in conditions.items()}
+    for edge in ('rise', 'fall'):
+        nominal.update({f'{key}_pct_{edge}': value for key, value in
+                        (('input_threshold', 50), ('output_threshold', 50),
+                         ('slew_lower_threshold', 10), ('slew_upper_threshold', 90))})
+    split = split_value_attrs(text, {*nominal, *conditions})
+    if split & nominal.keys():
+        raise EvidenceError('Liberty units, thresholds, or nominal conditions differ')
+    if split & conditions.keys():
+        raise EvidenceError('Liberty operating conditions differ')
+
     # Represent repeated complex attributes as named groups for the shared
     # syntax reader, which then applies the same comment and scope rules.
     voltage_map = re.compile(r'^  voltage_map \((\w+), ([^()]+)\);$', re.M)
-    tree = parse(voltage_map.sub(r'  voltage_map (\1) { voltage : \2; }', text))
+    try:
+        tree = parse(voltage_map.sub(r'  voltage_map (\1) { voltage : \2; }', text))
+    except ValueError as exc:
+        raise EvidenceError(f'Invalid Liberty syntax: {exc}') from exc
     rails = named_groups(tree, 'voltage_map', lib.PG_PINS)
     if {rail: float(group.attrs['voltage']) for rail, group in rails.items()} != cfg.rails():
         raise EvidenceError('Liberty voltage maps differ from the requested rails')
     expected = dict(delay_model='table_lookup', time_unit='1ps', capacitive_load_unit=('1', 'ff'),
-                    voltage_unit='1V', current_unit='1mA', nom_process='1.0', nom_voltage=str(cfg.v_core),
-                    nom_temperature='25.0', default_operating_conditions='nominal')
-    for edge in ('rise', 'fall'):
-        expected.update({f'{key}_pct_{edge}': value for key, value in
-                         (('input_threshold', '50'), ('output_threshold', '50'),
-                          ('slew_lower_threshold', '10'), ('slew_upper_threshold', '90'))})
-    if tree.args != ('zpdk45_io_v16',) or any(tree.attrs.get(key) != value for key, value in expected.items()):
+                    voltage_unit='1V', current_unit='1mA', default_operating_conditions='nominal')
+    legacy = sorted(f'{key}_{edge}_pct' for key in ('input_threshold', 'output_threshold',
+                                                   'slew_lower_threshold', 'slew_upper_threshold')
+                    for edge in ('rise', 'fall') if f'{key}_{edge}_pct' in tree.attrs)
+    if legacy:
+        raise EvidenceError(f'Liberty thresholds use non-standard attribute names: {", ".join(legacy)}')
+    if (tree.args != ('zpdk45_io_v16',) or any(tree.attrs.get(key) != value for key, value in expected.items())
+            or not numeric_attrs_match(tree.attrs, nominal)):
         raise EvidenceError('Liberty units, thresholds, or nominal conditions differ')
     operating = named_groups(tree, 'operating_conditions', ('nominal',))['nominal']
-    if operating.attrs != {'process': '1.0', 'voltage': str(cfg.v_core), 'temperature': '25.0'}:
+    if operating.attrs.keys() != conditions.keys() or not numeric_attrs_match(operating.attrs, conditions):
         raise EvidenceError('Liberty operating conditions differ')
     template = named_groups(tree, 'lu_table_template', (lib.TIMING_TEMPLATE,))[lib.TIMING_TEMPLATE]
     if (template.attrs['variable_1'], template.attrs['variable_2']) != (
@@ -117,13 +172,21 @@ def read_library(path, cfg, provenance):
     _require(grid in (lib.SMOKE_GRID, lib.FULL_GRID), 'timing grid is unknown or nonmonotonic')
 
     pins, tables = {}, {}
-    for cell, cell_group in named_groups(tree, 'cell', lib.ROLES).items():
-        role = lib.ROLES[cell]
+    names = {cell: cell for cell in lib.ROLES}
+    if {group.args for group in tree.children('cell')} != {(cell,) for cell in names}:
+        names = {cell: lib.composite_cell_name(cell, kit_version=(6, 0)) for cell in lib.ROLES}
+    cells = named_groups(tree, 'cell', names.values())
+    for cell, name in names.items():
+        cell_group, role = cells[name], lib.ROLES[cell]
         rails = named_groups(cell_group, 'pg_pin', lib.PG_PINS)
         for rail, group in rails.items():
             if group.attrs != {'pg_type': lib.PG_PINS[rail], 'voltage_name': rail}:
                 raise EvidenceError(f'{cell}.{rail}: Liberty rail declaration differs')
         for pin, group in named_groups(cell_group, 'pin', lib.ACTIVE_PINS[role]).items():
+            overrides = PIN_OVERRIDES & (group.attrs.keys() | {child.name for child in group.groups})
+            if overrides:
+                raise EvidenceError(f'{cell}.{pin}: unexpected threshold or signal-level override: '
+                                    f'{", ".join(sorted(overrides))}')
             pins[cell, pin] = group.attrs
             direction = lib.ACTIVE_PINS[role][pin]
             three_state = '!OE' if cell == 'IO_BIDIR_IO' and pin == 'PAD' else ''
@@ -144,7 +207,7 @@ def read_library(path, cfg, provenance):
                     raise EvidenceError(f'{cell}.{pin}: timing metric inventory differs')
                 tables[arc] = {metric: read_matrix(table, grid) for metric, table in metrics.items()}
     _require(tables.keys() == set(lib.ARCS), 'Liberty is missing a required arc')
-    return Readback(grid, pins, tables)
+    return Readback(grid, pins, tables, names)
 
 
 def audit_domains(readback):
@@ -156,7 +219,7 @@ def audit_domains(readback):
                 raise SemanticError(f'{cell}.{pin}: {key} is {attrs.get(key)}, expected {expected}')
 
 
-def native_fixtures(work):
+def native_fixtures(work, cell_names=None):
     ports = []
     lines = []
     instances = {}
@@ -169,7 +232,8 @@ def native_fixtures(work):
             ports.append(port)
             lines.append(f'  {direction} {port};')
             connections.append(f'.{pin}({port})')
-        lines.append(f'  {cell} {instance} ({", ".join(connections)});')
+        name = cell if cell_names is None else cell_names[cell]
+        lines.append(f'  {name} {instance} ({", ".join(connections)});')
     (work/'probe.v').write_text('\n'.join((f'module probe ({", ".join(ports)});', *lines, 'endmodule', '')))
     return instances
 
@@ -243,7 +307,8 @@ def sta_arc_readback(body, arc, readback, point, *, extra_vertex):
 def opensta(path, work, readback, probes=()):
     work.mkdir()
     shutil.copyfile(path, work/'candidate.lib')
-    instances = native_fixtures(work)
+    names = readback.cell_names or {cell: cell for cell in lib.ROLES}
+    instances = native_fixtures(work, names)
     executable_path = executable('sta')
     lock = load_lock(lib.ROOT/'env/tools.lock.json')
     version = next(row['components']['opensta']['version'] for row in lock if row['name'] == 'openroad')
@@ -267,7 +332,7 @@ def opensta(path, work, readback, probes=()):
         'set sta_internal_bidirect_instance_paths_enabled $saved_bidirect_paths',
     ))
     for cell in lib.ROLES:
-        script.extend((f'puts "CELL {cell}"', f'report_lib_cell {cell}', 'puts END_CELL'))
+        script.extend((f'puts "CELL {cell}"', f'report_lib_cell {names[cell]}', 'puts END_CELL'))
     pairs = tuple(dict.fromkeys((cell, source, target) for cell, source, target, *_ in lib.ARCS))
     points = tuple(dict.fromkeys((*product(*grid), *probes)))
     for index, (slew, load) in enumerate(points):
@@ -290,9 +355,9 @@ def opensta(path, work, readback, probes=()):
     _require(re.search(r'^Startpoint:', result.stdout[:self_read.start()], re.M),
              'OpenSTA report_checks did not map any paths')
     enabled, disabled = self_read.groups()
-    inst = instances['IO_BIDIR_IO']
+    inst, bidir = instances['IO_BIDIR_IO'], names['IO_BIDIR_IO']
     _require(re.search(r'^Startpoint: bidir_a \(input port\)\nEndpoint: bidir_y \(output port\)$', enabled, re.M)
-             and re.findall(rf'{inst}/(\w+) \(IO_BIDIR_IO\)$', enabled, re.M) == ['A', 'PAD', 'Y'],
+             and re.findall(rf'{inst}/(\w+) \({bidir}\)$', enabled, re.M) == ['A', 'PAD', 'Y'],
              'OpenSTA IO_BIDIR_IO OE=1 did not map the A -> PAD -> Y path')
     _require(disabled.strip() == 'No paths found.', 'OpenSTA IO_BIDIR_IO OE=0 did not report no path')
 
@@ -570,14 +635,19 @@ def validate_sta_support(support, binding, record):
     release_contract._name(support['run_id'], label)
     for key in ('plan_sha256', 'kit_sha256'):
         release_contract._digest(support[key], label)
-    outside = support['data']['outside']
-    _require(isinstance(outside, list), lambda: f'{label}: expected an array of outside refusals')
-    expected = set(release_contract._outside(*record['grid']))
-    for index, row in enumerate(outside):
-        _require(isinstance(row, list) and len(row) == 9, lambda: f'{label}: outside[{index}] requires nine fields')
-        point = tuple(row[6:8])
-        if any(type(value) not in (int, Decimal) for value in point) or point not in expected:
-            raise EvidenceError(f'{label}: outside[{index}] coordinates differ from the checked grid: {point}')
+    try:
+        payload = report_json(dict(grid=[], held_out=[], **support['data']))
+        observed = release_contract._sta(release_contract._decode(payload, label), label)
+    except release_contract._Invalid as error:
+        raise EvidenceError(str(error)) from error
+    corner = record['provenance']['core_corner']
+    outside_points = release_contract._outside(*record['grid'])
+    outside = {(corner, *arc[:4], metric, *point)
+               for arc in lib.ARCS for metric in lib.METRICS for point in outside_points}
+    _require(observed['outside'].keys() == outside, f'{label}: outside coverage differs from the checked grid')
+    vectors = release_contract._expected_vectors('bidir')
+    bidir = {cell: vectors for cell, role in lib.ROLES.items() if role == 'bidir'}
+    _require(observed['bidir'] == {corner: bidir}, f'{label}: BIDIR vectors differ from the checked corner')
 
 
 def report_json(value):
@@ -606,11 +676,13 @@ def release_reports(record, timings, rows, support):
         point = [core, *row['arc'][:4], row['metric'], row['slew_ps'], row['load_ff']]
         extracted['held_out'].append([*point, row['simulated_ps']])
         sta['held_out'].append([*point, row['interpolated_ps']])
+    envelope = {key: support[key] for key in RELEASE_REPORT_FIELDS if key in support}
     reports = {}
     for kind, data in (('extracted', extracted), ('sta', sta)):
-        report = support | dict(kind=kind, data=data)
+        report = envelope | dict(kind=kind, data=data)
         payload = report_json(report) + b'\n'
         decoded = release_contract._decode(payload, kind)
+        release_contract._fields(decoded, kind, RELEASE_REPORT_FIELDS)
         release_contract._REPORT_READERS[kind](decoded['data'], kind)
         reports[kind] = payload
     return reports

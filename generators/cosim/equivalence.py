@@ -6,19 +6,20 @@ from env.python_requirement import require_python
 require_python()
 
 import argparse
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 import json
-import math
 from pathlib import Path
 import re
 from tempfile import TemporaryDirectory
 
 from checks.common import ROOT
 from generators.cosim import engine
-from generators.cosim.pwl import ChargePacket, integral
+from generators.cosim.engine import _is_real_number
+from generators.cosim.pwl import ChargePacket, current_source, integral
 from generators.digital.liberty.config import corner_conditions
 from generators.klayout.manifest import executable
 from models.mc.v40_injector import declared_cards, load_core, mos_card, pinned_version
+from tools.strict_io import parse_strict_json
 
 MIN_SPEEDUP = 10
 CYCLES = 32
@@ -70,15 +71,18 @@ class EquivalenceLedger:
         if (type(self.version) is not int or self.version != 1 or self.backend not in engine.BACKENDS
                 or not re.fullmatch(r"[0-9]+\.[0-9]+", self.ngspice)
                 or tuple(row.corner for row in self.corners) != engine.CORNERS
-                or any(not 0 < value < math.inf for value in asdict(self.bounds).values())):
+                or any(not _is_real_number(value) or value <= 0 for value in asdict(self.bounds).values())):
             raise ValueError("invalid EquivalenceLedger v1 header")
         for row in self.corners:
             if (not re.fullmatch(r"[a-f0-9]{64}", row.circuit_sha256)
-                    or not 0 < row.measured_input_slew_s <= row.input_slew_limit_s < math.inf
-                    or not 0 <= row.measured_kickback_v <= row.kickback_limit_v < math.inf
-                    or any(not 0 <= value <= limit for value, limit in
+                    or not all(_is_real_number(value) for value in (
+                        row.measured_input_slew_s, row.input_slew_limit_s, row.measured_kickback_v,
+                        row.kickback_limit_v, row.flat_peak_droop_v, row.reduced_peak_droop_v,
+                        row.speedup, row.charge_residual))
+                    or not 0 < row.measured_input_slew_s <= row.input_slew_limit_s
+                    or not 0 <= row.measured_kickback_v <= row.kickback_limit_v
+                    or any(not _is_real_number(value) or not 0 <= value <= limit for value, limit in
                            zip(asdict(row.errors).values(), asdict(self.bounds).values(), strict=True))
-                    or any(not math.isfinite(value) for value in (row.flat_peak_droop_v, row.reduced_peak_droop_v))
                     or not all(type(value) is int and value > 0 for value in
                                (row.flat_wall_ns, row.reduced_wall_ns, row.delay_edges))
                     or type(row.first_edge_rises) is not bool
@@ -96,9 +100,9 @@ class EquivalenceLedger:
         if self.version != 1 or self.backend != backend:
             raise ValueError("no equivalence calibration for requested version or backend")
         row = self.row(circuit.corner)
-        if not 0 < circuit.input_slew_s <= row.input_slew_limit_s:
+        if not _is_real_number(circuit.input_slew_s) or not 0 < circuit.input_slew_s <= row.input_slew_limit_s:
             raise ValueError("input slew exceeds calibrated limit")
-        if not 0 <= circuit.kickback_limit_v <= row.kickback_limit_v:
+        if not _is_real_number(circuit.kickback_limit_v) or not 0 <= circuit.kickback_limit_v <= row.kickback_limit_v:
             raise ValueError("kickback exceeds calibrated limit")
         if engine.circuit_digest(circuit, backend) != row.circuit_sha256:
             raise ValueError("circuit differs from equivalence calibration")
@@ -119,7 +123,7 @@ class EquivalenceLedger:
     @classmethod
     def from_json(cls, text):
         try:
-            data = json.loads(text)
+            data = parse_strict_json(text, "EquivalenceLedger v1")
             data["bounds"] = ErrorBounds(**data["bounds"])
             data["corners"] = tuple(CornerCalibration(**(row | {"errors": ErrorBounds(**row["errors"])}))
                                     for row in data["corners"])
@@ -197,7 +201,7 @@ def calibrate(cases, bounds, *, expected_edges, backend="bsource_ks1", cm_dir=No
     if len(cases) != len(engine.CORNERS) or {c.corner for c in cases} != set(engine.CORNERS):
         raise ValueError("equivalence requires exactly tt, ss and ff")
     if (type(expected_edges) is not int or expected_edges <= 0
-            or any(not 0 < value < math.inf for value in asdict(bounds).values())):
+            or any(not _is_real_number(value) or value <= 0 for value in asdict(bounds).values())):
         raise ValueError("invalid calibration bounds or edge count")
     rows = []
     for case in sorted(cases, key=lambda case: engine.CORNERS.index(case.corner)):
@@ -233,10 +237,11 @@ def inverter(core, tag, inp, out, *, rail="vdd_local", load="2f"):
 def flat_latches(core, vdd):
     # The Stage 0 closed-loop toggle uses an odd inverter feedback chain and
     # a two-phase pair of transmission-gate latches.
-    lines, guesses = [], []
+    rail = "vdd_feedback"
+    lines, guesses = [f"Vfeedback_sense vdd_local {rail} 0"], []
     chain = ["q", *(f"feedback{i}" for i in range(16)), "d"]
     for i, (inp, out) in enumerate(zip(chain, chain[1:])):
-        lines.extend(inverter(core, f"feedback{i}", inp, out))
+        lines.extend(inverter(core, f"feedback{i}", inp, out, rail=rail))
         guesses.append(f"v({out})={vdd if i % 2 == 0 else 0}")
 
     for tag, inp, out in (("m", "d", "m"), ("s", "m", "q")):
@@ -247,11 +252,11 @@ def flat_latches(core, vdd):
             name = f"{tag}{gate}"
             lines.extend((
                 mos_card(f"n{name}", "n", (state, clk, data, "0"), 120e-9, 52.5e-9, delvto=core.offsets[0]),
-                mos_card(f"p{name}", "p", (state, clkb, data, "vdd_local"), 240e-9, 52.5e-9,
+                mos_card(f"p{name}", "p", (state, clkb, data, rail), 240e-9, 52.5e-9,
                          delvto=core.offsets[1]),
             ))
-        lines.extend(inverter(core, f"{tag}a", state, intermediate))
-        lines.extend(inverter(core, f"{tag}b", intermediate, out))
+        lines.extend(inverter(core, f"{tag}a", state, intermediate, rail=rail))
+        lines.extend(inverter(core, f"{tag}b", intermediate, out, rail=rail))
     return (*lines, ".nodeset " + " ".join(guesses), ".ic v(q)=0 v(m)=0")
 
 
@@ -286,7 +291,7 @@ def measure_charge(core, supply, temp, binary, root):
 
 
 def benchmark_case(corner, charges):
-    """Build the Stage 0 toggle with a switched bank and a coupled MOS victim."""
+    """Build the Stage 0 toggle and bank packets for feedback calibration."""
     core = load_core(corner)
     vdd, temp, _ = corner_conditions(corner)
     common = [
@@ -320,16 +325,48 @@ def benchmark_case(corner, charges):
     )
 
 
+def _calibrated_benchmark_case(corner, binary, root):
+    import numpy as np
+
+    supply, temp, _ = corner_conditions(corner)
+    bank_charges = measure_charge(load_core(corner), supply, temp, binary, root)
+    case = benchmark_case(corner, bank_charges)
+    bank, _ = current_source(case.packets, case.stop_s)
+    fragments = (*case.common, *case.victim, *case.flat_logic, bank)
+
+    # Skip two startup cycles, then capture both directions of the toggle.
+    # Bin the feedback current in 150 ps windows to retain its phase on the grid.
+    bins = 10
+    with TemporaryDirectory(prefix="feedback-", dir=root) as scratch:
+        (time, current), _ = engine.transient(binary, Path(scratch), fragments,
+                                             ("i(vfeedback_sense)",), case.step_s, 4 * PERIOD_S)
+    current = np.asarray(current)
+    integrated = np.r_[0., np.cumsum(np.diff(time) * (current[:-1] + current[1:]) / 2)]
+    edges = np.linspace(2 * PERIOD_S, 4 * PERIOD_S, 2 * bins + 1)
+    charges = np.diff(np.interp(edges, time, integrated))
+    net_charge = float(charges.sum())
+    if net_charge <= 0:
+        raise ValueError("feedback logic switching drew no charge")
+    # The rail can receive charge through parasitics. Scale the sink packets
+    # to preserve the measured net charge of the two cycles.
+    charges = np.maximum(charges, 0.)
+    charges *= net_charge / charges.sum()
+
+    edges = np.linspace(0., case.stop_s, CYCLES * bins + 1).tolist()
+    packets = []
+    for index, (start, stop) in enumerate(zip(edges, edges[1:])):
+        rise = (stop - start) / 2
+        packets.append(ChargePacket("feedback_logic", start, rise, stop - (start + rise),
+                                    float(charges[index % len(charges)])))
+    return replace(case, packets=(*case.packets, *packets))
+
+
 def calibrate_benchmark(*, binary=None, work_root=None):
     binary = Path(binary or executable("ngspice")).absolute()
     pinned_version(binary)
     root = Path(work_root or ROOT / "build").resolve()
     root.mkdir(exist_ok=True, parents=True)
-    cases = []
-    for corner in engine.CORNERS:
-        supply, temp, _ = corner_conditions(corner)
-        charge = measure_charge(load_core(corner), supply, temp, binary, root)
-        cases.append(benchmark_case(corner, charge))
+    cases = [_calibrated_benchmark_case(corner, binary, root) for corner in engine.CORNERS]
     return calibrate(cases, BENCHMARK_BOUNDS, expected_edges=CYCLES, binary=binary, work_root=root)
 
 

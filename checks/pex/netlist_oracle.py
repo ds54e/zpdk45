@@ -3,19 +3,44 @@
 """Independent electrical and connectivity checks on serialized SPICE."""
 from collections import defaultdict
 import math
+import re
+
+from generators.klayout.netlist_ref import card_words, logical_lines
+
+_SPICE_SCALE = {'': 0, 'f': -15, 'p': -12, 'n': -9, 'u': -6, 'm': -3,
+                'k': 3, 'meg': 6, 'g': 9, 't': 12}
+_SPICE_VALUE = re.compile(r'([+-]?(?:\d+(?:\.\d*)?|\.\d+))(?:e([+-]?\d+))?([a-z]*)',
+                          re.ASCII | re.IGNORECASE)
+
+
+def _parasitic_element(fields):
+    """Read a decimal with one optional scale or a signed integer exponent.
+
+    The SRAM writer appends f to a .12g value, which can include an exponent.
+    Only f or p may follow an exponent. All letters are case insensitive.
+    """
+    if len(fields) != 4:
+        raise ValueError('Invalid parasitic element')
+    match = _SPICE_VALUE.fullmatch(fields[3])
+    if not match:
+        raise ValueError(f'Invalid parasitic element value: {fields[3]}')
+    number, exponent, suffix = match.groups('')
+    suffix = suffix.lower()
+    if suffix not in _SPICE_SCALE or (exponent and suffix not in ('', 'f', 'p')):
+        raise ValueError(f'Invalid parasitic element value: {fields[3]}')
+    power = int(exponent or 0) + _SPICE_SCALE[suffix]
+    value = float(f'{number}e{power}')
+    if not math.isfinite(value) or value <= 0:
+        raise ValueError('Parasitic element must be finite and positive')
+    return (*fields[:3], value)
 
 
 def elements(text, kind):
     rows = []
     for line in text.splitlines():
         fields = line.split()
-        if fields and fields[0].startswith(kind):
-            if len(fields) != 4:
-                raise ValueError('Invalid parasitic element')
-            value = float(fields[3])
-            if not math.isfinite(value) or value <= 0:
-                raise ValueError('Parasitic element must be finite and positive')
-            rows.append((*fields[:3], value))
+        if fields and fields[0][0].upper() == kind:
+            rows.append(_parasitic_element(fields))
     return rows
 
 
@@ -52,10 +77,44 @@ def resistance(text, source, sink):
     return matrix[nodes.index(source)][-1]
 
 
+def _parameter_start(fields):
+    return next((i for i, word in enumerate(fields)
+                 if '=' in word or word.upper() == 'PARAMS:'), len(fields))
+
+
 def shorted(text, nets):
+    """Contract wire resistors and verify the resulting design-net inventory."""
+    expected = set(nets)
+    names = {net.lower(): net for net in expected}
+    if len(names) != len(expected):
+        raise ValueError('Case-colliding design nets')
+    # SPICE accepts commas and parentheses as parasitic node delimiters.
+    cards = [(line, re.findall(r'[^\s(),]+', line) if line[0].upper() in 'RC' else card_words(line))
+             for line in logical_lines(text)]
+    header = next((fields for _, fields in cards if fields[0].upper() == '.SUBCKT'), ())
+    ports = {pin.lower() for pin in header[2:_parameter_start(header)]}
+    ground = {'0'} | ({'gnd'} - ports)
+
+    def reject_ground(nodes):
+        for node in nodes:
+            if node.lower() in ground:
+                raise ValueError(f'Unexpected global ground node {node!r}')
+
+    inside = False
     groups = []
-    for _, a, b, _ in elements(text, 'R'):
-        merged = {a, b}
+    for _, fields in cards:
+        tag = fields[0].upper()
+        if tag in ('.SUBCKT', '.ENDS'):
+            inside = tag == '.SUBCKT'
+        if tag[0] not in 'RC':
+            continue
+        if header and not inside:
+            raise ValueError(f'Parasitic element {fields[0]} outside the subcircuit')
+        _, a, b, _ = _parasitic_element(fields)
+        reject_ground((a, b))
+        if tag[0] == 'C':
+            continue
+        merged = {a.lower(), b.lower()}
         keep = []
         for group in groups:
             if group & merged:
@@ -63,21 +122,36 @@ def shorted(text, nets):
             else:
                 keep.append(group)
         groups = keep + [merged]
-    aliases = {}
+    aliases = names.copy()
     for group in groups:
-        names = group & set(nets)
-        if len(names) != 1:
+        anchors = group & names.keys()
+        if len(anchors) != 1:
             raise ValueError('Resistors merge or lose design nets')
-        aliases.update(dict.fromkeys(group, next(iter(names))))
+        aliases.update(dict.fromkeys(group, names[next(iter(anchors))]))
+    seen = set()
     output = []
-    for line in text.splitlines():
-        fields = line.split()
-        if fields and fields[0][0] in 'RC':
+    for line, fields in cards:
+        tag = fields[0].upper()
+        if tag[0] in 'RC':
             continue
-        if fields and fields[0].startswith('X'):
-            fields[1:5] = [aliases.get(n, n) for n in fields[1:5]]
-            line = ' '.join(fields)
+        if tag[0] in 'XM' or tag == '.SUBCKT':
+            parameters = _parameter_start(fields)
+            if parameters < 3:
+                raise ValueError(f'Invalid subcircuit card: {fields[0]}')
+            if tag == '.SUBCKT':
+                nodes = fields[2:parameters]
+                reject_ground(nodes)
+            else:
+                end = 5 if tag.startswith('M') else parameters-1
+                nodes = fields[1:end]
+                reject_ground(nodes)
+                nodes = [aliases.get(n.lower(), n) for n in nodes]
+                line = ' '.join([fields[0], *nodes, *fields[end:]])
+            seen.update(nodes)
         output.append(line)
+    if seen != expected:
+        raise ValueError(f'Design nets differ after shorting (missing {sorted(expected - seen)}, '
+                         f'unresolved {sorted(seen - expected)})')
     return '\n'.join(output) + '\n'
 
 

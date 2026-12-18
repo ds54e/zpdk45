@@ -16,23 +16,15 @@ from generators.fill import DEFAULT_RULES, FillEngine  # noqa: E402
 
 
 def _decode_layout(text):
-    repeated_name = None
-
     def decode_object(pairs):
-        nonlocal repeated_name
-        repeated_name = None
         obj = {}
         for name, value in pairs:
-            if repeated_name is None and name in obj:
-                repeated_name = name
+            if name in obj:
+                raise ValueError(f"layout: repeated field {name!r}")
             obj[name] = value
         return obj
 
-    layout = json.loads(text, object_pairs_hook=decode_object)
-    # The hook visits the root object after all its nested objects.
-    if isinstance(layout, dict) and repeated_name is not None:
-        raise ValueError(f"layout: repeated field {repeated_name!r}")
-    return layout
+    return json.loads(text, object_pairs_hook=decode_object)
 
 
 def main(argv=None):

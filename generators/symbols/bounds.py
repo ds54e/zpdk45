@@ -46,11 +46,11 @@ def response_bound(meta, root=ROOT):
         factor, column = TRANSISTOR_FACTOR, 3
         source = f'models/targets/{polarity}mos.json: {prefix}-S-03, {prefix}-L-03; geometry and drain scaling'
     else:
-        from models.passive.generate import Inputs, RES_CORNERS
+        from models.passive.generate import Inputs, REFERENCE_C, RES_CORNERS
         data = Inputs(root)
         if name == 'res_poly':
             nominal = 1/(data.resistance(**p)*RES_CORNERS[meta['section']])
-            source = 'passive contract formula: 1 V / R27(section, L, W)'
+            source = f'passive contract formula: 1 V / R{REFERENCE_C}(section, L, W)'
         elif name == 'ind_spiral':
             from generators.pcells.inductor import ind_spiral
             from models.passive.inductor import resistance
@@ -70,8 +70,10 @@ def response_bound(meta, root=ROOT):
                           + junction.get('jswd', 0)*2*(p['W']+p['L'])*1e-9)
             # Same SI constants used by the existing model measurements.
             thermal_v = 1.380649e-23*(meta['temperature_c']+273.15)/1.602176634e-19
-            nominal = saturation*math.expm1(1/(junction.get('njd', 1)*thermal_v))
-            source = 'passive contract formula: junction area/perimeter, shipped saturation density, Shockley current at 1 V'
+            stop_v = meta['sweeps'][-1]['grid_v'][1]
+            nominal = saturation*math.expm1(stop_v/(junction.get('njd', 1)*thermal_v))
+            source = ('passive contract formula: junction area/perimeter, shipped saturation density, '
+                      f'Shockley current at {stop_v:g} V')
         else:
             raise ValueError('no response bound for contract')
         factor, column = PASSIVE_FACTOR, 1

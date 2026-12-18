@@ -96,8 +96,11 @@ def _tied_core(inputs, **params):
     body = inputs.rectangle("pwell", (tap_well.x1, min(well.y1, tap_well.y1), well.x2,
                                       max(well.y2, tap_well.y2)))
     width = inputs.rule("METAL1.1")
-    routes = (inputs.rectangle("metal1", (pad.x1, source.y1, pad.x1 + width, pad.y2)),
-              inputs.rectangle("metal1", (pad.x1, source.y1, source.x2, source.y1 + width)))
+    strap_top = source.y1 + width
+    # Fill any subminimum notch between the source strap and the tap pad.
+    leg_right = pad.x2 if 0 < pad.y1 - strap_top < inputs.rule("METAL1.2") else pad.x1 + width
+    routes = (inputs.rectangle("metal1", (pad.x1, source.y1, leg_right, pad.y2)),
+              inputs.rectangle("metal1", (pad.x1, source.y1, source.x2, strap_top)))
     shapes = tuple(r for r in (*unit.rectangles, *local) if r.layer != well.layer)
     return MOSGeometry((*shapes, body, *routes), dict(unit.terminals, B=(pad,)))
 
@@ -118,7 +121,15 @@ def _unit(inputs, transistor):
     walls = ((left, bottom, right, bottom + ring), (left, top - ring, right, top),
              (left, bottom + ring, left + ring, top - ring),
              (right - ring, bottom + ring, right, top - ring))
-    return replace(unit, rectangles=(*unit.rectangles, tub, *(inputs.rectangle("nwell", box) for box in walls)))
+    size = inputs.resolve({"tap_minimum": True})
+    stack = tap(kind="ntap", W=size, L=size, root=inputs.root)
+    nwell, metal1 = (_layer(inputs, name) for name in ("nwell", "metal1"))
+    well, = (r for r in stack if (r.layer, r.datatype) == nwell)
+    # The bottom wall already encloses the tap active.
+    tap_shapes = tuple(_move(r, tub.x1 - well.x1, tub.y1 - well.y1) for r in stack if r != well)
+    pad, = (r for r in tap_shapes if (r.layer, r.datatype) == metal1)
+    return MOSGeometry((*unit.rectangles, tub, *(inputs.rectangle("nwell", box) for box in walls), *tap_shapes),
+                       dict(unit.terminals, DNW=(pad,)))
 
 
 def _series(inputs, a, b):
@@ -127,8 +138,9 @@ def _series(inputs, a, b):
     cuts = [(r.x1 + enc, r.y2 - enc - size, r.x1 + enc + size, r.y2 - enc) for r in (a, b)]
     if cuts[0][1] != cuts[1][1]:
         raise ValueError("Series terminals must share a routing track")
-    return [*(inputs.rectangle("via1", cut) for cut in cuts),
-            inputs.rectangle("metal2", inputs.landing("metal2", [("via1", cut) for cut in cuts]))]
+    vias = tuple(inputs.rectangle("via1", cut) for cut in cuts)
+    strap = inputs.rectangle("metal2", inputs.landing("metal2", [("via1", cut) for cut in cuts]))
+    return vias, strap
 
 
 def _layout(inputs, devices):
@@ -138,30 +150,35 @@ def _layout(inputs, devices):
     unit = _unit(inputs, devices[0])
     shapes = list(unit.rectangles)
     ports = dict(zip(PINS, (unit.terminals[t] for t in ("D", "G", "S")), strict=True))
-    internal = {}
+    series_strap = None
     if len(devices) == 2:
         cascode = _unit(inputs, devices[1])
         gap = max(_space(inputs, "metal1"), _space(inputs, "metal2"), inputs.rule("WELL.2"))
         dx = int(max(r.x2 for r in shapes) - min(r.x1 for r in cascode.rectangles) + gap)
         shapes.extend(_move(r, dx) for r in cascode.rectangles)
-        drain, gate, source = (_move(cascode.terminals[t][0], dx) for t in ("D", "G", "S"))
-        shapes.extend(_series(inputs, ports["IN"][0], source))
-        internal["MID"] = ports["IN"]
+        drain, gate, source, bias = (_move(cascode.terminals[t][0], dx) for t in ("D", "G", "S", "DNW"))
+        vias, series_strap = _series(inputs, ports["IN"][0], source)
+        shapes.extend((*vias, series_strap))
+        sampler_bias, = unit.terminals["DNW"]
+        shapes.append(inputs.rectangle("metal1", (sampler_bias.x1, min(sampler_bias.y1, bias.y1),
+                                                  bias.x2, max(sampler_bias.y2, bias.y2))))
         ports.update(IN=(drain,), CAS=(gate,))
-    return MOSGeometry(tuple(shapes), MappingProxyType(ports)), ports | internal
+    ports["DNW"] = unit.terminals["DNW"]
+    if series_strap is not None:
+        ports["MID"] = (series_strap,)
+    return MOSGeometry(tuple(shapes), MappingProxyType(ports))
 
 
 def boot_mos(*, root=ROOT, **parameters):
     """Return layout rectangles and port access without loading KLayout."""
-    geometry, _ = _layout(Inputs(root), switches(root=root, **parameters))
-    return geometry
+    return _layout(Inputs(root), switches(root=root, **parameters))
 
 
 def write_views(gds, cdl, *, root=ROOT, **parameters):
-    """Write deterministic GDS and matching CDL for the externally driven switch."""
+    """Write deterministic GDS and matching CDL with a shared DNW bias port."""
     inputs = Inputs(root)
     devices = switches(root=root, **parameters)
-    geometry, labels = _layout(inputs, devices)
+    geometry = _layout(inputs, devices)
     from klayout import db
 
     name = "boot_mos_cascode" if len(devices) == 2 else "boot_mos"
@@ -170,12 +187,13 @@ def write_views(gds, cdl, *, root=ROOT, **parameters):
     cell = layout.create_cell(name)
     for r in geometry.rectangles:
         cell.shapes(layout.layer(r.layer, r.datatype)).insert(db.Box(*_box(r)))
-    metal = cell.shapes(layout.layer(*_layer(inputs, "metal1", "label")))
     grid = int(inputs.grid)
-    for pin, (r,) in labels.items():
+    for pin, (r,) in geometry.terminals.items():
+        metal = "metal2" if pin == "MID" else "metal1"
+        labels = cell.shapes(layout.layer(*_layer(inputs, metal, "label")))
         x = (r.x1 + r.x2) // (2 * grid) * grid
         y = (r.y1 + r.y2) // (2 * grid) * grid
-        metal.insert(db.Text(pin, db.Trans(x, y)))
+        labels.insert(db.Text(pin, db.Trans(x, y)))
     options = db.SaveLayoutOptions()
     options.set_format_from_filename("switch.gds")
     options.gds2_write_timestamps = False
@@ -246,12 +264,17 @@ def _driver(turn_off, bootstrap=True):
     # Project test values. Complementary conductances leave a dead band when
     # the clock crosses midrail. Only the capacitor supplies the lifted gate.
     lines = [f"Vdd dd 0 {VDD}", f"Vclk clk 0 PWL(0 0 1n 0 1.2n 1 {turn_off})",
-             "Cfly top foot 2p", "Vcas_bias cas_bias 0 .9", "Rg g 0 100g"]
+             "Rg g 0 100g"]
     track, hold = "v(clk)", "1-v(clk)"
-    for name, a, b, control in (("charge", "top", "dd", hold), ("park", "foot", "0", hold),
-                                ("lift", "foot", "out", track), ("drive", "top" if bootstrap else "dd", "g", track),
-                                ("reset", "g", "0", hold), ("cas_track", "top", "cas", track),
-                                ("cas_hold", "cas", "cas_bias", hold)):
+    paths = [("drive", "top" if bootstrap else "dd", "g", track), ("reset", "g", "0", hold)]
+    if bootstrap:
+        lines += ["Cfly top foot 2p", "Vcas_bias cas_bias 0 .9"]
+        paths += [("charge", "top", "dd", hold), ("park", "foot", "0", hold),
+                  ("lift", "foot", "out", track), ("cas_track", "top", "cas", track),
+                  ("cas_hold", "cas", "cas_bias", hold)]
+    else:
+        lines.append("Vcas cas dd 0")
+    for name, a, b, control in paths:
         lines.append(f"G{name} {a} {b} value={{v({a},{b})*(1e-12+max(0,({control})-0.6)^2/0.16)}}")
     return lines
 
@@ -282,7 +305,7 @@ def _linearity(tool, devices, bootstrap):
     nodes, rows = _stack_trace(tool, devices, circuit, f"{edge_ns}n 1 {edge_ns + .2:g}n 0", edge_ns + 2,
                                ("i(vdrop)",), bootstrap)
     vin_pin, out_pin, gate_pin = (nodes.index(node) + 1 for node in ("IN", "OUT", "G"))
-    tag = "boot" if bootstrap else "unboot"
+    tag = "boot" if bootstrap else "boot_disabled" if len(devices) == 2 else "unboot"
     metrics, lift, resistance = {}, [], []
     for i in range(1, 8):
         t = (i * plateau_ns - .5) * 1e-9
@@ -297,6 +320,11 @@ def _linearity(tool, devices, bootstrap):
     metrics[f"flat_{tag}"] = (max(resistance) - min(resistance)) / (sum(resistance) / len(resistance))
     if bootstrap:
         metrics.update(boot_vgs_min_v=min(lift), boot_vgs_max_v=max(lift))
+    elif "CAS" in nodes:
+        cas_pin = nodes.index("CAS") + 1
+        metrics["boot_disabled_cas_peak_v"] = max(row[cas_pin] for row in rows)
+        if metrics["boot_disabled_cas_peak_v"] > VDD + 1e-9:
+            raise ValueError("Bootstrap-disabled cascode gate exceeded VDD")
     return metrics, _terminal_peaks(devices, nodes, rows)
 
 
@@ -325,13 +353,15 @@ def measure_switch(devices, ngspice=None):
     if not re.search(r"\bngspice-44\.2\s*:", version.stdout):
         raise ValueError("Expected ngspice-44.2")
     metrics, peaks = _linearity(tool, devices, True)
-    reference, _ = _linearity(tool, devices, False)
-    metrics = reference | metrics
-    metrics["flat_boot_disabled"] = reference["flat_unboot"]
+    disabled, disabled_peaks = _linearity(tool, devices, False)
+    # Calibrate the flatness bound against a conventional single sampling MOS.
+    sampler = devices[0]
+    reference, _ = _linearity(tool, (replace(sampler, nodes=("IN", *sampler.nodes[1:])),), False)
+    metrics |= disabled | reference
     for part in devices:
         metrics.update({f"{part.name}_{name}": value for name, value in
                         dict(w_nm=part.W, l_nm=part.L, pelgrom_sigma_v=pelgrom_sigma(part)).items()})
-    stresses = {"linearity": peaks}
+    stresses = {"linearity": peaks, "bootstrap_disabled": disabled_peaks}
     for case in CASES:
         peaks, measured = _stress(tool, devices, case)
         metrics.update({f"{case}_{name}": value for name, value in measured.items()})

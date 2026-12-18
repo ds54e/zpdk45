@@ -41,6 +41,37 @@ def link_max_libraries(source, target, record):
 
 
 class LibertyTests(unittest.TestCase):
+    def test_parser_rejects_malformed_tokens_and_arguments(self):
+        for statement in ('delay_model : "unclosed ;', 'note : /* unclosed;',
+                          r'cell \ (INV_X1) {}', 'cell (INV_X1,) {}', 'values ("1.0",);'):
+            with self.subTest(statement=statement), self.assertRaises(ValueError):
+                parse('library (test) { ' + statement + ' }')
+
+    def test_parser_reports_stray_backslash_with_attribute_context(self):
+        backslash = '\\'
+        for statement, context in ((r'area /* comment */ : 1314.2262 \;', " in attribute 'area'"),
+                                   (r'cell \ (INV_X1) {}', ''),
+                                   (r'values (\1);', ''),
+                                   (r'area : 1; \ cell () {}', '')):
+            with self.subTest(statement=statement):
+                text = 'library (test) { ' + statement + ' }'
+                with self.assertRaises(ValueError) as error:
+                    parse(text)
+                self.assertEqual(str(error.exception),
+                                 f'Invalid Liberty token {backslash!r}{context} at offset {text.index(backslash)}')
+
+    def test_parser_preserves_continuations_escapes_and_valid_arguments(self):
+        for newline in ('\n', '\r\n'):
+            with self.subTest(newline=newline):
+                text = ('library \\' + newline + '(test) { '
+                        r'note : "escaped \"quote\", \\ and /*"; '
+                        'group () {} ff (IQ, \\' + newline + 'IQN) {} }')
+                lib = parse(text)
+                self.assertEqual(lib.args, ('test',))
+                self.assertEqual(lib.attrs['note'], 'escaped "quote", \\ and /*')
+                self.assertEqual(lib.groups[0].args, ())
+                self.assertEqual(lib.groups[1].args, ('IQ', 'IQN'))
+
     def test_inventory_and_topology_truth(self):
         specs = config.contracts()
         self.assertEqual(set(specs), set(ALL_NAMES))
@@ -565,6 +596,178 @@ class LibertyTests(unittest.TestCase):
             with self.assertRaises(ValueError): validate_samples(bad)
 
 class ShippedLibertyTests(unittest.TestCase):
+    v50_liberty = Path(__file__).resolve().parents[1] / 'liberty/v50/zpdk45_v50_tt_1p00V_27C.lib'
+
+    def test_strict_parser_preserves_shipped_release_installation(self):
+        from generators.digital.liberty import min_pulse_width, record
+
+        parser = config.ROOT/'generators/digital/liberty/parse.py'
+        self.assertIn(record.digest(parser.read_bytes()), min_pulse_width.BASE_INPUTS['parse.py'][:-1])
+        with TemporaryDirectory() as directory:
+            target = Path(directory)
+            min_pulse_width.install_projection(target, config.ROOT/'liberty')
+            self.assertTrue((target/'record.json').is_file())
+
+    def test_parser_accepts_all_shipped_libraries(self):
+        liberty = self.v50_liberty.parents[1]
+        for directory in (liberty, liberty / 'v40', liberty / 'v50'):
+            paths = sorted(directory.glob('*.lib'))
+            self.assertTrue(paths, directory)
+            for path in paths:
+                with self.subTest(library=path.name):
+                    self.assertTrue(parse(path.read_text()).children('cell'))
+
+    def test_v50_timing_group_removal_stays_in_target_cell(self):
+        from checks.liberty import validation
+
+        text = self.v50_liberty.read_text()
+        boundary = '  }\n  cell (NAND2_X1) {'
+        self.assertEqual(text.count(boundary), 1)
+        original = parse(text)
+        for suffix in ('', ' ', ' /* INV_X1 */', '\t // }', '\n  /* { */'):
+            with self.subTest(suffix=suffix):
+                variant = text.replace(boundary, '  }' + suffix + '\n  cell (NAND2_X1) {')
+                self.assertEqual(parse(variant), original)
+                with self.assertRaisesRegex(ValueError, '^Missing timing-group control input$'):
+                    validation.remove_timing_group(variant, 'INV_X1', 'B')
+        with self.assertRaises(ValueError):
+            validation.remove_timing_group(text, 'MISSING_X1', 'B')
+
+        changed = validation.remove_timing_group(text, 'NAND2_X1', 'B')
+        cell = next(cell for cell in original.children('cell') if cell.args == ('NAND2_X1',))
+        output, = (pin for pin in cell.children('pin') if pin.args == ('Y',))
+        self.assertEqual([arc.attrs['related_pin'] for arc in output.children('timing')], ['A', 'B'])
+        output.groups.remove(output.children('timing')[1])
+        self.assertEqual(parse(changed), original)
+
+    def test_timing_controls_ignore_braces_and_headers_in_comments_and_strings(self):
+        from checks.liberty import validation
+
+        fake = '      timing () {\n        related_pin : "B";\n      }\n'
+        arc = ('      timing () {\n        related_pin : "B";\n'
+               '        /* } */\n        note : "a } and a {";\n      }\n')
+        before = ('library (test) {\n/*\n  cell (INV_X1) {\n  }\n*/\n'
+                  '  cell /* { */ ("INV_X1") {\n    note : "before\n  }\nafter";\n'
+                  '    pin (Y) {\n/*\n' + fake + '*/\n')
+        after = '    }\n  }\n  cell (NAND2_X1) { }\n}\n'
+        with self.assertRaisesRegex(ValueError, '^Missing timing-group control input$'):
+            validation.remove_timing_group(before + after, 'INV_X1', 'B')
+        self.assertEqual(validation.remove_timing_group(before + arc + after, 'INV_X1', 'B'),
+                         before + after)
+
+    def test_condition_control_stays_in_target_pin(self):
+        from checks.liberty import validation
+
+        condition = '        timing_type : rising_edge;\n        when : "SE";'
+        arc = '      timing () {\n' + condition + '\n      }\n'
+        header = 'library (test) {\n  cell (SDFF_X1) {\n    pin (Q) {\n'
+        next_pin = '    pin (SI) {\n' + arc + '    }\n  }\n}\n'
+        for boundary in ('    } \n', '    } /* } */\n', '   }\n'):
+            with self.subTest(boundary=boundary):
+                with self.assertRaisesRegex(ValueError, '^Missing Liberty control target: SDFF_X1$'):
+                    validation.change_condition(header + boundary + next_pin,
+                                                'SDFF_X1', 'Q', 'rising_edge', 'SE', '!SE')
+                commented = '/*\n' + arc + '*/\n'
+                changed = validation.change_condition(header + commented + arc + boundary + next_pin,
+                                                      'SDFF_X1', 'Q', 'rising_edge', 'SE', '!SE')
+                self.assertEqual(changed, header + commented + arc.replace('"SE"', '"!SE"')
+                                 + boundary + next_pin)
+
+    def test_v50_sensitizing_and_sequential_timing(self):
+        from checks.liberty import validation
+
+        text = self.v50_liberty.read_text()
+        lib = parse(text)
+        self.assertEqual(len(lib.children('cell')), 56)
+        self.assertEqual(validation.sensitizing_states(lib), 199)
+        self.assertEqual(validation.sequential_timing_groups(lib), 48)
+        with self.assertRaisesRegex(ValueError, 'Expected one SDFF_X1 test cell'):
+            validation.scan_test_cell(lib)
+
+        for bits in product((0, 1), repeat=3):
+            state = dict(zip(('A', 'B', 'CI'), bits))
+            self.assertEqual(validation.switch_function('FA_X1', state, 'S'), sum(bits) % 2)
+            self.assertEqual(validation.switch_function('FA_X1', state, 'CO'), int(sum(bits) >= 2))
+        for name, output in (('CLKBUF_X4', 'Y'), ('FA_X1', 'S'), ('FA_X1', 'CO')):
+            with self.subTest(cell=name, output=output):
+                bad = parse(text)
+                cell = next(cell for cell in bad.children('cell') if cell.args == (name,))
+                pin = next(pin for pin in cell.children('pin') if pin.args == (output,))
+                pin.groups.remove(pin.children('timing')[0])
+                with self.assertRaisesRegex(ValueError, 'sensitizing states or senses'):
+                    validation.sensitizing_states(bad)
+        bad = validation.remove_timing_group(text, 'FA_X1', 'A', condition='!B & !CI')
+        with self.assertRaisesRegex(ValueError, 'sensitizing states or senses: FA_X1/S'):
+            validation.sensitizing_states(parse(bad))
+        for source, condition in (('RN', None), ('CLK', '!D & SI & RN')):
+            with self.subTest(source=source, condition=condition):
+                bad = validation.remove_timing_group(text, 'SDFFR_X1', source, condition=condition)
+                with self.assertRaisesRegex(ValueError, 'sequential timing groups: SDFFR_X1'):
+                    validation.sequential_timing_groups(parse(bad))
+
+    def test_v50_combinational_timing_rejects_empty_when_operands(self):
+        from checks.liberty import validation
+
+        lib = parse(self.v50_liberty.read_text())
+        cells = {cell.args[0]: cell for cell in lib.children('cell')}
+        for name, output, old, bad in (
+                ('FA_X1', 'S', '!B & !CI', '!B &  & !CI'),
+                ('FA_X1', 'S', '!B & !CI', '!B & !CI & '),
+                ('FA_X1', 'CO', '!B & CI', ' & !B & CI'),
+                ('CLKBUF_X4', 'Y', None, ' & '),
+                ('CLKBUF_X4', 'Y', None, '')):
+            with self.subTest(cell=name, output=output, when=bad):
+                pin, = (pin for pin in cells[name].children('pin') if pin.args == (output,))
+                arc, = (arc for arc in pin.children('timing')
+                        if arc.attrs['related_pin'] == 'A' and arc.attrs.get('when') == old)
+                with patch.dict(arc.attrs, when=bad):
+                    with self.assertRaisesRegex(ValueError, 'Invalid independent side-input condition'):
+                        validation.sensitizing_states(lib)
+
+    def test_v50_sequential_timing_rejects_empty_when(self):
+        from checks.liberty import validation
+
+        lib = parse(self.v50_liberty.read_text())
+        cell, = (cell for cell in lib.children('cell') if cell.args == ('SDFFR_X1',))
+        pin, = (pin for pin in cell.children('pin') if pin.args == ('Q',))
+        arc, = (arc for arc in pin.children('timing') if arc.attrs['timing_type'] == 'clear')
+        self.assertNotIn('when', arc.attrs)
+        arc.attrs['when'] = ''
+        with self.assertRaisesRegex(ValueError, 'sequential timing groups: SDFFR_X1'):
+            validation.sequential_timing_groups(lib)
+
+    def test_v50_scan_structure_requires_both_test_cells(self):
+        from checks.digital import scan_liberty
+        from checks.liberty import validation
+
+        text = self.v50_liberty.read_text()
+        scan = scan_liberty.test_cell()
+        reset_pin = '      pin (RN) { direction : input; }\n'
+        clear = ' clear : "!RN";'
+        reset_scan = scan.replace('next_state : "D";', 'next_state : "D";' + clear)
+        reset_scan = reset_scan.replace('      pin (Q)', reset_pin + '      pin (Q)')
+        scan_text = scan_liberty.add_test_cell(text)
+        lib = parse(scan_text)
+        self.assertEqual(validation.scan_test_cell(lib).args, ('SDFF_X1',))
+        netlist = ('.SUBCKT SDFF_X1 D SI SE CLK Q VDD VSS\n.ENDS\n'
+                   '.SUBCKT SDFFR_X1 D SI SE CLK RN Q VDD VSS\n.ENDS\n')
+        self.assertEqual(validation.scan_structure(lib, netlist), 48)
+        with self.assertRaisesRegex(ValueError, 'terminal order mismatch: SDFFR_X1'):
+            validation.scan_structure(lib, netlist.replace('CLK RN Q', 'RN CLK Q'))
+
+        for group, replacement, error in (
+                (scan, '', 'Expected one SDFF_X1 test cell'),
+                (reset_scan, '', 'Expected one SDFFR_X1 test cell'),
+                (reset_scan, reset_scan * 2, 'Expected one SDFFR_X1 test cell'),
+                (reset_scan, reset_scan.replace(reset_pin, ''), 'Incorrect SDFFR_X1 test cell'),
+                (reset_scan, reset_scan.replace(reset_pin, reset_pin.replace('input', 'output')),
+                 'Incorrect SDFFR_X1 test cell'),
+                (reset_scan, reset_scan.replace(clear, ''), 'Incorrect SDFFR_X1 test cell'),
+                ('  cell (INV_X1) {\n', '  cell (INV_X1) {\n' + scan, 'Unexpected Liberty test cell')):
+            with self.subTest(error=error, replacement=replacement):
+                with self.assertRaisesRegex(ValueError, error):
+                    validation.scan_test_cell(parse(scan_text.replace(group, replacement, 1)))
+
     def test_independent_and_producer_geometry_every_transistor(self):
         from checks.liberty.oracle import checked_netlist
         import re

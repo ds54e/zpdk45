@@ -12,6 +12,7 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 from tempfile import mkdtemp
 
@@ -23,6 +24,7 @@ from env.lock import DEFAULT_LOCK, load_lock
 from generators.digital.liberty.parse import parse
 from generators.klayout.manifest import executable
 from generators.sram.timing.view_guard import refuse_power_only
+from tools.strict_io import SEARCH_FLAGS
 from . import power, sta
 from .sta import Rejected, number, require
 
@@ -113,8 +115,40 @@ class Sources:
 
     def read(self, path):
         require(isinstance(path, str) and path and '\x00' not in path, 'inventory', 'Invalid input path')
-        if path not in self.files:
-            self.files[path] = File(path, (self.directory / path).read_bytes())
+        relative = Path(path)
+        require(relative.parts and not relative.is_absolute() and '..' not in relative.parts, 'inventory',
+                f'Expected a relative bundle file: {path!r}')
+        suffix = relative.suffix
+        require(not suffix or re.fullmatch(r'\.[A-Za-z0-9_+-]+', suffix), 'inventory',
+                f'Unsafe input file suffix: {path!r}')
+        try:
+            root = self.directory.resolve(strict=True)
+            resolved = (root / relative).resolve(strict=True)
+            require(resolved != root and resolved.is_relative_to(root), 'inventory',
+                    f'Input file escapes its bundle: {path!r}')
+            # Keep each directory anchored while opening the next component.
+            directory = os.open(root, SEARCH_FLAGS)
+            try:
+                for part in relative.parts[:-1]:
+                    child = os.open(part, SEARCH_FLAGS, dir_fd=directory)
+                    os.close(directory)
+                    directory = child
+                fd = os.open(relative.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+                try:
+                    require(stat.S_ISREG(os.fstat(fd).st_mode), 'inventory',
+                            f'Expected a regular bundle file: {path!r}')
+                    if path not in self.files:
+                        with open(fd, 'rb', closefd=False) as stream:
+                            self.files[path] = File(path, stream.read())
+                finally:
+                    os.close(fd)
+            finally:
+                os.close(directory)
+        except Rejected:
+            raise
+        except (OSError, ValueError, RuntimeError) as error:
+            reason = error.strerror if isinstance(error, OSError) else str(error)
+            raise Rejected('inventory', f'Cannot read bundle file {path!r}: {reason}') from error
         return self.files[path]
 
 

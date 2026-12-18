@@ -532,7 +532,7 @@ def verify_sentinel(run, core, config, points, references, *, check_canary=True)
     rows = list(samples(run.stdout))
     tags = [row["v(tag)"] for row in rows]
     printed_tags = sum(line.partition("=")[0].strip() == "v(tag)" for line in run.stdout.splitlines())
-    if tags != [point.tag for point in points] or printed_tags != len(tags):
+    if not tags or tags != [point.tag for point in points] or printed_tags != len(tags):
         raise Rejection("sweep_echo", f"unexpected sweep tags {tags}")
     if not all(re.search(rf"(?m)^\s*\d+\s+: x{p}\s+.*\bprobe_{p}\b", run.stdout) for p in "np"):
         raise Rejection("wrapper_bypass", "expected both corner wrapper instances in the loaded deck")
@@ -581,27 +581,109 @@ def reference_currents(binary, work, core, config, points, draws):
     return references
 
 
+SENTINEL_ELEMENTS = {
+    "vdd", "vtag", "btemp", "bstamp", "enb", "epb", "egn", "egp",
+    "vn", "vp", "vc", "vone", "vfour", "mc", "mone", "mfour", "xn", "xp",
+}
+_CIRCUIT_NODE_COUNTS = dict.fromkeys("rclvibd", 2) | dict.fromkeys("meg", 4)
+_CARD_TOKEN = re.compile(r"[^\s,()=]+")
+_ELECTRICAL_REFERENCE = re.compile(r"\b([vi])\s*\(\s*([^\s,()]+)\s*(?:,\s*([^\s,()]+)\s*)?\)")
+_SENTINEL_PARAMETER = re.compile(
+    r"(?<![\w.:])(?:marker|probe_stamp|probe_ndv|probe_nmu|probe_pdv|probe_pmu)(?![\w.:\[])"
+)
+_EXPRESSION_DELIMITERS = str.maketrans("'{}", "   ")
+
+
+def _without_card_comment(line):
+    """Scan inline comments without treating text inside quotes as a comment."""
+    quote = ""
+    for index, char in enumerate(line):
+        if quote:
+            if char == quote and line[index - 1] != "\\":
+                quote = ""
+        elif char in "'\"":
+            quote = char
+        elif line.startswith("//", index) or (char == "$" and index > 0 and line[index - 1] in " \t,"):
+            return line[:index]
+    return line
+
+
+def _check_circuit_card(line, reserved):
+    if ";" in line or re.search(r"[^\x20-\x7e\t]", line):
+        raise ValueError("bias and loads must be flat SPICE element cards")
+    line = line.strip().lower()
+    if not line or line.startswith(("*", "$", "//")):
+        return
+    line = _without_card_comment(line).replace('"', ' ')
+    tokens = list(_CARD_TOKEN.finditer(line))
+    if not tokens or tokens[0].start() != 0:
+        raise ValueError("bias and loads must be flat SPICE element cards")
+    name = tokens[0][0]
+    kind = name[0]
+    if kind not in _CIRCUIT_NODE_COUNTS and kind != "x":
+        raise ValueError("bias and loads must be flat SPICE element cards")
+    if name in SENTINEL_ELEMENTS:
+        raise ValueError(f"circuit uses a reserved sentinel element: {name}")
+    if kind == "x":
+        # ngspice blanks "params:" on an X card even when it is glued to the next field.
+        line = line.replace("params:", " " * 7)
+    if _SENTINEL_PARAMETER.search(line):
+        raise ValueError("circuit uses a reserved sentinel parameter")
+    if re.search(r"\b(?:agauss|gauss|aunif|unif|sgauss|sunif)\s*\(", line):
+        raise ValueError("SPICE random functions are incompatible with deterministic injection")
+
+    fields = [token[0] for token in tokens[1:]]
+    if kind == "x":
+        # The last positional token is the subcircuit name.
+        params = re.search(r"[\s,()]+[^\s,()=]+\s*=", line)
+        positional_end = params.start() if params else len(line)
+        nodes = _CARD_TOKEN.findall(line[:positional_end])[1:-1]
+    else:
+        nodes = fields[:_CIRCUIT_NODE_COUNTS[kind]]
+        if kind in "eg" and len(fields) > 2:
+            keyword = "vcvs" if kind == "e" else "vccs"
+            control = line[tokens[3].start():]
+            poly = re.match(r"poly(?:\s*\(\s*(\d+)\s*\)|[\s,]+(\d+)(?=[\s,()]|$))", control)
+            if poly:
+                nodes = fields[:2] + fields[4:4 + 2 * int(poly[1] or poly[2])]
+            elif fields[2] == keyword:
+                nodes = fields[:2] + fields[3:5]
+            nodes += [f[4:] for f in fields if f.startswith(keyword)]
+        nodes += re.findall(r"[^\s,()=][^\s,)=]*", line)[1:1 + _CIRCUIT_NODE_COUNTS[kind]]
+    if reserved.intersection(nodes):
+        raise ValueError("circuit uses a reserved sentinel node")
+
+    # ngspice also evaluates expressions enclosed in quotes or braces.
+    expression = line[tokens[0].end():].translate(_EXPRESSION_DELIMITERS)
+    # Colons in conditional expressions separate values. Colons in v()/i() names do not.
+    conditional = _ELECTRICAL_REFERENCE.sub(" ", expression).partition("?")[2]
+    if _SENTINEL_PARAMETER.search(conditional.replace(":", " ")):
+        raise ValueError("circuit uses a reserved sentinel parameter")
+    for ref, first, second in _ELECTRICAL_REFERENCE.findall(expression):
+        if ref == "v" and (first in reserved or second in reserved):
+            raise ValueError("circuit uses a reserved sentinel node")
+        if ref == "i" and first in SENTINEL_ELEMENTS:
+            raise ValueError(f"circuit uses a reserved sentinel element: {first}")
+
+
 def run_injected(mosfets, config, *, variation=None, circuit=(), binary=None, work_root=None, wafer_origin_mm=None):
     """Emit and verify a seeded deck, returning the deck and measured sentinel rows.
 
     The circuit supplies bias and loads as flat element cards. Use distinct
     node names from the sentinel (tag, supply, temperature, param_echo, nb,
-    pb, gn, gp, dn, dp, dc, d1, d4). The returned deck is self-contained.
+    pb, gn, gp, dn, dp, dc, d1, d4). Keep expression references to
+    nodes and elements in the user circuit and avoid sentinel parameters.
+    The returned deck is self-contained.
     """
     if not (-40 <= config.temp <= 125 and .9 <= config.vdd <= 1.1):
         raise ValueError("configuration temperature or VDD outside the core range")
     circuit = tuple(circuit)
-    if any(not re.fullmatch(r"[rclviebgRCLVIEBG][^\n\r;]+", line) for line in circuit):
-        raise ValueError("bias and loads must be flat SPICE element cards")
-    if any(re.search(r"(?i)\b(?:agauss|gauss|aunif|unif|sgauss|sunif)\s*\(", line)
-           for line in circuit):
-        raise ValueError("SPICE random functions are incompatible with deterministic injection")
     reserved = {"tag", "supply", "temperature", "param_echo", "nb", "pb", "gn", "gp",
                 "dn", "dp", "dc", "d1", "d4"}
+    for line in circuit:
+        _check_circuit_card(line, reserved)
     mosfets = tuple(mosfets)
-    if any(node.lower() in reserved for mos in mosfets for node in mos.nodes) or any(
-        reserved.intersection(re.findall(r"[a-z0-9_]+", line.lower())[1:]) for line in circuit
-    ):
+    if any(node.lower() in reserved for mos in mosfets for node in mos.nodes):
         raise ValueError("circuit uses a reserved sentinel node")
     core = load_core(config.corner)
     instances = injected_cards(mosfets, config.seed, corner=config.corner, config=variation, wafer_origin_mm=wafer_origin_mm)

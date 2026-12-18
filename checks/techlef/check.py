@@ -12,7 +12,8 @@ import importlib.metadata
 import re
 from checks.common import ROOT, main
 from checks.techlef.oracle import check_lef
-from generators.digital.library import EULER_FIRST, EULER_NAMES
+from generators.digital.flow.kit_select import uses_euler
+from generators.digital.library import EULER_NAMES
 from generators.digital.stdcells.generate import ALL_NAMES
 from generators.klayout.manifest import validate_manifest, check_python, check_version
 from generators.klayout.release import kit_version
@@ -73,7 +74,7 @@ def run(out):
     layout = db.Layout()
     layout.read(str(path))
     layout.read(str(ROOT/'build/pdk/libs.ref/zpdk45_std/lef/zpdk45_std.lef'))
-    names = EULER_NAMES if kit_version(ROOT/'build/pdk/tech') >= EULER_FIRST else ALL_NAMES
+    names = EULER_NAMES if uses_euler(kit_version(ROOT/'build/pdk/tech')) else ALL_NAMES
     assert {c.name for c in layout.top_cells()} == set(names)
     counts.update(cells=len(names), KLayout_reads=2, controls_detected=controls)
     return dict(counts=counts,tool_versions={'klayout':version},limits=[

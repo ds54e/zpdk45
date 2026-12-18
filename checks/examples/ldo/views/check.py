@@ -28,6 +28,8 @@ from examples.analog.sim import netlist
 from generators.klayout import generate as drc_deck, netlist_ref, release
 from generators.klayout.manifest import executable
 from generators.pcells.tapvia import Inputs
+from models.mc import generate as mc_generate
+from models.passive import generate as passive_generate
 from tools.zpdk45_drc import report_complete, report_counts
 from tools.zpdk45_lvs import extracted_spice
 
@@ -149,6 +151,15 @@ def qualification(kit, work, env, design, spec, counts, measurements):
     return native, errors
 
 
+def _expected_library(name, selected_release):
+    if selected_release >= (6, 0):
+        if name == 'zpdk45_mc.lib':
+            return mc_generate.render(root=ROOT, kit_version=selected_release).encode('ascii')
+        if name == 'zpdk45_passive.lib':
+            return passive_generate.render(root=ROOT, kit_version=selected_release).encode('ascii')
+    return (ROOT/'models/lib'/name).read_bytes()
+
+
 def relocate(source, work):
     selected_release = release.kit_version()
     marker = source/'tech/kit.json'
@@ -179,7 +190,7 @@ def relocate(source, work):
     spec = bench.load_spec(kit/SPEC)
     for condition in spec['cases']:
         for name, _ in schematic.selectors(condition['corner']):
-            if (kit/LIBRARIES/name).read_bytes() != (ROOT/'models/lib'/name).read_bytes():
+            if (kit/LIBRARIES/name).read_bytes() != _expected_library(name, selected_release):
                 raise ValueError(f'installed model library differs from the selected kit: {name}')
     return kit, spec
 

@@ -15,6 +15,7 @@ from collections import defaultdict
 from contextlib import contextmanager, ExitStack
 from dataclasses import replace
 import grp
+from itertools import islice
 import os
 import re
 import struct
@@ -342,25 +343,97 @@ class TiledCore(Core):
         group = calls[start:]
         self.logic_row(group, definitions, x, tap_interval=len(group), clock_taps=clock_taps)
 
+
+def view_tokens(source, *, verilog=False):
+    """Scan generated view tokens, keeping quoted text opaque to the audit."""
+    atom = re.compile(r'[\w$]+|[^\s]' if verilog else r'[^\s;#"]+|;')
+    offset = 0
+    while offset < len(source):
+        char = source[offset]
+        if char.isspace():
+            offset += 1
+        elif source.startswith('//' if verilog else '#', offset):
+            end = source.find('\n', offset)
+            offset = len(source) if end < 0 else end + 1
+        elif verilog and source.startswith('/*', offset):
+            end = source.find('*/', offset + 2)
+            if end < 0:
+                raise Regression('Expected one complete Verilog module: unterminated block comment')
+            offset = end + 2
+        elif char == '"':
+            start = offset
+            offset += 1
+            while offset < len(source) and source[offset] != '"':
+                offset += 2 if source[offset] == '\\' else 1
+            if offset >= len(source):
+                raise Regression('Unterminated quoted string in generated view')
+            offset += 1
+            yield source[start:offset]
+        elif verilog and char == '\\':
+            start = offset
+            while offset < len(source) and not source[offset].isspace():
+                offset += 1
+            yield source[start:offset]
+        else:
+            token = atom.match(source, offset)
+            yield token[0]
+            offset = token.end()
+
+
+def lef_interface_matches(abstract, master, ports):
+    """Check the ordered structure of a generated single-macro LEF."""
+    keywords = {'UNITS', 'MACRO', 'PIN', 'DIRECTION', 'PORT', 'OBS', 'END'}
+    statements = {'VERSION', 'BUSBITCHARS', 'DIVIDERCHAR', 'DATABASE', 'CLASS', 'ORIGIN', 'SIZE',
+                  'USE', 'LAYER', 'RECT', 'ANTENNAGATEAREA', 'ANTENNADIFFAREA'}
+    clause_operands = {'MACRO': 1, 'PIN': 1, 'DIRECTION': 2, 'END': 1}
+    tokens = list(view_tokens(abstract))
+    remaining = iter(tokens)
+    structure = []
+    in_statement = False
+    for token in remaining:
+        if in_statement:
+            if token.upper() in keywords:
+                return False
+            in_statement = token != ';'
+        elif token in statements:
+            in_statement = True
+        else:
+            bare_end = token == 'END' and structure and structure[-1] in ('PORT', 'OBS')
+            structure.append(token)
+            if not bare_end and token in clause_operands:
+                structure.extend(islice(remaining, clause_operands[token]))
+    pins = ''.join(rf'PIN {re.escape(pin)} DIRECTION {direction} ; (?:PORT END )*END {re.escape(pin)} '
+                   for pin, direction in ports)
+    pattern = (rf'(?:UNITS END UNITS )?MACRO {re.escape(master)} {pins}'
+               rf'(?:OBS END )?END {re.escape(master)} END LIBRARY')
+    return tokens[-2:] == ['END', 'LIBRARY'] and re.fullmatch(pattern, ' '.join(structure)) is not None
+
+
 def audit_terminals(contract, text, abstract, *models):
-    """Expand both Verilog interfaces and compare all terminal names and directions."""
+    """Compare terminal names and directions across the generated views."""
     master = contract.data['master']
     _, cdl_ports, _ = subcircuits(text)[0][master.lower()]
-    lef_ports = re.findall(r'^  PIN (\S+)\n    DIRECTION (\w+) ;$', abstract, re.M)
     expected = [(pin, port['direction'].upper()) for port in contract.data['ports_in_order']
                 for pin in contract.port_bits[port['name']]]
-    if (tuple(cdl_ports) != contract.terminals or lef_ports != expected
-            or re.findall(r'^MACRO (\S+)$', abstract, re.M) != [master]):
+    if tuple(cdl_ports) != contract.terminals or not lef_interface_matches(abstract, master, expected):
         raise Regression(f'{master}: CDL or LEF interface differs from the contract')
     for model in models:
-        module = re.search(r'^module (\w+)\(\n(.+?)\n\);$', model, re.M | re.S)
-        if module is None or module[1] != master: raise Regression(f'{master}: missing Verilog module')
+        tokens = list(view_tokens(model, verilog=True))
+        module = re.fullmatch(r'(?:\( \* blackbox \* \) )?module (\w+) \( ([^()]*) \) ;(?: .*)? endmodule',
+                              ' '.join(tokens), re.S)
+        if (module is None or module[1] != master or tokens[-1] != 'endmodule' or '`' in tokens
+                or [token for token in tokens if token in ('module', 'endmodule')] != ['module', 'endmodule']):
+            raise Regression(f'{master}: expected one complete Verilog module')
         actual = []
-        for declaration in module[2].split(',\n'):
-            port = re.fullmatch(r'  (input|output|inout)(?: reg)?(?: \[(\d+):(\d+)\])? (\w+)', declaration)
-            if port is None: raise Regression(f'{master}: invalid Verilog port declaration')
+        for declaration in module[2].split(' , '):
+            port = re.fullmatch(r'(input|output|inout)(?: reg)?(?: \[ (\d+) : (\d+) \])? (\w+)', declaration)
+            if port is None:
+                raise Regression(f'{master}: invalid Verilog port declaration')
             direction, left, right, name = port.groups()
-            pins = (name,) if left is None else tuple(f'{name}[{i}]' for i in range(int(left), int(right)-1, -1))
+            if left is not None and int(left) < int(right):
+                raise Regression(f'{master}: ascending Verilog port range')
+            pins = (name,) if left is None else tuple(
+                f'{name}[{i}]' for i in range(int(left), int(right)-1, -1))
             actual.extend((pin, direction.upper()) for pin in pins)
         if actual != expected: raise Regression(f'{master}: Verilog interface differs from the contract')
 
@@ -433,11 +506,12 @@ def shipped_under_mirrored_default(contract):
             stack.enter_context(patch.object(rail, 'DEFAULT_RAIL_PROFILE', 'mirrored_70nm'))
             for module in (stdcells, layout, schematic):
                 stack.enter_context(patch.object(module, 'build', migrated_build))
-            core = Core(contract)
+            core = Core(contract, selected=(5, 5))
             check_tile(core.array.site)
             core.write_gds(gds)
             text = render(contract)
-            abstract = lef.generate(gds, outline_layer=OUTLINE_LAYER, contract=contract)
+            abstract = lef.generate(gds, outline_layer=OUTLINE_LAYER, contract=contract,
+                                    selected=(5, 5))
         try:
             return frozen_fingerprints(gds, text, abstract, contract)
         except Regression as exc:
@@ -449,7 +523,7 @@ def emit_member(directory, shape):
     contract = macro_contract(words, bits)
     shipped = shape in SHIPPED
     if shipped:
-        core = Core(contract)
+        core = Core(contract, selected=(5, 5))
         check_tile(core.array.site)
         text = render(contract)
         render_model = verilog.render
@@ -464,7 +538,8 @@ def emit_member(directory, shape):
         os.fchmod(stream.fileno(), 0o600)
         os.fsync(stream.fileno())
         gds_sha256 = digest(stream.read())
-    abstract = lef.generate(gds, outline_layer=OUTLINE_LAYER, contract=contract)
+    abstract = lef.generate(gds, outline_layer=OUTLINE_LAYER, contract=contract, cdl=text,
+                            selected=(5, 5) if shipped else None)
     behavior = render_model(contract, blackbox=False)
     blackbox = render_model(contract, blackbox=True)
     audit_terminals(contract, text, abstract, behavior, blackbox)
@@ -703,14 +778,22 @@ def selected_shapes(sizes):
     return tuple(shape for shape in SHAPES if shape in selection)
 
 def _publish(out, sizes, kind, *, run_drc, run_lvs, run_controls, pdk):
+    options = dict(drc=run_drc, lvs=run_lvs, controls=run_controls)
+    if any(type(value) is not bool for value in options.values()):
+        raise ValueError('Native check options must be booleans')
+    if pdk is not None:
+        normalized_pdk = safe_path(pdk)
+        if not Path(pdk).is_dir() or not normalized_pdk.is_dir():
+            raise ValueError(f'PDK path must be an existing directory: {pdk}')
+        pdk = normalized_pdk
+        out = safe_path(out)
+        if out.is_relative_to(pdk) or pdk.is_relative_to(out):
+            raise ValueError('Output and PDK paths overlap')
+
     import klayout.db as db
 
     pin = validate_manifest()['tools']['klayout']['version']
     check_version(db.__version__, pin)
-    options = dict(drc=run_drc, lvs=run_lvs, controls=run_controls)
-    if any(type(value) is not bool for value in options.values()):
-        raise ValueError('Native check options must be booleans')
-    pdk = None if pdk is None else safe_path(pdk)
     with new_output(out) as stage:
         # Native processes cannot inherit the staging parent's procfs descriptor.
         root = stage.resolve()
@@ -751,6 +834,7 @@ def _publish(out, sizes, kind, *, run_drc, run_lvs, run_controls, pdk):
                         native.run_lvs(gds, directory/'core.cdl', core.contract.data['master'],
                                        record['counts']['transistors'])
                     controls = run_negative_controls(native, work, nominal)
+                    validate_control_results(controls, native_rules(native.doc))
         record = dict(schema=SCHEMA, kind=kind, options=options, members=records, controls=controls)
         write_receipt(stage, record)
         sync_directory(members)
@@ -788,8 +872,12 @@ def validate_control_results(result, rules):
     fields(result, CONTROL_NAMES, 'controls')
     if canonical(result['swapped_address_bit']) != canonical(dict(status=1, verdict='LVS: mismatch')):
         raise ValueError('Address swap did not produce an LVS mismatch')
-    validate_drc_result(result['injected_drc_fault'], rules, 1)
-    if integer(result['tampered_bitcell_tile']) != 1: raise ValueError('Bitcell mutation was not detected')
+    fault = result['injected_drc_fault']
+    validate_drc_result(fault, rules, 1)
+    if fault['markers'].get('METAL1.2', 0) < 1 or fault['metal1_protrusions'] != 0:
+        raise ValueError('Injected spacing fault must produce METAL1.2 without rail protrusions')
+    if integer(result['tampered_bitcell_tile']) != 1:
+        raise ValueError('Bitcell mutation was not detected')
     refusals = result['unsupported_shape_refusal']
     fields(refusals, ('(12, 4)', '(16, 3)', '(64, 32)', '(True, 4)'), 'unsupported shapes')
     if any(integer(status) != 2 for status in refusals.values()):
@@ -864,7 +952,7 @@ def main(argv=None):
     for action in ('compile', 'capture'):
         generate = actions.add_parser(action, allow_abbrev=False)
         generate.add_argument('--out', required=True, type=Path)
-        generate.add_argument('--pdk', type=Path, help='use decks and contracts from this installed kit')
+        generate.add_argument('--pdk', type=Path, help='installed kit directory for optional DRC and LVS checks')
         generate.add_argument('--run-drc', action='store_true')
         generate.add_argument('--run-lvs', action='store_true')
         generate.add_argument('--run-controls', action='store_true')

@@ -264,7 +264,9 @@ class RoutedSpefTests(unittest.TestCase):
                 self.assertEqual(wire.coupling, {RECEIVER: 0.5})
         # A port row (`*P`) with a tab is found the same way.
         head, tail = bare.split('*D_NET b')
-        spef = compare.RoutedSpef((head.replace(row, '*P\tclk O').replace('u1:Y', 'clk') + '*D_NET b' + tail))
+        port = (head.replace(row, '*P\tclk O').replace('u1:Y', 'clk')
+                .replace('*D_NET a', '*PORTS\nclk O\n*D_NET a') + '*D_NET b' + tail)
+        spef = compare.RoutedSpef(port)
         self.assertEqual(compare.RoutedSpef(spef.with_load('a', 'clk', 4.)).wires['a'].capacitors['clk'], 4.)
         # A terminal that no connection row names is still refused.
         with self.assertRaisesRegex(ValueError, 'No SPEF terminal'):
@@ -1051,3 +1053,252 @@ class TypicalSecondsTests(unittest.TestCase):
 
     def test_no_unregistered_check_entry_points(self):
         self.assertEqual(run_all.unregistered(), [])
+
+
+class DigitalParserRegressionTests(unittest.TestCase):
+    VCD_HEADER = ('$timescale 1ps $end\n$scope module top $end\n'
+                  '$var wire 1 ! clk $end\n$upscope $end\n$enddefinitions $end\n')
+
+    def test_clock_samples_after_multiline_upscope(self):
+        from checks.digital.simulation import clock_samples, rising_samples
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)/'clock.vcd'
+            for separator in ('\n', '\t'):
+                with self.subTest(separator=separator):
+                    header = self.VCD_HEADER.replace(
+                        '$upscope $end', f'$scope module child $end\n$upscope{separator}$end\n'
+                        '$var wire 1 end data $end\n$upscope $end')
+                    path.write_text(header + '#0\nx!\nxend\n#2\n0!\n0end\n#5\n1!\n1end\n')
+                    self.assertEqual(rising_samples(path, 'clk', ('data',)), [('1',)])
+                    self.assertEqual(clock_samples(path, 'clk', ('data',), level='0'), [('0',)])
+
+    def test_clock_samples_require_an_edge_and_ignore_directives(self):
+        from checks.digital.simulation import clock_samples, rising_samples
+
+        header = self.VCD_HEADER.replace('$upscope $end', '$var wire 1 end data $end\n'
+                                         '$var wire 1 dumpvars flag $end\n$upscope $end')
+        body = ('1dumpvars\n$dumpvars\n1!\n1end\n$end\n#2\n0!\n#5\n$dumpall\n1!\n0end\n$end\n'
+                '$comment\n1end\n$end\n#7\n1!\n0dumpvars\n#9\n0!\n')
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)/'clock.vcd'
+            for start in ('', '#0\n'):
+                with self.subTest(start=start):
+                    path.write_text(header + start + body)
+                    self.assertEqual(rising_samples(path, 'clk', ('data', 'flag')), [('0', '1')])
+                    self.assertEqual(clock_samples(path, 'clk', ('data',), level='0'), [('1',), ('0',)])
+
+    def test_rising_samples_skip_tabbed_comments(self):
+        from checks.digital.simulation import rising_samples
+
+        header = self.VCD_HEADER.replace('$upscope $end', '$var wire 1 end data $end\n$upscope $end')
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)/'clock.vcd'
+            for body in ('#0\n0!\n1end\n#5\n1!\n$comment\tnote\n0end\n$end\n',
+                         '#0\n0!\n0end\n#5\n1!\n$comment\tnote $end\n1end\n'):
+                with self.subTest(body=body):
+                    path.write_text(header + body)
+                    self.assertEqual(rising_samples(path, 'clk', ('data',)), [('1',)])
+
+    def test_power_condition_implicit_and(self):
+        from itertools import product
+
+        from checks.digital.sram_ctrl import power
+
+        for expression, explicit in (('CE WE', 'CE * WE'), ('!CE WE', '!CE * WE'),
+                                     ('(A + B) C', '(A + B) * C'), ('A (B | C)', 'A & (B | C)'),
+                                     ('A | B ^ C CE', 'A | (B ^ (C * CE))')):
+            with self.subTest(expression=expression):
+                for bits in product((0, 1), repeat=5):
+                    state = dict(zip(('CE', 'WE', 'A', 'B', 'C'), bits, strict=True))
+                    self.assertEqual(power.predicate(expression, state), power.predicate(explicit, state))
+        for expression in ('A(B + C)', '(A +) C', 'A && B', 'A @ B', 'A B)'):
+            with self.subTest(expression=expression), self.assertRaises(power.Rejected):
+                power.predicate(expression, dict(A=0, B=1, C=1))
+
+        liberty = power.parse('library (test) { cell (RAM) { pin (Y) { internal_power () {'
+                             'related_pin : "CLK"; when : "CE WE"; power (scalar) { values ("1"); }'
+                             '} } } }')
+        terms = [dict(pin='Y', related_pin='CLK', when='CE * WE', edge=edge) for edge in ('rise', 'fall')]
+        modes = {f'{ce}{we}': dict(select=dict(CE=ce, WE=we), energy=terms if ce and we else [])
+                 for ce, we in product((0, 1), repeat=2)}
+        actual = power.verify_coupon(dict(controls=('CE', 'WE')), dict(master='RAM', modes=modes), liberty)
+        self.assertEqual(set(actual), {power.coupon_signature(term) for term in terms})
+
+    def test_vcd_delta_cycles_use_the_last_value(self):
+        from checks.digital.sram_ctrl.power import Rejected, read_vcd
+
+        body = '#0\n$dumpvars\nx!\n$end\n#0\n0!\n#5\n1!\n#5\n0!\n#7\n0!\n1!\n#9\n0!\n'
+        trace = read_vcd(self.VCD_HEADER + body, 'top', {'clk'}).traces['clk']
+        self.assertEqual(trace.changes, ((0, 0), (7, 1), (9, 0)))
+        for bit in ('x', 'z'):
+            with self.subTest(bit=bit), self.assertRaisesRegex(Rejected, 'unknown'):
+                read_vcd(self.VCD_HEADER + body.replace('#9\n0!', f'#9\n{bit}!'), 'top', {'clk'})
+        with self.assertRaisesRegex(Rejected, 'timestamps are not in order'):
+            read_vcd(self.VCD_HEADER + body.replace('#9', '#6'), 'top', {'clk'})
+
+    def test_vcd_window_normalizes_padded_scalar_vectors(self):
+        from checks.digital.routed_power.activity import window_vcd
+        from checks.digital.sram_ctrl.power import Rejected, read_vcd
+
+        body = '#0\nbx !\n#1000\nb00 !\n#65000\nb01 !\n'
+        window = window_vcd(self.VCD_HEADER + body)
+        self.assertIn('\n$dumpvars\n0!\n$end\n#64000\n1!\n', window)
+        self.assertEqual(read_vcd(window, 'top', {'clk'}).traces['clk'].changes, ((0, 0), (64000, 1)))
+        for invalid in ('10', 'x1', '02'):
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(Rejected, 'Invalid Yosys VCD update'):
+                window_vcd(self.VCD_HEADER + body.replace('b01', f'b{invalid}'))
+        for unknown in ('x', 'z'):
+            with self.subTest(unknown=unknown):
+                window = window_vcd(self.VCD_HEADER + body.replace('b01', f'b0{unknown}'))
+                self.assertIn(f'\n#64000\n{unknown}!\n', window)
+                with self.assertRaisesRegex(Rejected, 'unknown'):
+                    read_vcd(window, 'top', {'clk'})
+
+    def test_vcd_window_preserves_vectors_for_width_validation(self):
+        from checks.digital.routed_power.activity import window_vcd
+        from checks.digital.sram_ctrl.power import Rejected, read_vcd
+
+        body = '#0\nbx !\n#1000\nb00 !\n#65000\nb01 !\n'
+        vector = window_vcd(self.VCD_HEADER.replace('wire 1', 'wire 2') + body)
+        self.assertIn('\nb00 !\n', vector)
+        self.assertEqual(read_vcd(vector, 'top', {'clk[0]'}).traces['clk[0]'].changes, ((0, 0), (64000, 1)))
+        with self.assertRaisesRegex(Rejected, 'Invalid binary VCD value'):
+            read_vcd(vector.replace('b00', 'b000'), 'top', {'clk[0]'})
+
+    def test_routed_spef_port_declarations_match_connections(self):
+        from checks.digital.routed_spef.reader import read_spef
+
+        connected = ROUTED_SPEF.replace('*I u1:Y O *D INV', '*P clk I').replace('u1:Y', 'clk')
+        declared = connected.replace('*D_NET a', '*PORTS\nclk I\n*D_NET a')
+        self.assertEqual(read_spef(declared).ports, {'clk': 'I'})
+        for text, error in ((connected, 'PORTS.*clk'),
+                            (declared.replace('clk I\n*D_NET', 'clk O\n*D_NET'), 'direction.*clk'),
+                            (declared.replace('*D_NET a', 'ghost O\n*D_NET a'), 'unused.*ghost')):
+            with self.subTest(error=error), self.assertRaisesRegex(ValueError, error):
+                read_spef(text)
+
+    def test_routed_spef_inventory_rejects_port_on_portless_top(self):
+        from checks.digital.routed_spef import check, fixture
+        from checks.digital.routed_spef.reader import read_spef
+        from generators.digital.rcx.spef import serialize
+
+        inventory = fixture.PORTLESS_INVENTORY
+        text = serialize(fixture.portless_network(), inventory)
+        phantom = text.replace('*D_NET link', '*PORTS\nsrc B\n*D_NET link')
+        with self.assertRaisesRegex(ValueError, 'unused ports.*src'):
+            read_spef(phantom, inventory=inventory)
+        with mock.patch.object(check, 'serialize', return_value=phantom):
+            with self.assertRaisesRegex(ValueError, 'unused ports.*src'):
+                check._portless(None, None)
+
+    def test_routed_spef_round_trips_renamed_excluded_ports(self):
+        from dataclasses import replace
+
+        from checks.digital.routed_spef import fixture
+        from checks.digital.routed_spef.reader import read_spef
+        from generators.digital.rcx.spef import Terminal, serialize
+
+        nets = fixture.INVENTORY.nets
+        for supply_ports in ((Terminal('VDD_IN', 'B'),),
+                             (Terminal('VDD_IN', 'B'), Terminal('VDD_AUX', 'I'))):
+            with self.subTest(supply_ports=supply_ports):
+                inventory = replace(fixture.INVENTORY, nets={
+                    **nets,
+                    'stub': replace(nets['stub'], terminals=(Terminal('sense.pad', 'I'),)),
+                    'vdd': replace(nets['vdd'], terminals=supply_ports),
+                })
+                text = serialize(fixture.network(), inventory)
+                expected = {pin.name: pin.direction for net in inventory.nets.values()
+                            for pin in net.terminals if pin.master is None}
+                # The second supply case has more unused ports than excluded nets.
+                self.assertEqual(read_spef(text).ports, expected)
+                self.assertEqual(read_spef(text, inventory=inventory).ports, expected)
+                for old, new, error in (
+                    (r'sense\.pad I', r'sense\.pad O', 'direction.*sense\\.pad'),
+                    ('VDD_IN B', 'VDD_IN I', 'direction.*VDD_IN'),
+                    ('VDD_IN B\n', '', 'Missing SPEF.*VDD_IN'),
+                ):
+                    with self.assertRaisesRegex(ValueError, error):
+                        read_spef(text.replace(old, new), inventory=inventory)
+
+    def test_routed_spef_inventory_requires_ports_even_without_exclusion_metadata(self):
+        from checks.digital.routed_spef import fixture
+        from checks.digital.routed_spef.reader import read_spef
+        from generators.digital.rcx.spef import serialize
+
+        inventory = fixture.INVENTORY
+        text = serialize(fixture.network(), inventory)
+        for port, exclusion in (('stub', '"stub":"one-terminal-stub",'),
+                                ('vdd', '"vdd":"power-ground",'), ('vss', ',"vss":"power-ground"')):
+            with self.subTest(port=port), self.assertRaisesRegex(ValueError, f'Missing SPEF.*{port}'):
+                self.assertIn(exclusion, text)
+                read_spef(text.replace(f'{port} I\n', '').replace(exclusion, ''), inventory=inventory)
+
+    def test_routed_spef_inventory_accepts_excluded_port_named_for_routed_net(self):
+        from dataclasses import replace
+
+        from checks.digital.routed_spef import fixture
+        from checks.digital.routed_spef.reader import read_spef
+        from generators.digital.rcx.spef import Terminal, serialize
+
+        nets = fixture.PORTLESS_INVENTORY.nets
+        inventory = replace(fixture.PORTLESS_INVENTORY, nets={
+            **nets, 'src': replace(nets['src'], terminals=(Terminal('link', 'I'),)),
+        })
+        text = serialize(fixture.portless_network(), inventory)
+        self.assertEqual(read_spef(text, inventory=inventory).ports, {'link': 'I'})
+
+    def test_standalone_routed_spef_bounds_unused_ports_on_stub_only_nets(self):
+        from dataclasses import replace
+
+        from checks.digital.routed_spef import fixture
+        from checks.digital.routed_spef.reader import read_spef
+        from generators.digital.rcx.spef import Terminal, serialize
+
+        nets = fixture.PORTLESS_INVENTORY.nets
+        inventory = replace(fixture.PORTLESS_INVENTORY, nets={
+            **nets,
+            'src': replace(nets['src'], terminals=(Terminal('signal_in', 'I'),)),
+            'sink': replace(nets['sink'], terminals=(Terminal('signal_out', 'O'),)),
+        })
+        text = serialize(fixture.portless_network(), inventory)
+        # Each excluded stub can account for at most one unused port.
+        self.assertEqual(read_spef(text).ports, {'signal_in': 'I', 'signal_out': 'O'})
+        with self.assertRaisesRegex(ValueError, 'unused ports.*extra'):
+            read_spef(text.replace('*PORTS\n', '*PORTS\nextra B\n'))
+        # An included *D_NET name cannot account for an unused port, even within the limit.
+        with self.assertRaisesRegex(ValueError, 'unused ports.*link'):
+            read_spef(text.replace('signal_in I\n', 'link I\n'))
+
+    def test_routed_spef_requires_strict_json_metadata(self):
+        from checks.digital.routed_spef.reader import read_spef
+
+        for metadata, error in (('[]', 'object'), ('{"x": NaN}', 'NaN'), ('{"x": Infinity}', 'Infinity'),
+                                ('{"x": 1e500}', 'non-finite'), ('{"x": {"a": 0, "a": 1}}', 'duplicate key')):
+            with self.subTest(metadata=metadata), self.assertRaisesRegex(ValueError, error):
+                read_spef(ROUTED_SPEF.replace('// ZPDK45_ROUTED {}', f'// ZPDK45_ROUTED {metadata}'))
+
+    def test_sram_annotation_distinguishes_drivers_and_loads(self):
+        from checks.digital.routed_spef.check import _annotation
+        from checks.digital.sram_ctrl import sta
+
+        report = ('Found 1 unannotated drivers.\n rg_unused/Y\n'
+                  'Found 1 partially unannotated drivers.\n u_drv/Y\n  u_load/A\n  u_load/B\n')
+        missing, partial = _annotation(report)
+        self.assertEqual(partial, {'u_drv/Y': ['u_load/A', 'u_load/B']})
+        with self.assertRaises(sta.Rejected) as rejected:
+            sta.network({'annotation': report}, {}, ROUTED_SPEF, missing)
+        self.assertEqual(rejected.exception.category, 'annotation')
+        self.assertEqual(str(rejected.exception),
+                         "Unannotated SPEF drivers ['rg_unused/Y']; partially annotated drivers ['u_drv/Y']")
+        malformed = report.replace(' u_drv/Y\n', '')
+        with self.assertRaisesRegex(sta.Rejected, 'Invalid partial annotation row'):
+            sta.network({'annotation': malformed}, {}, ROUTED_SPEF, missing)
+        complete = report.split('Found 1 partially')[0] + 'Found 0 partially unannotated drivers.\n'
+        placement = ROUTED_SPEF.split('*D_NET b')[0].replace('3 u2:A u4:A 0.5\n', '').replace('a 3.5', 'a 3')
+        blocks = {'annotation': complete, 'net/0': f'{DRIVER}\t1\t0\n{RECEIVER}\t0\t1\n'}
+        terminals = {DRIVER: 'output', RECEIVER: 'input'}
+        result = sta.network(blocks, {'a': dict(driver=DRIVER, terminals=terminals)}, placement, missing)
+        self.assertEqual((result['unannotated_drivers'], result['partial_drivers']), (missing, []))
+        self.assertEqual(result['verified_nets'], ['a'])

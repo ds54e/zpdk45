@@ -861,6 +861,16 @@ def launch_check(argv, *, name, env, log, timeout):
                 failure.add_note(str(exc))
 
 
+def prepend_tools_bin(env):
+    """Use the selected tools for subprocesses that look up commands by name."""
+    prefix = env.get('TOOLS_PREFIX')
+    if prefix and (Path(prefix)/'bin').is_dir():
+        directory = str((Path(prefix)/'bin').resolve())
+        path = env.get('PATH', '')
+        if path.partition(os.pathsep)[0] != directory:
+            env['PATH'] = directory + os.pathsep + path if path else directory
+
+
 def run_one(name, jobs=None, section_store=None, *, elastic_slots=None):
     if jobs is None: jobs = job_budget()
     path=BUILD/(name+'.json')
@@ -875,6 +885,7 @@ def run_one(name, jobs=None, section_store=None, *, elastic_slots=None):
             raise OSError('Check script is missing')
         print('Running '+name,flush=True)
         env = {**os.environ, 'ZPDK45_JOBS':str(jobs)}
+        prepend_tools_bin(env)
         env.pop('ZPDK45_PEX_SECTION_STORE', None)
         env.pop('ZPDK45_CHECK_SECTION_STORE', None)
         env.pop(ELASTIC_SLOTS_ENV, None)
@@ -1196,10 +1207,10 @@ def run_report(reuse_path):
 def collect_report(reuse_path, directory):
     budget = job_budget()
     enable_child_reaping()
-    scratch = BUILD/'tmp'
+    scratch = ROOT/'build/tmp'
     with open_directory(scratch, create=True):
         pass
-    os.environ['TMPDIR']=str(scratch)
+    os.environ['TMPDIR'] = str(scratch.resolve())
     start=time.monotonic()
     cold = reuse_path is None
     inputs = input_digests(ROOT, CHECKS) if cold else {}

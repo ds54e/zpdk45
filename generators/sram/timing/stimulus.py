@@ -7,6 +7,7 @@ import math
 import re
 
 from generators.digital.liberty.config import corner_conditions, corner_key
+from generators.sram.contract import _condition_states
 
 # Pilot project values. Slew and delay thresholds follow the cell libraries.
 SETTLED_LOW = .1
@@ -25,6 +26,17 @@ READBACK_OPEN_PS = QUALIFIED_CYCLE_PS - RECEIVER_SETUP_PS - ARRIVAL_MARGIN_PS
 
 def ports_by_role(contract):
     return {port['role']: port for port in contract.data['ports_in_order']}
+
+
+def input_check_modes(contract, check):
+    """Find the declared operating modes in which the check applies."""
+    if 'modes' in check:
+        return check['modes']
+    roles = ports_by_role(contract)
+    controls = (roles['select']['name'], roles['write_enable']['name'])
+    states = _condition_states(check['when'], controls)
+    return tuple(mode['name'] for mode in contract.data['modes']
+                 if states & _condition_states(mode['when'], controls))
 
 
 def endpoint_bits(contract, endpoint):
@@ -129,7 +141,7 @@ def _validate(contract, stimulus):
         return
     trial = stimulus.constraint
     bits = contract.port_bits[ports['write_data']['name']]
-    write_checks = {pin for check in data['timing']['input_checks'] if 'write' in check.get('modes', ())
+    write_checks = {pin for check in data['timing']['input_checks'] if 'write' in input_check_modes(contract, check)
                     for pin in endpoint_bits(contract, check['pin'])}
     if (trial.pin not in bits or trial.pin not in write_checks
             or trial.kind + '_rising' not in data['timing']['input_check_types']):

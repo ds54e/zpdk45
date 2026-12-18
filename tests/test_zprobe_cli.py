@@ -19,10 +19,14 @@ import unittest
 from unittest.mock import patch
 
 from checks.kit import cold_start_ux
+from checks.status_inputs import installed_digest
+from generators.digital.stdcells import euler_v2
 from generators.klayout import pdk, release
 from generators.zprobe import cli, sta_audit
 from generators.zprobe.schema import validate_receipt
 from tests.test_sta_audit_lvf_si import LVF
+from tools import code_budget_gate as budget_gate
+from tools.strict_io import canonical_json
 
 ROOT = Path(__file__).resolve().parents[1]
 FAST = os.environ.get('ZPDK45_TEST_MODE') == 'fast'
@@ -55,26 +59,39 @@ def script(path, body):
 
 class Scratch(unittest.TestCase):
     def setUp(self):
-        temp = tempfile.TemporaryDirectory()
-        self.addCleanup(temp.cleanup)
-        self.root = Path(temp.name).resolve()
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
 
     def write(self, name, value):
         path = self.root / name
         path.write_text(value if type(value) is str else json.dumps(value))
         return path
 
+    def assertExit(self, code, *calls):
+        for argv in calls:
+            self.assertEqual(run(*argv)[0], code, argv)
+
 
 class ValidateReceiptCodes(Scratch):
     def test_valid_receipts_of_every_verdict_exit_zero(self):
         for verdict in cli.VERDICTS:
-            with self.subTest(verdict=verdict):
-                code, out, _ = run('validate-receipt', self.write('r.json', record(verdict)))
-                self.assertEqual((code, out), (0, f'Receipt is valid: {verdict}\n'))
+            code, out, _ = run('validate-receipt', self.write('r.json', record(verdict)))
+            self.assertEqual((code, out), (0, f'Receipt is valid: {verdict}\n'))
+
+    def test_receipt_seals(self):
+        body = dict(record(), metrics={'delay_ns': 1})
+        encoded = canonical_json(body)
+        for data in (encoded[:-1], encoded):
+            seal = hashlib.sha256(data).hexdigest()
+            changes = ({}, dict(metrics={'delay_ns': 2}), dict(summary=body['summary'] + '!'))
+            for change in (*changes, *(dict(sha256=x) for x in (None, '0' * 64, seal.upper(), seal[:-1], 123))):
+                code, _, error = run('validate-receipt', self.write('r.json', dict(body, sha256=seal) | change))
+                expected = cli.EXIT_RECEIPT_INVALID if change else 0
+                self.assertEqual((code, 'sha256' in error), (expected, bool(change)), (change, error))
 
     def test_invalid_unreadable_and_usage(self):
         good = self.write('good.json', record())
         for name, text in (('schema.json', dict(record(), verdict='MAYBE')), ('syntax.json', '{'),
+                           ('nonfinite.json', json.dumps(dict(record(), metrics={'delay_ns': 'overflow'})).replace('"overflow"', '1e999')),
                            ('limit.json', dict(record(), limit_ids=['limit.unknown']))):
             self.assertEqual(run('validate-receipt', self.write(name, text))[0], 2, name)
         (self.root / 'link.json').symlink_to(good)
@@ -93,6 +110,11 @@ class ValidateReceiptCodes(Scratch):
 class AuditCodes(Scratch):
     """Table audits need no EDA tool and give real PASS, FAIL and UNSUPPORTED receipts."""
 
+    def test_bad_role_map_does_not_expose_its_path(self):
+        argv = ('lut-size', '--cdl', self.write('circuit.cdl', ''), '--role-map', self.write('private roles.json', '{'))
+        code, out, error = run(*argv)
+        self.assertEqual((code, json.loads(out)['verdict'], 'private roles.json' in out), (2, 'UNSUPPORTED', False), error)
+
     def table(self, verdict):
         data = json.loads(json.dumps(LVF))
         if verdict == 'FAIL':
@@ -108,8 +130,7 @@ class AuditCodes(Scratch):
                 self.assertEqual(validate_receipt(json.loads(out))['verdict'], verdict)
                 other = 'PASS' if verdict != 'PASS' else 'FAIL'
                 for expected, wanted in ((verdict, 0), (other, 1)):
-                    self.assertEqual(run('--expect-verdict', expected, *argv)[0], wanted)
-                    self.assertEqual(run(*argv, '--expect-verdict', expected)[0], wanted)
+                    self.assertExit(wanted, ('--expect-verdict', expected, *argv), (*argv, '--expect-verdict', expected))
 
     def test_out_holds_the_printed_receipt(self):
         out_path = self.root / 'out.json'
@@ -137,9 +158,7 @@ class AuditCodes(Scratch):
             ('lut-size', '--lut', table, '--bundle', self.root), ('ms-check', '--calibration', ''),
             ('ms-check', '--bundle', self.root / 'absent', '--pdk', self.root))
         for argv in cases:
-            with self.subTest(argv=argv):
-                self.assertEqual(run(*argv)[0], 4)
-                self.assertEqual(run('--expect-verdict', 'FAIL', *argv)[0], 4)
+            self.assertExit(4, argv, ('--expect-verdict', 'FAIL', *argv))
         self.assertEqual(json.loads(table.read_text()), LVF)
 
     @unittest.skipIf(os.geteuid() == 0, 'The superuser can read every file')
@@ -157,9 +176,7 @@ class AuditCodes(Scratch):
                      ('ms-check', '--bundle', bundle, '--pdk', self.root),
                      ('match-audit', '--gds', table, '--roles', roles, '--gradient', '1', '0'),
                      ('match-audit', '--calibration-manifest', manifest)):
-            with self.subTest(argv=argv):
-                self.assertEqual(run(*argv)[0], 4)
-                self.assertEqual(run('--expect-verdict', 'UNSUPPORTED', *argv)[0], 4)
+            self.assertExit(4, argv, ('--expect-verdict', 'UNSUPPORTED', *argv))
 
     def test_empty_numbers_and_unreadable_or_kit_out_are_invalid_input(self):
         table = self.table('PASS')
@@ -190,8 +207,7 @@ class AuditCodes(Scratch):
         argv = ('sta-audit', '--lvf-table', self.table('PASS'))
         for error in (RuntimeError('x'), RecursionError(), SystemExit(1), SystemExit('text'), KeyboardInterrupt()):
             with self.subTest(error=error), patch.object(sta_audit, 'run_mode', side_effect=error):
-                self.assertEqual(run(*argv)[0], 70)
-                self.assertEqual(run(*argv, '--expect-verdict', 'FAIL')[0], 70)
+                self.assertExit(70, argv, (*argv, '--expect-verdict', 'FAIL'))
         with patch.object(sta_audit, 'run_mode', return_value={'verdict': 'PASS'}):
             self.assertEqual(run(*argv)[0], 70)
 
@@ -205,8 +221,8 @@ class AuditCodes(Scratch):
                 if body is not None:
                     script(self.root / 'bin/sta', body)
                 with patch.dict(os.environ, TOOLS_PREFIX=str(self.root)), patch.object(sta_audit, 'TIMEOUT_S', 1):
-                    self.assertEqual(run('sta-audit', '--self-calibrate')[0], 5)
-                    self.assertEqual(run('--expect-verdict', 'FAIL', 'sta-audit', '--self-calibrate')[0], 5)
+                    argv = ('sta-audit', '--self-calibrate')
+                    self.assertExit(5, argv, ('--expect-verdict', 'FAIL', *argv))
                 self.assertIs(sta_audit.subprocess, subprocess)
 
     @unittest.skipIf(FAST, 'Runs the pinned OpenSTA, which fast mode does not use')
@@ -247,8 +263,7 @@ class MatchAuditCodes(Scratch):
         argv = self.layout((0, 1000))
         for broken in (patch.dict(sys.modules, {'klayout.db': None}), patch.object(klayout, '__version__', '0.0.0')):
             with broken:
-                self.assertEqual(run(*argv)[0], 5)
-                self.assertEqual(run(*argv, '--expect-verdict', 'FAIL')[0], 5)
+                self.assertExit(5, argv, (*argv, '--expect-verdict', 'FAIL'))
 
     def test_a_broken_stream_is_invalid_input_and_an_unjudged_layout_is_not(self):
         argv = self.layout((0, 1000))
@@ -260,8 +275,8 @@ class MatchAuditCodes(Scratch):
         for data in (b'', b'not a layout', good[:-6], b'\x1f\x8bbroken'):
             gds.write_bytes(data)
             for call in (argv, ('match-audit', '--calibration-manifest', manifest)):
-                self.assertEqual(run(*call)[0], 4, data[:12])
-                self.assertEqual(run(*call, '--expect-verdict', 'UNSUPPORTED')[0], 4)
+                with self.subTest(data=data[:12]):
+                    self.assertExit(4, call, (*call, '--expect-verdict', 'UNSUPPORTED'))
         gds.write_bytes(gzip.compress(good))  # a layout, in a form the audit does not judge
         self.assertEqual(run(*argv)[0], 2)
 
@@ -273,8 +288,7 @@ class MatchAuditCodes(Scratch):
             for word, roles in (('PASS', 'roles.json'), ('FAIL', 'wrong.json'))]})
         direct = tuple(self.root / 'wrong.json' if word == self.root / 'roles.json' else word for word in argv)
         for call in (direct, ('match-audit', '--calibration-manifest', manifest)):
-            for expected in ((), ('--expect-verdict', 'UNSUPPORTED'), ('--expect-verdict', 'FAIL')):
-                self.assertEqual(run(*call, *expected)[0], 4, (call, expected))
+            self.assertExit(4, call, (*call, '--expect-verdict', 'UNSUPPORTED'), (*call, '--expect-verdict', 'FAIL'))
 
     def test_out_never_replaces_a_manifest_input(self):
         argv = self.layout((0, 1000))
@@ -294,9 +308,7 @@ class ReplayCodes(Scratch):
         super().setUp()
         self.kit, self.bundle = self.root / 'kit', self.root / 'bundle'
         self.ngspice = script(self.root / 'ngspice', 'echo "** ngspice-44.2 : Circuit level simulation"\n')
-        environment = patch.dict(os.environ, NGSPICE=str(self.ngspice))
-        environment.start()
-        self.addCleanup(environment.stop)
+        self.enterContext(patch.dict(os.environ, NGSPICE=str(self.ngspice)))
 
     def digest(self, path):
         return hashlib.sha256(path.read_bytes()).hexdigest()
@@ -342,8 +354,7 @@ class ReplayCodes(Scratch):
         got, out, error = run(*argv)
         self.assertEqual(got, code, out + error)
         found = validate_receipt(json.loads(out))
-        self.assertEqual((found['verdict'], found['case_id']), (verdict, case_id))
-        self.assertEqual(found['metrics']['waveform_bytes_retained'], 0)
+        self.assertEqual((found['verdict'], found['case_id'], found['metrics']['waveform_bytes_retained']), (verdict, case_id, 0))
         return found
 
     def test_ota_replay(self):
@@ -541,22 +552,19 @@ class ReplayCodes(Scratch):
             (bundle / name).symlink_to(SAR / 'replay.py')
             for command in ('lut-size', 'ms-check'):
                 argv = (command, '--bundle', bundle, '--pdk', self.kit)
-                self.assertEqual(run(*argv)[0], 4, (command, name))
-                self.assertEqual(run(*argv, '--expect-verdict', 'UNSUPPORTED')[0], 4)
+                self.assertExit(4, argv, (*argv, '--expect-verdict', 'UNSUPPORTED'))
 
     def test_damaged_or_linked_bundles_are_refused_before_they_run(self):
         marker = self.root / 'ran'
         argv = self.ota((), 0, f'open({str(marker)!r}, "w")')
         (self.bundle / 'nominal.json').write_text((self.bundle / 'nominal.json').read_text() + ' ')
         self.assertEqual(run(*argv)[0], 4)
-        argv = self.ota((), 0)
-        (self.bundle / 'fault.json').unlink()
-        (self.bundle / 'fault.json').symlink_to(OTA / 'fault.json')
-        self.assertEqual(run(*argv)[0], 4)
-        argv = self.sar((), 0)
-        (self.bundle / 'env').rename(self.root / 'env')
-        (self.bundle / 'env').symlink_to(self.root / 'env')
-        self.assertEqual(run(*argv)[0], 4)
+        for build, name, target in ((self.ota, 'fault.json', OTA / 'fault.json'), (self.sar, 'env', self.root / 'env')):
+            argv = build((), 0)
+            path = self.bundle / name
+            path.rename(self.root / name)
+            path.symlink_to(target)
+            self.assertExit(4, argv)
         argv = self.sar((), 0)
         (self.kit / 'libs.tech/ngspice' / cli.SAR_MODELS[0]).write_text('changed')
         self.assertEqual(run(*argv)[0], 4)
@@ -595,9 +603,7 @@ def tree(root):
 class InstalledFromRelease55(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        temp = tempfile.TemporaryDirectory()
-        cls.addClassCleanup(temp.cleanup)
-        cls.root = Path(temp.name).resolve()
+        cls.root = Path(cls.enterClassContext(tempfile.TemporaryDirectory())).resolve()
         cls.env = dict(os.environ, PYTHONPATH='',
                        PATH=f'{Path(sys.executable).parent}{os.pathsep}{os.environ.get("PATH", "")}')
         cls.kits = {tag: pdk.build(cls.root / str(tag), selected=(tag // 10, tag % 10)) for tag in (45, 50, 55)}
@@ -636,27 +642,132 @@ class InstalledFromRelease55(unittest.TestCase):
             'generators/digital/flow/kit_select.py': 'a157239e80dbd7be298269eb0ab0aac66039dbcdbc9ba5485b8d44513cd1324f',
             'generators/pex/layout_ports.py': 'ce5ba9b6dc626791d1fc22cc17a234c5c42b90dca9c6f06eabe5a068cbd57230',
             'generators/pex/layout_rc.py': '460eeb551b332d095ed7c0688fbb6c686b304366ad374861030eba8855964f54',
+            'libs.tech/klayout/lvs/zpdk45_io_setup.tcl':
+                '1ad7c27c7da9a88140280f103fde68075f25c40cb1607b9551f716a4151dac8b',
+            'libs.tech/klayout/lvs/zpdk45_setup.tcl':
+                'a05be8a8717ff667ba0b6813aebd38f7bb1742fa2ddff25010d8541c414b86ef',
             'models/capabilities.json': 'c2c2466bb5d8ff431b2d1e438cdd70c52043ac029e1b328af99478c0a48a5093',
             'tools/code_budget_gate.py': '325dffa83ffb50089ceb0b115dd2ad0c7f5540ef0313b50fa659aadffef31bfd',
         }
+        budget_55 = 'b47237af5fbbc906c3ccf2e96bdf7fa6420728410b0cdb9cde7ea9a64780a1ee'
+        self.assertEqual(sum(path.is_file() for path in self.kits[55].rglob('*')), 775)
+        self.assertEqual(installed_digest(self.kits[55]),
+                         'f3332dc43b71cbade44d756f3f1617df224464a7cf038016ccfd8bd3bb7223cb')
+        published_55 = {
+            'checks/evidence_schema.py': '26380f4eb5e662d735530fecb2e824325b3c991a36ca8aaad3865c16ada6a0b3',
+            'checks/pex/layout_ports/check.py': '18e56c14f17f10a2c8b1cecfb220967094f650482ecff82d6f03903ea9016cf4',
+            'checks/pex/layout_rc/check.py': 'dbc92d3705afdb7368a54d2b127b9260cd503d1ab3f50d6706882bd8c9980b80',
+            'docs/limits.md': '5e77a033828210eaa55aab69c726dea9bc4608dbcb484a3103da221f6e8e1419',
+            'examples/inductor/tank/layout/TANK.gds':
+                '61349b3982264e35ef0a132f04f83d84fa00c0bfc06d8c98083d22c2759cb4ca',
+            'examples/mixed/bundle_sar_write/README.md':
+                '4f533015aa7a008375adc1221143a4f415207f910c29f6e5cade9b08ebf4c2d2',
+            'examples/mixed/bundle_sar_write/fixture.py':
+                'bcf6e61c0eb1657467fa376637077c3bca9181533e197a928a72903a1e51b12f',
+            'examples/mixed/bundle_sar_write/replay.py':
+                'b50c705d5296dfce1bd641d75e934e73024a828da8e8d326f1f1572033109e19',
+            'generators/digital/flow/kit_select.py': '505777e3652226d97fb499e5d348be2385c2b35e8ae70445f88133995f653c81',
+            'generators/pex/layout_ports.py': '801bf8a1f61839e6da2b5b83f5c3e9b8eb604b0e5256897592b7c9fb8fa35680',
+            'generators/pex/layout_rc.py': '883ec7173b747456f3989c9a4ac178d6e1940d9c04ea57d554becaf117373589',
+            'generators/zprobe/sta_audit.py': '268fcd0a0c73082fe00348e0a35c8540e345047f5f34ffe32cf8a57866419619',
+            'libs.ref/zpdk45_io/lef/IO_BIDIR.lef': '2b07037a0a7a4f9794d7a2c04ae7bfc63bb330f72fe00e187277455d72b342c3',
+            'libs.ref/zpdk45_io/lef/IO_CVDD.lef': 'd5b3df1d2c41ad4bdfce3a98757c866eeaa11cf9297458c3417c46b937fa9017',
+            'libs.ref/zpdk45_io/lef/IO_CVSS.lef': '48b1be8623d4c6bf733ae0a181e5b5723009f51bcaac634cc2603075f62d3767',
+            'libs.ref/zpdk45_io/lef/IO_IN.lef': '1ed1c985859fa0307662a545ed140afbcb3daed4f523155a39c1621e6a902b7a',
+            'libs.ref/zpdk45_io/lef/IO_OUT.lef': 'ccbf608c99f2056b9d698edf7da693dd1f0df1185cec6d4d12e132eceb31c25b',
+            'libs.ref/zpdk45_io/lef/IO_VDD.lef': 'c70ad28b2b2e8b7f3a3de02a47be55a7d3fccabe6c15cf31249334d539f277c9',
+            'libs.ref/zpdk45_io/lef/zpdk45_io.lef': '654bd7cecd3debb94bbf77da879c9b2f7383d975779c9f681a0243541658d78d',
+            'libs.tech/klayout/lvs/zpdk45_io_setup.tcl':
+                '9bd05331e4482e1534e6e1e5208431122b5d449f3bba51ccc8e1c2890d641ed1',
+            'libs.tech/klayout/lvs/zpdk45_setup.tcl':
+                '9080352d3ffe712e5d31d3b17b06b8f2555ab47a0417a3c30235afb3bcf96769',
+            'models/capabilities.json': '924ab28cde5ee0c606fabd36b183768407158363a2ce628d657014595b754067',
+            'tools/code_budget_gate.py': budget_55,
+        }
+        for name, digest in published_55.items():
+            self.assertEqual(newer[name][0], digest, name)
+        self.assertEqual((self.kits[55]/'tools/code_budget_gate.py').read_bytes(), pdk.shipped_55_budget(ROOT))
         for name, digest in published.items():
             with self.subTest(path=name):
-                self.assertEqual({kit[name] for kit in (legacy, older) if kit is older or '/pex/' in name}, {(digest, newer[name][1])})
-                self.assertEqual((self.kits[55]/name).read_bytes(), (ROOT/name).read_bytes())
-        shared = {name for name in older.keys() - replaced - published.keys() if '/zpdk45_sram/liberty/' not in name}
-        self.assertEqual({name: newer[name] for name in shared}, {name: older[name] for name in shared})
+                self.assertEqual({kit[name] for kit in (legacy, older) if kit is older or '/pex/' in name},
+                                 {(digest, newer[name][1])})
+        sar_sources, = (group['installed_source_patches'] for group in release.checkout_ownership().groups
+                        if group.get('name') == 'sar_bundle_sources')
+        changed = {patch['path']: patch['output_sha256'] for patch in sar_sources}
+        for name, digest in changed.items():
+            with self.subTest(path=name):
+                self.assertEqual(older[name], newer[name])
+                self.assertEqual(newer[name][0], digest)
+        sram_timing = 'libs.ref/zpdk45_sram/liberty/'
+        sram_record = release.read(self.kits[55] / sram_timing / 'record.json')
+        sram = {sram_timing + 'record.json'}
+        for entry in sram_record['files']:
+            name = sram_timing + entry['filename']
+            self.assertEqual(newer[name], (entry['sha256'], older[name][1]), name)
+            sram.add(name)
+        shared = older.keys() - replaced - published.keys() - changed.keys() - sram
+        for name in sorted(shared):
+            self.assertEqual(newer[name], older[name], name)
         self.assertNotEqual(newer['NOTICE'], older['NOTICE'])
         self.assertEqual({name for name in newer.keys() - older.keys() if newer[name][0] is not None},
                          probe | v55_receipts)
+        self.assertEqual(newer['generators/zprobe/schema.py'][0],
+                         '5aff2c8e6186ed5310ec879bd0a5490945fc0608fde6344a58c2a39b73dd97ff')
+
+        six = pdk.build(self.root / '60', selected=(6, 0))
+        self.assertEqual((six/'tools/code_budget_gate.py').read_bytes(), (ROOT/'tools/code_budget_gate.py').read_bytes())
+        self.check_release_six_shared_files(newer, tree(six))
+
+    def check_release_six_shared_files(self, older, newer):
+        shared = older.keys() & newer.keys()
+        projected = {edit['path'] for group in release.later_components((5, 5))
+                     if release.reached(group['release'], (6, 0))
+                     for key in ('fragments', 'installed_source_patches')
+                     for edit in group.get(key, ())}
+        projected &= shared
+        # Generated views and installed assets whose contents change at 6.0.
+        projected.update({
+            'NOTICE', 'tech/kit.json', 'tech/variation.json',
+            'docs/limits.md', 'models/capabilities.json',
+            'examples/analog/ldo/layout/ldo.gds', 'examples/inductor/tank/layout/TANK.gds',
+            'devices/cap_mom.json', 'devices/dio_np.json', 'devices/dio_pn.json', 'devices/res_poly.json',
+            'examples/mixed/bundle_sar_write/fixture.py', 'generators/mixed/v45_sar10b.py',
+            'generators/pex/layout_ports.py', 'liberty/v40/assembly_manifest.json',
+            'libs.ref/zpdk45_sram/lef/ZPDK45_SRAM_4X2.lef', 'libs.ref/zpdk45_sram/views.json',
+            'libs.tech/klayout/lvs/zpdk45.lvs', 'libs.tech/klayout/lvs/zpdk45_lvs.rb',
+            'libs.tech/klayout/lvs/zpdk45_reference.py',
+            'libs.tech/klayout/drc/zpdk45.drc', 'libs.tech/ngspice/testbench/zpdk45/manifest.json',
+            'libs.tech/ngspice/zpdk45_hvt.lib', 'libs.tech/pex/complete_qualification.json.gz',
+            'tools/code_budget_gate.py', 'tools/stage0_p1_m1_probes.py',
+        })
+        projected.update(f'{folder}/{name}' for folder in ('libs.tech/ngspice', 'models/lib')
+                         for name in ('zpdk45_mc.lib', 'zpdk45_passive.lib'))
+        projected.update(f'libs.tech/xschem/zpdk45/{name}.sym' for name in (
+            'nfet_core', 'nfet_core_x', 'nfet_core_unchecked', 'nfet_hvt_unchecked',
+            'pfet_core', 'pfet_core_x', 'pfet_core_unchecked', 'pfet_hvt_unchecked',
+        ))
+        projected.update(f'libs.ref/zpdk45_io/lef/{name}.lef' for name in
+                         ('IO_BIDIR', 'IO_CVDD', 'IO_CVSS', 'IO_IN', 'IO_OUT', 'IO_VDD', 'zpdk45_io'))
+        projected.update(f'libs.ref/zpdk45_std/cdl/{name}.cdl' for name in
+                         ('NAND2_X2', 'NAND2_X4', 'NOR2_X2', 'NOR2_X4', 'NOR4_X2', 'zpdk45_std'))
+        projected.update(f'libs.ref/zpdk45_std/lef/{name}.lef' for name in (*euler_v2.NAMES, 'zpdk45_std'))
+        for diode in ('dio_np', 'dio_pn'):
+            for corner in ('high', 'low', 'typ'):
+                for variant in ('default', 'maximum'):
+                    name = f'{diode}__{corner}__{variant}__dc_current'
+                    projected.add(f'libs.tech/ngspice/testbench/zpdk45/{name}.cir')
+                    projected.add(f'libs.tech/xschem/zpdk45/commands_{name}.sym')
+
+        changed = {name for name in shared if older[name] != newer[name]}
+        self.assertEqual(changed, projected)
+        for name in sorted(changed):
+            self.assertEqual(older[name][1], newer[name][1], name)
 
     def test_a_downgrade_over_a_55_kit_removes_the_probe(self):
-        kit = self.root / 'downgrade'
-        shutil.copytree(self.kits[55], kit)
-        cache = kit / 'generators/zprobe/__pycache__'
-        cache.mkdir()
+        kit = shutil.copytree(self.kits[55], self.root / 'downgrade')
+        (cache := kit / 'generators/zprobe/__pycache__').mkdir()
         (cache / f'cli.{sys.implementation.cache_tag}.pyc').write_bytes(b'x')
-        pdk.build(kit, selected=(4, 5))
-        self.assertEqual(tree(kit), tree(self.kits[45]))
+        self.assertEqual(tree(pdk.build(kit, selected=(4, 5))), tree(self.kits[45]))
 
     def test_installed_command_runs_alone(self):
         kit = self.kits[55]
@@ -679,8 +790,7 @@ class InstalledFromRelease55(unittest.TestCase):
         self.assertEqual(lost.returncode, 70)
 
     def test_launcher_turns_an_import_failure_into_70(self):
-        kit = self.root / 'broken'
-        shutil.copytree(self.kits[55] / 'bin', kit / 'bin')
+        kit = shutil.copytree(self.kits[55] / 'bin', self.root / 'broken/bin').parent
         (kit / 'generators/zprobe').mkdir(parents=True)
         (kit / 'generators/zprobe/cli.py').write_text('raise RuntimeError("broken")\n')
         found = self.installed(kit, '--help')
@@ -692,6 +802,70 @@ class InstalledFromRelease55(unittest.TestCase):
         for command, folder in (('lut-size', OTA), ('ms-check', SAR)):
             found = self.installed(kit, command, '--bundle', str(kit / folder.relative_to(ROOT)), '--pdk', str(kit))
             self.assertEqual(found.returncode, 0, found.stdout + found.stderr)
+
+
+class BudgetGateReleaseSources(Scratch):
+    def git(self, *arguments):
+        subprocess.run(['git', *arguments], cwd=self.root, check=True, capture_output=True)
+
+    def tracked_tree(self):
+        for name in ('generators', 'tools', 'docs', 'models'):
+            (self.root / name).mkdir()
+        (self.root / 'generators/kept.py').write_text('x = 1\n')
+        (self.root / 'generators/gone.py').write_text('y = 2\n')
+        self.git('init', '-q')
+        self.git('add', '-f', '--', 'generators')
+
+    def test_an_unstaged_deletion_is_skipped_but_a_symlink_still_fails(self):
+        self.tracked_tree()
+        (self.root / 'generators/gone.py').unlink()
+        self.assertEqual([path.as_posix() for path in budget_gate._budget_paths(self.root, ('generators',))],
+                         ['generators/kept.py'])
+        self.assertEqual(budget_gate.budget_report(self.root)['stage_counts']['stage0']['prod_loc'], 1)
+        for target in ('kept.py', 'missing.py'):
+            with self.subTest(target=target):
+                link = self.root / 'generators/gone.py'
+                link.symlink_to(self.root / 'generators' / target)
+                with self.assertRaisesRegex(ValueError, 'Symlink'):
+                    list(budget_gate._budget_paths(self.root, ('generators',)))
+                link.unlink()
+
+    def test_the_release_55_source_ignores_whatever_sits_between_the_loader_anchors(self):
+        text = (ROOT / 'tools/code_budget_gate.py').read_text()
+        begin, end = '# BEGIN_V60_LOADER_AUDIT\n', '# END_V60_LOADER_AUDIT\n'
+        self.assertEqual(text.count(begin), 1)
+        self.assertEqual(text.count(end), 1)
+        head, _, rest = text.partition(begin)
+        body, _, tail = rest.partition(end)
+        digests = {pdk.shipped_55_budget: 'b47237af5fbbc906c3ccf2e96bdf7fa6420728410b0cdb9cde7ea9a64780a1ee',
+                   pdk.shipped_50_budget: '325dffa83ffb50089ceb0b115dd2ad0c7f5540ef0313b50fa659aadffef31bfd'}
+        (self.root / 'tools').mkdir()
+        target = self.root / 'tools/code_budget_gate.py'
+        inside = {'comment': '# dummy\n',
+                  'code': 'def _audit_loader_calls(tree, relative):\n    return [(1, "x")], ["y"]\n\n\n# more\n',
+                  'inline marker': 'def helper():\n    return 0  ' + end,
+                  'marker in a string': 'def helper():\n    return """\n' + end + '"""\n',
+                  'marker line twice': 'def helper():\n    return 0\n' + end + 'def other():\n    return 1\n'}
+        for project, digest in digests.items():
+            for label, inner in inside.items():
+                with self.subTest(project=project.__name__, body=label):
+                    target.write_text(head + begin + inner + end + tail)
+                    self.assertEqual(hashlib.sha256(project(self.root)).hexdigest(), digest)
+            # Anything outside the block, including an extra blank line, or a missing marker, is rejected.
+            for label, variant in {'blank after': head + begin + body + end + '\n' + tail,
+                                   'missing blanks': head + begin + body + end + tail.lstrip('\n'),
+                                   'blank before': head + '\n' + begin + body + end + tail,
+                                   'line after': head + begin + body + end + '\n\nx = 1\n' + tail,
+                                   'no begin': text.replace(begin, ''),
+                                   'no end': text.replace(end, '')}.items():
+                with self.subTest(project=project.__name__, outside=label):
+                    target.write_text(variant)
+                    with self.assertRaises(ValueError):
+                        project(self.root)
+
+    def test_release_50_is_restored_through_release_55(self):
+        self.assertEqual(hashlib.sha256(pdk.shipped_50_budget(ROOT)).hexdigest(),
+                         '325dffa83ffb50089ceb0b115dd2ad0c7f5540ef0313b50fa659aadffef31bfd')
 
 
 class ReleaseTagsAndSources(Scratch):
@@ -723,17 +897,13 @@ class ReleaseTagsAndSources(Scratch):
 
     def test_the_cold_start_check_still_reads_every_component(self):
         config = release.read(ROOT / 'tech/kit.json')
-        self.assertEqual((config['version'], config['selectable_versions']), ('5.5', ['4.5', '5.0', '5.5']))
+        self.assertEqual((config['version'], config['selectable_versions']), ('6.0', ['4.5', '5.0', '5.5', '6.0']))
         self.assertNotIn('bin/zprobe', cold_start_ux._declared(ROOT, config, '4.5', '5.0'))
 
     def test_no_checks_imports_and_python39_grammar(self):
-        owned = [*sorted((ROOT / 'generators/zprobe').glob('*.py')), ROOT / 'generators/klayout/pdk.py',
-                 ROOT / 'generators/klayout/release.py', Path(__file__)]
-        for path in owned:
+        from tests.test_zprobe_lut_size import checks_imports
+        for path in sorted((ROOT / 'generators/zprobe').glob('*.py')):
+            self.assertEqual(checks_imports(path.stem), [], path.name)
+        for path in (ROOT / 'generators/klayout/pdk.py', ROOT / 'generators/klayout/release.py', Path(__file__)):
             ast.parse(path.read_text(), feature_version=(3, 9))
         ast.parse(pdk.ZPROBE_LAUNCHER, feature_version=(3, 9))
-        for path in owned[:-3]:
-            for node in ast.walk(ast.parse(path.read_text())):
-                names = ([node.module or ''] if isinstance(node, ast.ImportFrom)
-                         else [alias.name for alias in node.names] if isinstance(node, ast.Import) else [])
-                self.assertFalse([name for name in names if name.split('.')[0] == 'checks'], path.name)

@@ -155,6 +155,9 @@ def read_vcd(source, scope, required):
         for offset in by_id[ident]:
             trace = changes[ident, offset]
             bit = int(value[offset]) if value[offset] in '01' else value[offset]
+            # Keep the settled value at each tick, dropping zero-duration changes.
+            if trace and trace[-1][0] == timestamp:
+                trace.pop()
             if not trace or trace[-1][1] != bit:
                 trace.append((timestamp, bit))
     require(not dumping and start is not None and timestamp > start, 'activity',
@@ -162,9 +165,8 @@ def read_vcd(source, scope, required):
     traces = {}
     for name, location in symbols.items():
         trace = changes[location]
-        require(trace and trace[0][0] == start and all(bit in (0, 1) for _, bit in trace)
-                and all(a < b for (a, _), (b, _) in zip(trace, trace[1:])), 'activity',
-                f'Uninitialized, unknown or ambiguous VCD history for {name}')
+        require(trace and trace[0][0] == start and all(bit in (0, 1) for _, bit in trace),
+                'activity', f'Uninitialized or unknown VCD history for {name}')
         traces[name] = Trace(tuple(trace))
     return Window(tick, start, timestamp, traces)
 
@@ -363,11 +365,28 @@ def check_clock(blocks, config, vcd, traces):
     return native
 
 
+def _condition_tokens(expression):
+    pattern = r"(?P<atom>[A-Za-z_][\w./]*(?:\[-?\d+\])?|[01])|[!~*+&|^()']"
+    matches = list(re.finditer(pattern, expression))
+    require(''.join(match[0] for match in matches) == re.sub(r'\s+', '', expression), 'model coverage',
+            f'Unsupported Liberty power condition {expression!r}')
+    previous = None
+    for match in matches:
+        starts_term = match.lastgroup == 'atom' or match[0] in ('(', '!', '~')
+        if previous is not None and previous.end() < match.start() and starts_term:
+            if previous.lastgroup == 'atom' or previous[0] in (')', "'"):
+                yield '*'
+        yield match[0]
+        previous = match
+
+
+def _power_condition(expression):
+    return sta.condition(''.join(_condition_tokens(expression)))
+
+
 def predicate(expression, state):
     """Evaluate Liberty Boolean conditions over the coupon's binary controls."""
-    tokens = re.findall(r"[A-Za-z_][\w./]*(?:\[-?\d+\])?|[01!~*+&|^()']", expression)
-    require(''.join(tokens) == re.sub(r'\s+', '', expression), 'model coverage',
-            f'Unsupported Liberty power condition {expression!r}')
+    tokens = list(_condition_tokens(expression))
     if not tokens:
         return True
     terms = iter([*tokens, ''])
@@ -440,7 +459,7 @@ def model_groups(cell):
             for edge in ('rise', 'fall'):
                 tables = power.children(f'{edge}_power') + common
                 signature = (pin.args[0], power.attrs.get('related_pin', ''),
-                             sta.condition(power.attrs.get('when', '')), edge)
+                             _power_condition(power.attrs.get('when', '')), edge)
                 require(len(tables) == 1 and signature not in groups, 'model coverage',
                         f'Missing or duplicate internal power table {signature}')
                 try:
@@ -460,7 +479,7 @@ def verify_leakage(cell):
 
 
 def coupon_signature(term):
-    return term['pin'], term['related_pin'], sta.condition(term['when']), term['edge']
+    return term['pin'], term['related_pin'], _power_condition(term['when']), term['edge']
 
 
 def verify_coupon(config, coupon, memory_liberty):

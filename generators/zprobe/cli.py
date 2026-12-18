@@ -579,6 +579,10 @@ def _ota_results(status, out, err):
 def run_lut_size(args):
     case, domain = 'zprobe-lut-size', 'analog'
     limits = ('limit.analog-examples', 'limit.checked-transistor-instances')
+# zprobe-v60-start
+    if args.cdl is not None or args.role_map is not None:
+        return _audit_circuit(args, args.cdl, '--cdl', _audit_cdl, case, domain, limits, (args.lut,))
+# zprobe-v60-end
     bundle, pdk, foreign = _replay_inputs(args, args.lut, '--lut')
     if foreign is None:
         try:
@@ -609,6 +613,10 @@ def run_lut_size(args):
 def run_ms_check(args):
     case, domain = 'zprobe-ms-check', 'mixed_signal'
     limits = ('limit.mixed-signal-top-assembly', 'limit.release-45-circuit-benches')
+# zprobe-v60-start
+    if args.role_map is not None:
+        return _audit_circuit(args, args.calibration, '--calibration', _audit_calibration, case, domain, limits)
+# zprobe-v60-end
     bundle, pdk, foreign = _replay_inputs(args, args.calibration, '--calibration')
     if foreign is None:
         try:
@@ -694,6 +702,122 @@ def check_receipt(path):
     return EXIT_PASS
 
 
+# zprobe-v60-start
+def validate_receipt(receipt, *registry):
+    from generators.zprobe.schema import validate_receipt as validate
+    record = validate(receipt, *registry)
+    if registry and 'sha256' in record:
+        if type(seal := record['sha256']) is not str or not re.fullmatch(r'[0-9a-f]{64}', seal):
+            raise ValueError('sha256: expected a 64-character lowercase hex digest')
+        data = canonical_json({key: value for key, value in record.items() if key != 'sha256'})
+        if seal not in (hashlib.sha256(data[:-1]).hexdigest(), hashlib.sha256(data).hexdigest()):
+            raise ValueError('sha256: receipt body digest does not match seal')
+    return record
+
+
+def _audit_input(path):
+    try:
+        return _read(path)
+    except OSError as error:
+        raise _InputError(f'Cannot read {path}: {error}') from error
+
+
+def _audit_circuit(args, source, flag, audit, case, domain, limits, other_inputs=()):
+    if source is None or args.role_map is None or any(v is not None for v in (args.bundle, args.pdk, *other_inputs)):
+        raise _InputError(f'Use {flag} with --role-map and without the replay or legacy input flags')
+    source, role_map = map(_input_file, (source, args.role_map))
+    target = _target(args.out, (source, role_map))
+    try:
+        roles = parse_strict_json(_audit_input(role_map), 'role map')
+        if not isinstance(roles, dict):
+            raise ValueError('The role map must be a JSON object')
+        return audit(_audit_input(source), roles), target
+    except (ValueError, KeyError, TypeError) as error:
+        return _unsupported(case + '-unsupported', domain, limits, str(error),
+                            f'Supply a supported {flag} input and a complete role map'), target
+
+
+def _audit_cdl(raw, roles):
+    from generators.zprobe import lut_size
+    return lut_size.audit_cdl_roles(raw.decode('utf-8'), roles)
+
+
+def _audit_calibration(raw, roles):
+    from generators.zprobe import _ms_ledger, ms_check
+    data = parse_strict_json(raw, 'calibration bundle')
+    case = data['case']
+    if not isinstance(case, dict) or not isinstance(case.get('stamps'), dict):
+        raise ValueError('The calibration bundle needs a case object with stamps keyed by element name')
+    ledger = _ms_ledger.ParasiticOwnershipLedger()
+    for name, edge in case.pop('stamps').items():
+        refusals = len(ledger.refused)
+        try:
+            ledger.add(name, edge)
+        except _ms_ledger.LedgerError:
+            # Let the checker judge a recorded double count. Malformed stamps still raise here.
+            if len(ledger.refused) == refusals or not ledger.refused[-1][0]:
+                raise
+        except OverflowError as error:
+            raise ValueError(f'Stamp {name}: parasitic value is out of range') from error
+    return ms_check.check(canonical_json(data['calibration']), ledger=ledger, role_map=roles, **case)
+
+
+def run_view_audit(args):
+    from generators.zprobe import view_audit
+    if args.dir is None:
+        raise _InputError('Give --dir with the five cell views')
+    folder = _directory(args.dir, '--dir')
+    dialect = None if args.dialect is None else _input_file(args.dialect)
+    inputs = [] if dialect is None else [dialect]
+    if dialect is None and args.out is not None:
+        installed, liberty = ROOT / 'libs.ref/zpdk45_std/liberty', ROOT / 'liberty'
+        libraries = (*installed.glob('*.lib'), *liberty.glob('zpdk45_std__*.lib'), *liberty.glob('v*/*.lib'))
+        inputs.extend(libraries)
+        for directory in sorted({installed, *(path.parent for path in libraries)}):
+            inputs.extend((directory / 'record.json', directory / 'assembly_manifest.json'))
+        inputs.extend((ROOT / 'tech/layers.json', ROOT / 'tech/stack.json'))
+    target = _target(args.out, inputs, (folder,))
+    return view_audit.audit_directory(folder, dialect=dialect), target
+
+
+def _spef_files(folder, flag):
+    if folder is None:
+        return []
+    return [_input_file(path) for path in sorted(_directory(folder, flag).glob('*.spef'))]
+
+
+def run_pex_audit(args):
+    from generators.zprobe import pex_audit
+    inputs = (args.reference, args.spef, args.native_spef_dir, args.shadow_spef_dir)
+    if args.spef is not None and args.native_spef_dir is not None:
+        raise _InputError('--spef and --native-spef-dir are exclusive')
+    if args.self_check and any(value is not None for value in inputs):
+        raise _InputError('--self-check takes no reference or SPEF inputs')
+    reference = None if args.reference is None else _input_file(args.reference)
+    native = ([_input_file(args.spef)] if args.spef is not None
+              else _spef_files(args.native_spef_dir, '--native-spef-dir'))
+    shadow = _spef_files(args.shadow_spef_dir, '--shadow-spef-dir')
+    target = _target(args.out, [pex_audit.STACK, *native, *shadow, *([reference] if reference is not None else [])])
+    try:
+        native_spefs, shadow_spefs = ({p.stem: _audit_input(p).decode('utf-8') for p in paths}
+                                     for paths in (native, shadow))
+        record = pex_audit.score_extractors(None if reference is None else _audit_input(reference), native_spefs,
+                                            None if args.shadow_spef_dir is None else shadow_spefs)
+    except (ValueError, KeyError, TypeError, ArithmeticError, AttributeError) as error:
+        raise _InputError(f'Reference or SPEF input refused: {error}') from error
+    metrics = record['metrics']
+    if metrics['controls_measured'] != metrics['controls_total']:
+        raise _ToolError('A PEX defect control did not finish')
+    if args.self_check:
+        passed, total = metrics['controls_passed'], metrics['controls_total']
+        record.pop('sha256')
+        record.update(case_id='zprobe-pex-self-check', summary=f'{passed} of {total} fixture controls passed',
+                      verdict='PASS' if total and passed == total else 'FAIL',
+                      levers=[] if total and passed == total else ['Repair the fixture controls'])
+    return record, target
+
+
+# zprobe-v60-end
 def _expect_option(parser, dest):
     parser.add_argument('--expect-verdict', dest=dest, choices=VERDICTS, action=_Once,
                         help='exit 0 if the audit gives this verdict and 1 if it gives another')
@@ -726,6 +850,16 @@ def _parser():
             ('bundle', 'pdk', 'lut', 'out'))
     command('ms-check', run_ms_check, 'replay a ZPDK45 SAR-write bundle (runs its replay.py)',
             ('bundle', 'pdk', 'calibration', 'out'))
+# zprobe-v60-start
+    commands.choices['lut-size'].add_argument('--cdl', help='audit the roles of a flat OTA CDL subcircuit')
+    commands.choices['lut-size'].add_argument('--role-map', help='JSON map of models, supplies and device roles')
+    commands.choices['ms-check'].add_argument('--role-map',
+        help='JSON role map for --calibration containing calibration and case objects (including case.stamps)')
+    command('view-audit', run_view_audit, 'audit consistency across standard-cell views', ('dir', 'dialect', 'out'))
+    sub = command('pex-audit', run_pex_audit, 'score coupon SPEFs against a sealed reference',
+                  ('reference', 'native-spef-dir', 'spef', 'shadow-spef-dir', 'out'))
+    sub.add_argument('--self-check', action='store_true', help='run fixture controls without scoring an extractor')
+# zprobe-v60-end
     sub = commands.add_parser('validate-receipt', help='check a receipt JSON file', allow_abbrev=False)
     sub.add_argument('path', type=Path)
     return parser
@@ -736,6 +870,12 @@ def _dispatch(args, expected):
         return check_receipt(args.path)
     _refuse_empty(args)
     record, target = args.run(args)
+# zprobe-v60-start
+    if record['metrics'].setdefault('waveform_bytes_retained', 0) != 0:
+        raise _ToolError('The audit left waveform data in its scratch directory')
+    if 'sha256' not in record:
+        record['sha256'] = hashlib.sha256(canonical_json(record)[:-1]).hexdigest()
+# zprobe-v60-end
     data = canonical_json(validate_receipt(record))
     if target is not None:
         try:

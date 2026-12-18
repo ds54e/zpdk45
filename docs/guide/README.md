@@ -5,10 +5,10 @@ SPDX-License-Identifier: Apache-2.0
 
 # ZPDK45 user guide
 
-This checkout selects [release 5.5](../release-notes.md#55). Build it with
-`make pdk`. The kit includes the 56-cell library and the measured records
-linked from the [release limits](../limits.md#release-55-evidence-cards).
-See the [check results](../status.md) and [version guide](versions.md#which-release-am-i-using).
+This checkout selects release 6.0. Build it with `make pdk`. See the
+[release notes](../release-notes.md#60), [measurement limits](../limits.md)
+and [check results](../status.md). The [version guide](versions.md#which-release-am-i-using)
+explains how to select a different release.
 
 <details>
 <summary>Release 5.0 preview notes</summary>

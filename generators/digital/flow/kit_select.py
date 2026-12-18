@@ -80,7 +80,7 @@ EULER_V2 = 'euler_v2'
 LEGACY = 'legacy_v45'
 EULER_FIRST = (5, 0)
 # Releases any marker, with or without a selectable pair, may name; raise it when a later release exists.
-KNOWN = ('3.0', '4.0', '4.5', '5.0', '5.5')
+KNOWN = ('3.0', '4.0', '4.5', '5.0', '5.5', '6.0')
 LIBRARY = Path('libs.ref/zpdk45_std')
 MARKER = Path('tech/kit.json')
 # Cells that only the Euler v2 library provides; a 5.0 marker over old views is refused.
@@ -252,8 +252,10 @@ def _drawn(kind, body, width):
     xs, ys = points[0::2], points[1::2]
     wide, high = max(xs) - min(xs), max(ys) - min(ys)
     if kind in (BOUNDARY, BOX):
-        return len(xs) >= 4 and (xs[0], ys[0]) == (xs[-1], ys[-1]) and wide > 0 and high > 0
-    return kind == PATH and len(xs) >= 2 and (wide > 0 or high > 0 or width > 0)
+        # shoelace formula: twice the signed area
+        twice = sum(x0 * y1 - x1 * y0 for x0, y0, x1, y1 in zip(xs, ys, xs[1:], ys[1:]))
+        return len(xs) >= 4 and (xs[0], ys[0]) == (xs[-1], ys[-1]) and wide > 0 and high > 0 and abs(twice) > 0
+    return kind == PATH and len(xs) >= 2 and width > 0 and (wide > 0 or high > 0)
 
 
 def _gds_problem(data, name):
@@ -334,7 +336,7 @@ def _gds_problem(data, name):
                         raise ValueError('SREF needs one coordinate pair and AREF three')
                     element[1] = body
                 elif kind == WIDTH:
-                    element[2] = abs(struct.unpack('>i', body)[0])
+                    element[2] = struct.unpack('>i', body)[0]                  # signed: a negative width draws nothing
                 elif kind == SNAME:
                     element[3] = body.rstrip(b'\0')
             if kind == ENDLIB and state != 'library':
@@ -385,6 +387,17 @@ def check_gds(path, name, label='Euler v2'):
     problem = _gds_problem(data, name)
     if problem:
         raise ValueError(f'{label} GDS view is not a usable GDSII stream: {name} ({problem})')
+
+
+def _liberty_name(token):
+    """A group argument the way OpenSTA reads it: quotes removed, `\\`+newline joined, edges trimmed.
+
+    Any other line break in the name (a blank between the backslash and the newline, say) is a ValueError.
+    """
+    name = re.sub(r'(\\\\)|\\\r?\n', r'\1', token.strip('"'))       # left to right: a doubled backslash stays
+    if '\n' in name or '\r' in name:
+        raise ValueError('a line break inside a Liberty name that is not a plain line continuation')
+    return name.strip()
 
 
 def _liberty_tokens(text):
@@ -448,6 +461,8 @@ def liberty_cells(text):
             raise ValueError(f'unexpected token {token!r} in Liberty file')
         following = tokens[position + 1] if position + 1 < len(tokens) else None
         if following == ':':                                   # simple attribute: name : value ;
+            if not groups:
+                raise ValueError(f'attribute {token!r} outside the library group')
             end = position + 2
             while end < len(tokens) and tokens[end] not in ';{}':
                 if tokens[end] in '(),:':
@@ -467,11 +482,13 @@ def liberty_cells(text):
                 end += 1
             if end >= len(tokens) or (end > position + 2 and tokens[end - 1] == ',') or end + 1 >= len(tokens):
                 raise ValueError(f'malformed Liberty argument list of {token!r}')
-            arguments = [t.strip('"').strip() for t in tokens[position + 2:end] if t != ',']
+            arguments = [_liberty_name(t) for t in tokens[position + 2:end] if t != ',']
             if tokens[end + 1] == '{':
                 if token == 'library':
                     if groups:
                         raise ValueError('a library group inside another group')
+                    if len(arguments) != 1 or not arguments[0]:
+                        raise ValueError('a library group needs exactly one name')
                     libraries += 1
                 elif token == 'cell' and groups == ['library']:
                     if len(arguments) != 1 or not arguments[0]:
@@ -498,13 +515,16 @@ def liberty_cells(text):
 
 def liberty_conditions(text):
     """(nom_voltage, nom_temperature) of the one library group of a Liberty file; ValueError unless both are numbers."""
-    tokens, depth, found = _liberty_tokens(text), 0, {}
+    tokens, depth, found, in_library = _liberty_tokens(text), 0, {}, False
     for position, token in enumerate(tokens):
         if token == '{':
+            if depth == 0:                                     # a top-level `{` must open `library (name)`
+                in_library = position > 3 and tokens[position - 4:position - 2] == ['library', '(']
             depth += 1
         elif token == '}':
             depth -= 1
-        elif depth == 1 and token in ('nom_voltage', 'nom_temperature') and tokens[position + 1:position + 2] == [':']:
+        elif (depth == 1 and in_library and token in ('nom_voltage', 'nom_temperature')
+              and tokens[position + 1:position + 2] == [':']):
             if token in found or tokens[position + 3:position + 4] != [';']:
                 raise ValueError(f'Liberty {token} is repeated or malformed')
             try:
@@ -593,15 +613,14 @@ def _liberty_files(views, cells):
 
 def _published_view(name):
     """The view a published Liberty file name states: `__min.lib` and `__max.lib` suffixes, else `default`."""
-    match = re.search(r'__(min|max)\.lib', name)
-    return match[1] if match and match.end() == len(name) else 'default'
+    match = re.search(r'__(min|max)\.lib\Z', name)
+    return match[1] if match else 'default'
 
 
 def _require_view(text, view, name):
     """ValueError unless the `library (...)` name carries the suffix the release writer gives `view` (and the file name does)."""
-    tokens = _liberty_tokens(text)
-    index = tokens.index('library') if 'library' in tokens else -1
-    library = tokens[index + 2].strip('"') if index >= 0 and tokens[index + 1:index + 2] == ['('] else ''
+    liberty_cells(text)                                # the one top group is `library (name)` (ValueError otherwise)
+    library = _liberty_name(_liberty_tokens(text)[2])     # as the grammar reads it
     if _published_view(name) != view or _published_view(library + '.lib') != view:
         raise ValueError(f'{name} is not a {view} view library (file or library name)')
 
@@ -669,22 +688,27 @@ def _spice_definitions(text):
     return names
 
 
-_LEF_WORD = re.compile(r'#[^\n]*|"[^"\n]*"|;|[^\s;"#]+')
+_LEF_WORD = re.compile(r'"[^"\n]*"|;|[^\s;"]+')
 _LEF_NUMBER = re.compile(r'[-+]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][-+]?[0-9]+)?')
 
 
 def _lef_tokens(text):
-    """Words of a LEF file (`;` is a word, `#` comments are dropped); ValueError for an unterminated string."""
-    tokens, position = [], 0
+    """Words of a LEF file (`;` is a word, `#` after whitespace is a comment)."""
+    tokens, position, at_bound = [], 0, True
     while position < len(text):
         if text[position].isspace():
             position += 1
+            at_bound = True
             continue
+        if at_bound and text[position] == '#':
+            end = text.find('\n', position)
+            position = len(text) if end < 0 else end
+            continue
+        at_bound = False
         match = _LEF_WORD.match(text, position)
         if match is None:
             raise ValueError('unterminated string or stray character in LEF')
-        if not match.group(0).startswith('#'):
-            tokens.append(match.group(0))
+        tokens.append(match.group(0))
         position = match.end()
     return tokens
 
@@ -820,8 +844,9 @@ def lef_parse(text):
             names.append((name, pins))
         elif word == 'SITE':
             name, end = _lef_named(tokens, position + 1, _LEF_SITE, 'SITE')
-            size = [i for i, token in enumerate(tokens[position:end]) if token == 'SIZE']
-            sites[name] = tuple(float(tokens[position + size[0] + k]) for k in (1, 3)) if size else None
+            body = tokens[position + 2:end - 2]                # after the site name, before `END name`
+            size = [i for i, token in enumerate(body) if token == 'SIZE']
+            sites[name] = tuple(float(body[size[-1] + k]) for k in (1, 3)) if size else None      # the last SIZE wins
             position = end
         elif word == 'UNITS':
             position = _lef_body(tokens, position + 1, _LEF_UNITS, 'UNITS')
@@ -847,6 +872,190 @@ def _lef_top(tokens, position):
     return end + 1
 
 
+KIT_DBU_PER_MICRON = 2000                  # the technology LEF of the kit (generators/digital/techlef)
+
+
+# Blocks that `_lef_scales` skips: the top-level ones, and what each may open (`name` None: a bare `END` closes it).
+_LEF_OPENS = {None: ('MACRO', 'SITE', 'LAYER', 'VIA', 'VIARULE', 'NONDEFAULTRULE', 'ARRAY', 'PROPERTYDEFINITIONS',
+                     'SPACING', 'IRDROP', 'NOISETABLE', 'CORRECTIONTABLE'),
+              'MACRO': ('PIN', 'OBS', 'TIMING', 'DENSITY'), 'PIN': ('PORT',), 'ARRAY': ('FLOORPLAN', 'DEFAULTCAP'),
+              'NONDEFAULTRULE': ('LAYER', 'VIA', 'VIARULE', 'SPACING')}
+_LEF_UNNAMED = ('OBS', 'PORT', 'DENSITY')                     # closed by a bare `END`
+_LEF_SELF_NAMED = ('PROPERTYDEFINITIONS', 'SPACING', 'TIMING', 'IRDROP', 'NOISETABLE', 'CORRECTIONTABLE',
+                   'DEFAULTCAP')                              # closed by `END` and their own keyword
+_LEF_UNIT_PAIRS = {                                           # LEF 5.8 §5.5.1 exact (keyword, unit) pairs
+    'DATABASE': 'MICRONS', 'TIME': 'NANOSECONDS', 'CAPACITANCE': 'PICOFARADS',
+    'RESISTANCE': 'OHMS', 'POWER': 'MILLIWATTS', 'CURRENT': 'MILLIAMPS',
+    'VOLTAGE': 'VOLTS', 'FREQUENCY': 'MEGAHERTZ'}
+
+
+def _lef_units(words, at, found):
+    """Add the `DATABASE MICRONS n ;` scales of the UNITS block that starts at `at`; return the position after it."""
+    up = [word.upper() for word in words]                     # LEF keywords are not case sensitive
+    while up[at:at + 1] != ['END']:
+        end = at
+        while up[end:end + 1] not in (['END'], [';'], []):
+            end += 1
+        statement = up[at:end]
+        val = float(statement[2]) if (len(statement) == 3 and _LEF_NUMBER.fullmatch(statement[2])) else None
+        if (up[end:end + 1] != [';'] or len(statement) != 3
+                or statement[0] not in _LEF_UNIT_PAIRS or statement[1] != _LEF_UNIT_PAIRS[statement[0]]
+                or val is None or not math.isfinite(val)):
+            raise ValueError('unsupported or unterminated LEF UNITS statement')
+        if statement[0] == 'DATABASE':
+            found.append(val)
+        at = end + 1
+    if up[at:at + 2] != ['END', 'UNITS']:
+        raise ValueError('LEF UNITS is not closed by END UNITS')
+    return at + 2
+
+
+def _lef_scales(text):
+    """Database units per micron of every top-level `UNITS ... DATABASE MICRONS n ;` of `text`, None if unreadable.
+
+    Walks the words of the LEF lexer (a quoted or commented scale is no word) and skips the blocks (`MACRO`, `SITE`,
+    `LAYER`, `ARRAY`, ... with the `PIN`, `PORT`, `FLOORPLAN`, `SPACING` they hold) and the statements, so that
+    `PROPERTY UNITS DATABASE MICRONS 1 ;` inside one of them states no scale. The word after a block keyword is its
+    name, even if it reads `END`. Every `UNITS` at the start of a top-level statement is read up to its `END UNITS`,
+    whatever other unit statements (`TIME NANOSECONDS 1000 ;`) it holds. A block that cannot be closed is no LEF.
+    """
+    try:
+        words = _lef_tokens(text)
+        found, stack, start, at = [], [], True, 0
+        while at < len(words):
+            word, at, kind = words[at].upper(), at + 1, stack[-1][0] if stack else None
+            if word == 'END' and start:
+                if not stack:                                            # only `END LIBRARY` ends a LEF file
+                    if [w.upper() for w in words[at:]] != ['LIBRARY']:
+                        raise ValueError('LEF has an END that closes nothing')
+                    break
+                kind, name, is_kw = stack.pop()
+                following = (words[at:at + 1] or [''])[0]
+                if is_kw and following.upper() == kind:                  # keyword-terminated: case-insensitive close
+                    at += 1
+                elif not is_kw and following == name:                    # named: exact case required
+                    at += 1
+                elif name and kind != 'NONDEFAULTRULE':                  # a rule may end by a bare `END`
+                    raise ValueError(f'LEF block {name} is not closed by END {name}')
+            elif word == 'UNITS' and start and not stack:
+                at = _lef_units(words, at, found)
+            elif word in _LEF_OPENS.get(kind, ()) and start:
+                named = word not in _LEF_UNNAMED + _LEF_SELF_NAMED
+                name = (words[at:at + 1] or [';'])[0] if named else word if word in _LEF_SELF_NAMED else None
+                if name == ';':
+                    raise ValueError(f'LEF {word} without a name')
+                is_kw = word in _LEF_SELF_NAMED                       # keyword-terminated (not a named identifier)
+                stack.append((word, name, is_kw))
+                at += named or word == 'DEFAULTCAP'                   # DEFAULTCAP has a numeric count after the keyword
+            else:
+                start = word == ';'
+                continue
+            start = True
+    except ValueError:
+        return None
+    if stack:                               # unclosed block is not a valid LEF
+        return None
+    return found if all(math.isfinite(scale) and scale > 0 for scale in found) else None
+
+
+def lef_site_size(text, site):
+    """Match of the final `SIZE w BY h ;` of `SITE site`, or None unless the floorplan and OpenROAD can read it.
+
+    `#` comments are not code and a statement may span lines. Every `SIZE` of the site body must be well formed:
+    unsigned numbers, white space before the `;` and white space or the end of the text after it. The last one
+    gives the size; it must be finite and at least one database unit in each direction at the scale of the kit
+    (2000 per micron) and at every `UNITS DATABASE MICRONS` the file declares, so the floorplan never divides
+    by a zero pitch or height. `END` and `SIZE` are only recognised at statement start (after `;` or at the
+    beginning of the body), so `ROWPATTERN end N ;` and `ROWPATTERN size N ;` never trigger these handlers.
+    The `SITE site` block must be at the top level (not inside a `MACRO`), and its header line must have no
+    trailing whitespace before the newline.
+    """
+    stripped = re.sub(r'("[^"\n]*")|(?:^|(?<=\s))#[^\n]*', r'\1', text, flags=re.MULTILINE)
+    number = r'(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][-+]?[0-9]+)?'
+    _sz, _by = r'[Ss][Ii][Zz][Ee]', r'[Bb][Yy]'
+    # collect (token, char_start, char_end) for all non-comment tokens from the entire text
+    spans, pos = [], 0
+    while pos < len(stripped):
+        m = _LEF_WORD.match(stripped, pos)
+        if m is None:
+            pos += 1
+            continue
+        if not m.group(0).startswith('#'):
+            spans.append((m.group(0), m.start(), m.end()))
+        pos = m.end()
+    # Walk the top-level tokens using the same block table as _lef_scales to find SITE <site>.
+    # Named blocks (MACRO, SITE, LAYER, ...) are pushed and popped; SITE is only valid at depth 0.
+    stack, start, body_i, at = [], True, None, 0
+    while at < len(spans) and body_i is None:
+        tok, at = spans[at][0], at + 1
+        word, kind = tok.upper(), stack[-1][0] if stack else None
+        if word == 'END' and start:
+            if not stack:
+                break
+            top_kind, top_name, is_kw = stack.pop()
+            following = (spans[at:at + 1] or [('', 0, 0)])[0][0]
+            if is_kw and following.upper() == top_kind:
+                at += 1
+            elif not is_kw and following == top_name:
+                at += 1
+            elif top_name and top_kind != 'NONDEFAULTRULE':
+                return None
+        elif word == 'UNITS' and start and not stack:
+            stack.append(('UNITS', 'UNITS', True))      # keyword-terminated, like PROPERTYDEFINITIONS
+        elif word == 'SITE' and start and not stack:
+            if at < len(spans) and spans[at][0] == site:
+                if stripped[spans[at][2]:spans[at][2] + 1] != '\n':
+                    return None             # trailing whitespace before the newline is not valid
+                body_i = at + 1
+            elif at < len(spans):
+                name = spans[at][0]
+                if name == ';':
+                    return None
+                stack.append(('SITE', name, False))
+                at += 1
+            else:
+                return None
+        elif word in _LEF_OPENS.get(kind, ()) and start:
+            named = word not in _LEF_UNNAMED + _LEF_SELF_NAMED
+            if named:
+                name = (spans[at:at + 1] or [(';', 0, 0)])[0][0]
+                if name == ';':
+                    return None
+            else:
+                name = word if word in _LEF_SELF_NAMED else None
+            stack.append((word, name, word in _LEF_SELF_NAMED))
+            at += named or word == 'DEFAULTCAP'
+        else:
+            start = word == ';'
+            continue
+        start = True
+    if body_i is None:
+        return None
+    # scan the site body: SIZE only at statement start, END <site> (exact case) ends the block
+    reads, found_end, stmt_start = [], False, True
+    for i in range(body_i, len(spans)):
+        tok, tok_s = spans[i][0], spans[i][1]
+        if stmt_start:
+            if tok.upper() == 'END':
+                if i + 1 < len(spans) and spans[i + 1][0] == site:
+                    found_end = True
+                    break
+                return None
+            if tok.upper() == 'SIZE':
+                reads.append(re.match(
+                    rf'{_sz}\s+({number})\s+{_by}\s+({number})\s+;(?:\s|\Z)', stripped[tok_s:]))
+        stmt_start = (tok == ';')
+    if not found_end:
+        return None
+    scales = _lef_scales(stripped)
+    if not reads or not all(reads) or scales is None:
+        return None
+    scale = min([KIT_DBU_PER_MICRON, *scales])
+    if not all(math.isfinite(float(n) * scale) and float(n) * scale >= 0.5 for n in reads[-1].groups()):
+        return None
+    return reads[-1]
+
+
 def _view_cells(views, label):
     """Cells of the LEF (each in a well-formed, closed macro), in the SPICE view and a complete GDS stream."""
     lef = _read_text(views['lef'], 'lef', label)
@@ -856,7 +1065,7 @@ def _view_cells(views, label):
         if not sites.get(SITE) or not all(math.isfinite(size) and size > 0 for size in sites[SITE]):
             raise ValueError(f'no SITE {SITE} with a positive SIZE (the floorplan needs it)')
         text = lef.replace('\r\n', '\n').replace('\r', '\n')       # Path.read_text: universal newlines
-        read = re.search(rf'^SITE {re.escape(SITE)}\n.*?\bSIZE ([\d.]+) BY ([\d.]+) ;', text, re.M | re.S)   # as scripts.floorplan
+        read = lef_site_size(text, SITE)
         if not read or tuple(float(number) for number in read.groups()) != sites[SITE]:
             raise ValueError(f'SITE {SITE} is not in the exact form the floorplan reads')
     except ValueError as error:
@@ -962,6 +1171,11 @@ def euler_libraries(profile):
     return Libraries(profile['views']['liberty'], record, files)
 
 
+def uses_euler(version):
+    """Select the sealed Euler library from release 5.0 onward."""
+    return version >= EULER_FIRST
+
+
 def resolve_stdcell_profile(kit_config, *, kit_root=None, requested_version=None):
     """Return the standard-cell profile and view paths; raise ValueError when unsafe.
 
@@ -969,7 +1183,7 @@ def resolve_stdcell_profile(kit_config, *, kit_root=None, requested_version=None
     with selectable_versions (canonical versions in increasing order) must list both its
     active and its requested version; without a list only the known releases are
     accepted. With a kit_root, the installed tech/kit.json must carry the same version
-    (and, when it has a pair, the same pair); a profile at 5.0 or later must find every
+    (and, when it has a pair, the same pair); the release 5.0 and 5.5 profile must find every
     Euler v2 view, the full cell inventory and complete timing libraries (no fallback).
     """
     if type(kit_config) is not dict:
@@ -991,7 +1205,7 @@ def resolve_stdcell_profile(kit_config, *, kit_root=None, requested_version=None
         if pair is None:
             supported(effective, installed_pair, 'kit marker version')
     views = view_paths(kit_root)
-    profile = EULER_V2 if value >= EULER_FIRST else LEGACY
+    profile = EULER_V2 if uses_euler(value) else LEGACY
     cells = ()
     if profile == EULER_V2 and kit_root is not None:
         cells = tuple(_euler_cells(views))

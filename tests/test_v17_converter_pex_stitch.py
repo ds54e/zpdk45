@@ -3,6 +3,7 @@
 """Exercise real layout faults and SPICE stitch/provenance controls."""
 from contextlib import redirect_stderr
 from io import StringIO
+from itertools import combinations
 import json
 import os
 from pathlib import Path
@@ -12,12 +13,17 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
+import klayout.db as db
+
 from checks import run_all
 from checks.common import ROOT, write_json
 from checks.mixed import dual_domain_pex_check as check
 from examples.mixed.converter import dual_domain_pex as pex
 from generators.io.frame import Frame
+from generators.klayout import lvs
 from generators.klayout.manifest import executable
+from generators.pcells.tapvia import Inputs
+from generators.pex import routed_io
 from generators.top.routing import Routing
 
 
@@ -30,15 +36,43 @@ class StitchTests(unittest.TestCase):
         self.assertNotIn('checks/mixed/dual_domain_pex_check.py', run_all.unregistered())
 
     def test_spice_units_and_ground(self):
-        for token, value in (('1fF', 1e-15), ('1pF', 1e-12), ('1nF', 1e-9), ('1uF', 1e-6),
-                             ('1n', 1e-9), ('1U', 1e-6), ('1M', 1e-3), ('1MEG', 1e6),
-                             ('1ohm', 1.), ('1MoHm', 1e-3), ('1Kohm', 1e3), ('1G', 1e9), ('1t', 1e12)):
+        for token, value in (('1n', 1e-9), ('1U', 1e-6), ('1M', 1e-3), ('1MEG', 1e6),
+                             ('1G', 1e9), ('1t', 1e12), ('1e-15', 1e-15)):
             for kind in ('R', 'C'):
                 with self.subTest(token=token, kind=kind):
                     self.assertEqual(pex.Element.read([kind+'1', 'a', 'b', token]).value, value)
+        for token, value in (('1ohm', 1.), ('1MoHm', 1e-3), ('1Kohm', 1e3), ('10OHMS', 10.),
+                             ('1e-15F', 1e-30)):
+            with self.subTest(token=token):
+                self.assertEqual(pex.Element.read(['Rres', 'a', 'b', token]).value, value)
+        for token, value in (('1e-15farad', 1e-15), ('1e-15F', 1e-15), ('1.5E-12F', 1.5e-12),
+                             ('1e-15f', 1e-15 / 1e15), ('1fF', 1e-15), ('1pF', 1e-12), ('1nF', 1e-9), ('1uF', 1e-6),
+                             ('10ff', 1e-14), ('10f', 1e-14), ('10fF', 1e-14),
+                             ('10p', 1e-11), ('10pF', 1e-11), ('10n', 1e-8), ('10nF', 1e-8),
+                             ('10u', 1e-5), ('10uF', 1e-5)):
+            with self.subTest(token=token):
+                self.assertEqual(pex.Element.read(['C1', 'a', '0', token]).value, value)
         for a, b, value in [('vddc', 'vddio', '1'), ('vddc', '0', '1'), ('a', 'b', '0'), ('a', 'A', '1')]:
             with self.subTest(a=a, b=b, value=value), self.assertRaises(pex.PhysicalError):
                 pex.collapses([pex.Element.read(['Rshort', a, b, value])], ('vddc', 'vddio', '0'))
+
+    def test_spice_rejects_mismatched_units(self):
+        for name, token in (('C2', '10ohms'), ('C2', '10kohm'), ('Rres', '10farads'),
+                            ('Rres', '10fF'), ('Rres', '10pF')):
+            with self.subTest(name=name, token=token), self.assertRaisesRegex(ValueError, 'invalid SPICE SI value'):
+                pex.Element.read([name, 'a', '0', token])
+
+    def test_model_resistor_keeps_model_and_value(self):
+        card = ['Rwire', 'a', 'b', 'resistor_model', '1k']
+        self.assertEqual(pex.Element.read(card).value, 1000.)
+        text = pex.canonical_block('top_blk', ['a', 'b'], [card])
+        _, _, body = pex.definitions(text)['top_blk']
+        self.assertEqual(body, [['R0', 'a', 'b', 'resistor_model', '1000']])
+        for invalid in ([], card[:3], [*card, 'extra'], ['C1', *card[1:]], ['X1', 'a', 'b', '1k']):
+            with self.subTest(card=invalid), self.assertRaisesRegex(ValueError, 'invalid resistor or capacitor card'):
+                pex.Element.read(invalid)
+        with self.assertRaisesRegex(ValueError, 'invalid SPICE SI value'):
+            pex.Element.read([*card[:-1], '1nF'])
 
     def test_io_leaf_rail_short_to_global_ground(self):
         for name in pex.ACTIVE:
@@ -132,6 +166,158 @@ class StitchTests(unittest.TestCase):
             path.write_text(pex.canonical_block('fixture', ['a', 'b'], rows))
         self.assertEqual(pex.digest(files[0]), pex.digest(files[1]))
 
+    def test_canonical_spice_preserves_master_and_parameters(self):
+        for parameters in (['params:', 'm=1'], ['PaRaMs:', 'm=1'], ['m=1'], []):
+            for master in ('inv_cell', 'px_1_0'):
+                with self.subTest(parameters=parameters, master=master):
+                    cards = [['X1', 'a', 'px_1_0', master, *parameters], ['Rres', 'px_1_0', 'inv_cell', '10']]
+                    text = pex.canonical_block('top_blk', ['A', 'INV_CELL'], cards)
+                    _, _, body = pex.definitions(text)['top_blk']
+                    self.assertEqual(body[0], ['X1', 'A', 'px_0_0', master, *parameters])
+                    self.assertEqual(body[1], ['R0', 'INV_CELL', 'px_0_0', '10'])
+
+    def test_controller_escapes_shared_edges_before_rising_to_the_trunk(self):
+        # Opposite rows share columns. An eastward clock escape hits done.
+        pins = {'clk': (10085, 70, 0, -1), 'done': (23805, 70, 0, -1),
+                'data[0]': (10085, 59930, 0, 1), 'data[1]': (23805, 59930, 0, 1),
+                'start': (70, 20000, -1, 0), 'rst_n': (79930, 20000, 1, 0)}
+        self.route_controller(pins)
+
+    def test_controller_corner_uses_edge_touched_by_pin_metal(self):
+        # The long axis of each rectangle reaches the edge farther from its label.
+        pins = {'clk': (79300, 565, 1, 0), 'done': (700, 59435, -1, 0),
+                'rst_n': (565, 700, 0, -1), 'start': (79435, 59300, 0, 1)}
+        self.route_controller(pins, half_length=700)
+
+    def test_controller_minimum_pitch_clears_via_landings(self):
+        inputs = Frame().inputs
+        pitch = int(inputs.value('width', 'metal2') + inputs.value('space', 'metal2'))
+        # Put the alphabetically first signal between two others. Both sides
+        # of its lead are occupied until one of its neighbors turns away.
+        pins = {}
+        for i, port in enumerate(('done', 'clk', 'start')):
+            x = 10085 + i*pitch
+            y = 20000 + i*pitch
+            pins[port] = (x, 70, 0, -1)
+            pins[f'data[{i}]'] = (x, 59930, 0, 1)
+            pins[f'east{i}'] = (79930, y, 1, 0)
+            pins[f'west{i}'] = (70, y, -1, 0)
+        self.assert_route_spacing(self.route_controller(pins))
+
+    def assert_route_spacing(self, routing):
+        for layer, boxes in routing.occupied.items():
+            regions = {}
+            for net, box in boxes:
+                regions.setdefault(net, db.Region()).insert(db.Box(*box))
+            spacing = int(routing.inputs.value('space', layer))
+            for net, other in combinations(regions, 2):
+                with self.subTest(layer=layer, net=net, other=other):
+                    errors = regions[net].separation_check(regions[other], spacing)
+                    self.assertTrue(errors.is_empty(), str(errors))
+
+    def test_comparator_join_and_controller_spacing_at_minimum_pitch(self):
+        frame = Frame()
+        inputs = frame.inputs
+        die = pex.die
+        die.analog.write_gds(die.analog.build(die.analog.load('comparator')), self.work/'comparator.gds')
+        library = self.work/'libs.ref'/pex.active.LIBRARY/'gds'
+        library.mkdir(parents=True)
+        pex.active.write_gds(pex.active.master('IO_DOWN'), library/'IO_DOWN.gds', library=pex.active.LIBRARY)
+        _, blocks = die.interior()
+        controller, = [b for b in blocks if b['cell'] == 'ramp_ctrl']
+        gds = self.work/controller['gds']
+        gds.parent.mkdir()
+        ox, oy = controller['origin']
+        connections = die.connections()
+        wires = {name: connections[name] for name in ('core_clk', 'cmp', 'core_rst_n')}
+        for side in ('south', 'north', 'west', 'east'):
+            vertical = side in ('south', 'north')
+            metal = 'metal2' if vertical else 'metal3'
+            width = int(inputs.value('width', metal))
+            pitch = width + int(inputs.value('space', metal))
+            edge = {'south': width, 'north': 60000-width, 'west': width, 'east': 80000-width}[side]
+            layout = db.Layout()
+            layout.dbu = float(inputs.dbu_nm / 1000)
+            cell = layout.create_cell('ramp_ctrl')
+            cell.shapes(layout.layer(239, 0)).insert(db.Box(0, 0, 80000, 60000))
+            layer = inputs.layers[metal]
+            drawing, label = (layout.layer(layer['gds_layer'], layer['purposes'][purpose])
+                              for purpose in ('drawing', 'label'))
+            routing = Routing(inputs, die.perimeter(frame.pitch)[0])
+            # Sandwich cmp between two parallel leads so neither side can widen.
+            for i, (name, pins) in enumerate(wires.items()):
+                center = 10085 + i*pitch
+                x, y = (center, edge) if vertical else (edge, center)
+                dx, dy = (width//2, width) if vertical else (width, width//2)
+                box = db.Box(x-dx, y-dy, x+dx, y+dy)
+                cell.shapes(drawing).insert(box)
+                cell.shapes(label).insert(db.Text(pins[1].removeprefix('controller.'), x, y))
+                routing.occupy(name, metal, (ox+box.left, oy+box.bottom, ox+box.right, oy+box.top))
+            layout.write(str(gds))
+            with self.subTest(side=side):
+                routes = wires if vertical else {name: pins[::-1] for name, pins in wires.items()}
+                spec = die.description(self.work, self.work, wires=routes)
+                access = die.contacts(spec, self.work, self.work, routes, frame)
+                for net in spec['nets']:
+                    path, = net['paths']
+                    ends = (access[path['from']].metal, access[path['to']].metal)
+                    routing.path(net['name'], path['points'], path['segments'], ends,
+                                 net.get('width_multiple', 1), net.get('via_cuts', 1))
+                self.assert_route_spacing(routing)
+                # The off-center stock label still needs the entire double-width M2 join.
+                cmp = access['comparator.CMP']
+                lead = db.Box(db.Point(*cmp.pin), db.Point(*cmp.escape))
+                expected = db.Region(lead.enlarged(int(inputs.value('width', 'metal2'))))
+                actual = db.Region()
+                for layer, box in routing.geometry['cmp']:
+                    if layer == 'metal2': actual.insert(db.Box(*box))
+                self.assertTrue((actual.merged().interacting(expected) ^ expected).is_empty())
+
+    def route_controller(self, pins, half_length=70):
+        frame = Frame()
+        layout = db.Layout()
+        layout.dbu = float(frame.inputs.dbu_nm / 1000)
+        cell = layout.create_cell('ramp_ctrl')
+        die, pads = pex.die.perimeter(frame.pitch)
+        _, blocks = pex.die.interior()
+        controller, = [block for block in blocks if block['cell'] == 'ramp_ctrl']
+        ox, oy = controller['origin']
+        routing = Routing(frame.inputs, die)
+        wires = {}
+        for port, (x, y, _, dy) in pins.items():
+            metal = 'metal2' if dy else 'metal3'
+            layer = frame.inputs.layers[metal]
+            drawing, label = (layout.layer(layer['gds_layer'], layer['purposes'][purpose])
+                              for purpose in ('drawing', 'label'))
+            half_x, half_y = (70, half_length) if dy else (half_length, 70)
+            box = db.Box(x-half_x, y-half_y, x+half_x, y+half_y)
+            cell.shapes(drawing).insert(box)
+            cell.shapes(label).insert(db.Text(port, x, y))
+            routing.occupy(port, metal, (ox+box.left, oy+box.bottom, ox+box.right, oy+box.top))
+            wires[port] = [f'controller.{port}', f'external.{port}']
+        cell_path = self.work/'controller.gds'
+        layout.write(str(cell_path))
+        spec = dict(die_dbu=die, pads=pads, shifters=[], blocks=[dict(controller, gds=cell_path.name)])
+        access = pex.die.contacts(spec, self.work, self.work, wires, frame)
+        for i, (port, (x, y, dx, dy)) in enumerate(pins.items()):
+            with self.subTest(port=port):
+                contact = access[f'controller.{port}']
+                self.assertEqual(contact.pin, (ox+x, oy+y))
+                for start, end, direction in zip(contact.pin, contact.escape, (dx, dy), strict=True):
+                    if direction:
+                        self.assertGreater((end-start)*direction, 0)
+                    else:
+                        self.assertEqual(start, end)
+                point = (600000+2000*i, 500000)
+                access[f'external.{port}'] = pex.die.Contact('metal6', point, point)
+                endpoints, metals = wires[port], (contact.metal, 'metal6')
+                if dy > 0 or dx < 0:
+                    endpoints, metals = endpoints[::-1], metals[::-1]
+                net = pex.die.routed_net(port, endpoints, access, 925000+2500*i)
+                path, = net['paths']
+                routing.path(port, path['points'], path['segments'], metals)
+        return routing
+
     def test_compact_pin_rows_get_separate_escape_geometry(self):
         # The compact comparator places all three signal landings on one row,
         # and VDD and VRAMP have nearly the same X on different rows.
@@ -158,6 +344,67 @@ class StitchTests(unittest.TestCase):
         self.assertRaisesRegex(ValueError, 'Two nets', verify, nets)
         geometry = verify(pex.comparator_routes({'nets': nets})['nets'])
         self.assertTrue(all(sum(layer == 'metal1' for layer, _ in shapes) == 1 for shapes in geometry.values()))
+
+    def test_jogged_poly_leads_preserve_resistor_dimensions(self):
+        inputs = Inputs()
+        doc = lvs.load_tech(ROOT/'tech')
+        spec = lvs.device_specification(doc)['devices']
+        oxide, = lvs.excluded_markers(doc)
+        body = db.Box(0, 0, 2000, 200)
+        left = [db.Box(-400, 0, 0, 200), db.Box(-400, 200, -200, 600),
+                db.Box(-400, 400, 200, 600)]
+        left_cut = db.Box(50, 450, 110, 510)
+
+        def draw(rotation, second_lead, second_cut):
+            trans = db.ICplxTrans(float(1 / inputs.dbu_nm), rotation, False, 0, 0)
+            masks = {name: db.Region() for name in inputs.layers}
+            masks['polyres'] = db.Region(body.transformed(trans))
+            for box in (body, *left, second_lead):
+                masks['poly'].insert(box.transformed(trans))
+            nets = {}
+            for net, cut in zip(('a', 'b'), (left_cut, second_cut)):
+                cut = cut.transformed(trans)
+                masks['contact'].insert(cut)
+                nets[net] = {'metal1': db.Region(cut)}
+            return list(routed_io.drawn_devices(db, masks, nets, inputs, spec, oxide))
+
+        for rotation in (0, 90):
+            with self.subTest(rotation=rotation):
+                device, = draw(rotation, db.Box(2000, 0, 2400, 200), db.Box(2200, 70, 2260, 130))
+                self.assertEqual(device.device, 'res_poly')
+                self.assertEqual(device.parameters, dict(W=200, L=2000))
+                self.assertEqual({port.net for port in device.terminals.values()}, {'a', 'b'})
+        with self.assertRaisesRegex(ValueError, 'opposite edges'):
+            draw(0, db.Box(1500, 200, 1700, 600), db.Box(1550, 400, 1610, 460))
+
+    def test_recursive_metal_labels_require_text_and_use_top_coordinates(self):
+        inputs = Inputs()
+        grid = int(inputs.grid)
+        layout = db.Layout()
+        layout.dbu = float(inputs.dbu_nm / 1000)
+        top, child = (layout.create_cell(name) for name in ('top', 'child'))
+        metal = inputs.layers['metal1']
+        drawing, label = (layout.layer(metal['gds_layer'], metal['purposes'][purpose])
+                          for purpose in ('drawing', 'label'))
+        child.shapes(drawing).insert(db.Box(0, 0, 4*grid, 4*grid))
+        child.shapes(label).insert(db.Text('signal', grid, 2*grid))
+        child_transform = db.Trans(1, False, 8*grid, 10*grid)
+        top.insert(db.CellInstArray(child.cell_index(), child_transform))
+        path = self.work/'label.gds'
+
+        def read():
+            layout.write(str(path))
+            return routed_io.read_masks(db, path, 'top', inputs, {'layers': {'metal1': {}}}, ['signal'])
+
+        for cell in (top, child):
+            box = cell.shapes(label).insert(db.Box(0, 0, grid, grid))
+            with self.subTest(cell=cell.name):
+                with self.assertRaisesRegex(ValueError, 'metal1.label.*text'):
+                    read()
+            box.delete()
+        _, labels = read()
+        self.assertEqual(labels['signal'],
+                         dict(net='signal', layer='metal1', rect=(6*grid, 11*grid, 7*grid, 12*grid)))
 
 
 class NativeStitchTests(unittest.TestCase):

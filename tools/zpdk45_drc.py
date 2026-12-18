@@ -16,6 +16,7 @@ require_python()
 
 import argparse
 from collections import Counter
+from fractions import Fraction
 import json
 import math
 import os
@@ -218,6 +219,93 @@ def report_complete(path, generated, doc):
         raise CLIError('Incomplete DRC report; missing categories: ' + ', '.join(sorted(missing)))
 
 
+def path_violations(source, doc, *, top=None, stream_rule=None):
+    """Audit the stored widths while the layout still contains PATH shapes."""
+    if doc.get('kit_version', generate.KIT_RELEASE) < (6, 0):
+        return []
+    try:
+        import klayout.db as db
+    except ImportError:
+        raise CLIError('The pinned KLayout Python module is required') from None
+    layout = db.Layout()
+    try:
+        layout.read(str(source))
+    except RuntimeError:
+        prefix = f'{stream_rule}: ' if stream_rule else ''
+        raise CLIError(prefix + 'unverifiable input stream') from None
+    cells = layout.each_cell()
+    if top is not None:
+        cell = layout.cell(top)
+        if cell is None:
+            raise CLIError('Unknown top cell')
+        cells = (layout.cell(index) for index in (cell.cell_index(), *cell.called_cells()))
+
+    rules = generate.output_rules(doc)
+    grid = next(rule for rule in rules if rule['id'] == 'GRID.1')
+
+    def nm(rule):
+        return Fraction(str(rule['value'])) / {'nm': 1, 'pm': 1000}[rule['unit']]
+
+    grid_nm = nm(grid)
+    dbu_nm = Fraction(str(layout.dbu)) * 1000
+    widths = {}
+    for rule in rules:
+        if rule['kind'] == 'width':
+            for name in rule['layers']:
+                widths.setdefault(name, []).append((rule['id'], nm(rule)))
+    grid_layers = set(grid['layers'])
+    subjects = {}
+    for layer in doc['layers.json']['layers']:
+        name = layer['name']
+        if name not in grid_layers and name not in widths:
+            continue
+        for purpose in ('drawing', 'fill'):
+            if purpose in layer['purposes']:
+                index = layout.find_layer(layer['gds_layer'], layer['purposes'][purpose])
+                if index is not None:
+                    subjects[index] = (name in grid_layers, widths.get(name, ()))
+
+    findings = []
+    for cell in cells:
+        for index, (check_grid, limits) in subjects.items():
+            for shape in cell.shapes(index).each(db.Shapes.SPaths):
+                path = shape.path
+                width_nm = path.width * dbu_nm
+                violations = [rule for rule, minimum in limits if width_nm < minimum]
+                if check_grid and (path.width % 2 or width_nm % grid_nm):
+                    violations.append(grid['id'])
+                if violations:
+                    findings.append((cell.name, path.to_dtype(layout.dbu), path.width, violations))
+    return findings
+
+
+def drc_results(report, generated, doc, findings):
+    counts, warnings = report_counts(report, doc)
+    report_complete(report, generated, doc)
+    if findings:
+        import klayout.rdb as rdb
+
+        database = rdb.ReportDatabase()
+        try:
+            database.load(str(report))
+            categories = {category.name(): category.rdb_id() for category in database.each_category()}
+            for name, path, width, rules in findings:
+                cell = database.cell_by_qname(name) or database.create_cell(name)
+                for rule in rules:
+                    item = database.create_item(cell.rdb_id(), categories[rule])
+                    item.add_value(path)
+                    item.add_value(f'Stored PATH width: {width} DBU')
+                    counts[rule] += 1
+            def save(staged):
+                database.save(staged.name)
+                os.chmod(staged.name, stat.S_IMODE(report.stat().st_mode))
+
+            publish_batch_file(report, save)
+        except RuntimeError:
+            raise CLIError('Could not record PATH width violations') from None
+    return counts, warnings
+
+
 def invoke(command, timeout=None, *, stream_rule=None):
     try:
         result = run_tool(command, capture_output=True, text=True, timeout=timeout,
@@ -237,6 +325,17 @@ def invoke(command, timeout=None, *, stream_rule=None):
 
 def invoke_deck(app, generated, arguments, timeout, *, stream_rule=None):
     return invoke([str(app), '-b', '-r', str(generated), *arguments], timeout, stream_rule=stream_rule)
+
+
+def check_application(app, pin, timeout):
+    version = invoke([str(app), '-b', '-v'], timeout)
+    match = re.fullmatch(r'KLayout\s+(\d+\.\d+\.\d+)\s*', version.stdout)
+    if not match:
+        raise CLIError('Unrecognized KLayout application version')
+    try:
+        check_version(match[1], pin['version'])
+    except ValueError:
+        raise CLIError(f"KLayout version mismatch: expected {pin['version']}, got {match[1]}") from None
 
 
 def run(layout, report, application, top=None, *, timeout=None):
@@ -262,21 +361,7 @@ def run(layout, report, application, top=None, *, timeout=None):
     pin = data['tools']['klayout']['application']
     if pin is None:
         raise CLIError('No pinned KLayout application is available')
-    version = invoke([app, '-b', '-v'], timeout)
-    match = re.fullmatch(r'KLayout\s+(\d+\.\d+\.\d+)\s*', version.stdout)
-    if not match:
-        raise CLIError('Unrecognized KLayout application version')
-    try:
-        check_version(match[1], pin['version'])
-    except ValueError:
-        raise CLIError(f"KLayout version mismatch: expected {pin['version']}, got {match[1]}") from None
-    try:
-        # Opening verifies writability; unlinking prevents accepting stale evidence.
-        with report.open('w'):
-            pass
-        report.unlink()
-    except OSError:
-        raise CLIError('Report is not writable') from None
+    check_application(app, pin, timeout)
     with tempfile.TemporaryDirectory(prefix='zpdk45-drc-') as directory:
         generated, doc = deck(Path(directory))
         policy = generate.oxide_policy(doc)
@@ -310,12 +395,19 @@ layout.write($selected, options)
             # Limit the native checks to this cell. Keep the original GDS for
             # the drawing-form check, which needs the unrevised STRANS and AREF.
             selected_args = ['-rd', f'selected_layout={selected}']
+        findings = path_violations(layout, doc, top=top, stream_rule=stream_rule)
+        try:
+            # Opening verifies writability; unlinking prevents accepting stale evidence.
+            with report.open('w'):
+                pass
+            report.unlink()
+        except OSError:
+            raise CLIError('Report is not writable') from None
         invoke_deck(app, generated, ['-rd', f'input={layout}', '-rd', f'report={report}', *selected_args],
                     timeout, stream_rule=stream_rule)
         if not report.is_file():
             raise CLIError('KLayout did not write a report')
-        counts, warnings = report_counts(report, doc)
-        report_complete(report, generated, doc)
+        counts, warnings = drc_results(report, generated, doc, findings)
     for identifier, count in sorted(counts.items()):
         print(f'{identifier}: {count}' + (' (warning)' if identifier in warnings else ''))
     errors = sum(count for identifier, count in counts.items() if identifier not in warnings)
@@ -491,14 +583,6 @@ def run_batch(entries, summary, application, setup, *, timeout=None):
     """Prepare entries, run KLayout once, then validate and publish each result."""
     results = [dict(id=entry['id'], status='error', returncode=2, report=entry['report'], error=None)
                for entry in entries]
-    pending = []
-    for index, (entry, record) in enumerate(zip(entries, results, strict=True)):
-        try:
-            entry['destination'].unlink(missing_ok=True)
-        except OSError:
-            record['error'] = 'Could not remove prior batch report'
-        else:
-            pending.append((index, entry, record))
     native_failed = False
     with tempfile.TemporaryDirectory(prefix='zpdk45-batch-') as name:
         work = Path(name)
@@ -512,17 +596,18 @@ def run_batch(entries, summary, application, setup, *, timeout=None):
             pin = tools['klayout']['application']
             if pin is None:
                 raise CLIError('No pinned KLayout application is available')
+            check_application(app, pin, timeout)
             generated, prepare, verify = setup(work, tools)
         except CLIError as error:
-            for _, _, record in pending:
+            for record in results:
                 record['error'] = str(error)
         except (OSError, ValueError, KeyError, TypeError, ImportError):
-            for _, _, record in pending:
+            for record in results:
                 record['error'] = 'Invalid batch technology or tool configuration'
         else:
             jobs = []
             ready = []
-            for index, entry, record in pending:
+            for index, (entry, record) in enumerate(zip(entries, results, strict=True)):
                 try:
                     case = work / str(index)
                     (case / 'report').mkdir(parents=True)
@@ -534,6 +619,11 @@ def run_batch(entries, summary, application, setup, *, timeout=None):
                 except (OSError, ValueError, KeyError, TypeError):
                     record['error'] = 'Could not prepare batch entry'
                 else:
+                    try:
+                        entry['destination'].unlink(missing_ok=True)
+                    except OSError:
+                        record['error'] = 'Could not remove prior batch report'
+                        continue
                     jobs.append('\t'.join(str(field).encode('utf-8').hex() for field in job))
                     ready.append((entry, record, report, receipt))
             if jobs:
@@ -576,6 +666,12 @@ def drc_batch_setup(work, _tools):
     policy = generate.oxide_policy(doc)
     stream_rule = next((r['id'] for r in policy['rules'] if r['kind'] == 'supported_drawing'), None) if policy else None
 
+    findings = {}
+
+    def prepare(entry, case):
+        findings[case] = path_violations(entry['layout'], doc, stream_rule=stream_rule)
+        return ''
+
     def verify(report, failed, _stdout, stderr):
         if failed:
             if 'ZPDK45_UNREADABLE_STREAM' in stderr.splitlines():
@@ -584,12 +680,11 @@ def drc_batch_setup(work, _tools):
             if 'ZPDK45_FILL_TOUCH' in stderr.splitlines():
                 raise CLIError('Fill touches drawn metal')
             raise CLIError('KLayout application failed')
-        counts, warnings = report_counts(report, doc)
-        report_complete(report, generated, doc)
+        counts, warnings = drc_results(report, generated, doc, findings.pop(report.parent.parent))
         code = int(any(count for rule, count in counts.items() if rule not in warnings))
         return code, 'violation' if code else 'clean'
 
-    return generated, None, verify
+    return generated, prepare, verify
 
 
 class Parser(argparse.ArgumentParser):

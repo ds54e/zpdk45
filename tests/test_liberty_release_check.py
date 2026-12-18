@@ -4,6 +4,7 @@
 from collections import Counter
 from contextlib import contextmanager, redirect_stdout
 from copy import deepcopy
+from hashlib import sha256
 from io import StringIO
 import json
 import math
@@ -18,18 +19,115 @@ from unittest.mock import patch
 
 from checks import common
 from checks.common import CheckFailure
+from checks.io import v16_release_bridge as bridge
 from checks.liberty import check, history, oracle, sta, validation
 from generators.digital.liberty import config, record, writer
 from generators.digital.liberty.characterize import release
 from generators.digital.liberty.characterize.config import GRIDS
 from generators.digital.liberty.parse import parse
 from generators.digital.stdcells.generate import build, cdl
+from generators.io import active, liberty_v16 as io_lib
+from generators.symbols.generate import all_contracts
+from generators.symbols.io import pad
 from tests.test_liberty import fixture
 
 @contextmanager
 def temporary_path():
     with TemporaryDirectory() as directory:
         yield Path(directory)
+
+class IOReleaseBridgeTests(unittest.TestCase):
+    def test_cdl_compares_output_pad_sizing_to_the_reference(self):
+        name = 'IO_OUT_IO'
+        master, circuits = active.master(name), all_contracts()
+        text = active.circuit_cdl(master, circuits)
+        reference = bridge._reference(master, name, io_lib.ROLES[name], {}, circuits)['cdl']
+        original = bridge._cdl(text, name)
+        self.assertEqual(original['instances'], reference)
+
+        mos = next(line for line in text.splitlines() if line.startswith('M'))
+        equivalent = mos.replace('w=0.000001', 'W=1u').replace('nf=1', 'NF=1.0')
+        self.assertNotEqual(mos, equivalent)
+        observed = bridge._cdl(text.replace(mos, equivalent), name)
+        self.assertEqual(observed, original)
+        expected, staged = bridge._cdl_connectivity(name, reference, observed['instances'])
+        self.assertEqual(bridge.contract._cdl_instances(staged, 'staged CDL'),
+                         bridge.contract._cdl_instances(expected, 'reference CDL'))
+
+        for key in ('w', 'l', 'nf', 'm'):
+            with self.subTest(key=key):
+                mutated = re.sub(rf'\b{key}=\S+', f'{key}=2', mos)
+                observed = bridge._cdl(text.replace(mos, mutated), name)
+                self.assertNotEqual(observed, original)
+                with self.assertRaisesRegex(ValueError, 'CDL device parameters differ'):
+                    bridge._cdl_connectivity(name, reference, observed['instances'])
+
+    def test_cdl_handles_params_separator_and_rejects_bad_instances(self):
+        def parse_cdl(body):
+            return bridge._cdl(f'.subckt C A Y\n{body}\n.ends C\n', 'C')['instances']
+
+        call = parse_cdl('X1 A Y inv_core params: m=2')['X1']
+        self.assertEqual(call, dict(model='inv_core', nets=['A', 'Y'], params={'m': 2}))
+        self.assertEqual(parse_cdl('x1 A Y inv_core M=2.0'), {'X1': call})
+        quoted = parse_cdl("M1 A Y 0 0 NM label=\"a,b=c\" note='d,e=f'")['M1']['params']
+        self.assertEqual(quoted, {'label': '"a,b=c"', 'note': "'d,e=f'"})
+        for body in ('X0 bare_tie', 'X1 A Y inv_core\nx1 A Y inv_core',
+                     'X1 A Y inv_core m=2 M=3', 'X1 A Y inv_core m=2 params:',
+                     'M1 A Y 0 0 NM l=0.25u w=1u,w=2u', 'M1 A Y 0 0 NM l=0.25u w=1u,W=2u',
+                     'Rload A Y resistor m=2 ,M=3'):
+            with self.subTest(body=body), self.assertRaises(ValueError):
+                parse_cdl(body)
+
+    def test_xschem_reads_top_level_format_and_pin_records(self):
+        filler = 'K {type=subcircuit format="@name @pinlist IO_FILL_1_IO" template="name=x1"}\n'
+        filler += 'B 5 0 0 1 1 {name=VSSIO\ndir=inout}\nB 5 2 0 3 1 {name=VDDIO dir=inout}\n'
+        self.assertEqual(bridge._xschem(filler, 'IO_FILL_1_IO'), ['VSSIO', 'VDDIO'])
+        self.assertEqual(bridge._xschem(pad('IO_ANA_IO'), 'IO_ANA_IO'),
+                         list(active.SPECS['IO_ANA_IO'].pin_order))
+        spoof = 'T {comment:\nformat="@name @pinlist IO_ANA_IO"\nB 5 0 0 1 1 {name=FAKE dir=in}\n}\n'
+        passive = pad('IO_ANA_IO')
+        self.assertEqual(bridge._xschem(spoof + passive, 'IO_ANA_IO'),
+                         list(active.SPECS['IO_ANA_IO'].pin_order))
+        broken = passive.replace('format="@name @pinlist IO_ANA_IO"', 'format="@name @pinlist OTHER"')
+        with self.assertRaisesRegex(ValueError, 'netlisting format'):
+            bridge._xschem(broken + spoof, 'IO_ANA_IO')
+        with self.assertRaisesRegex(ValueError, 'unbalanced Xschem record braces'):
+            bridge._xschem(filler.replace('name=x1"}', 'name=x1"'), 'IO_FILL_1_IO')
+
+    def test_io_liberty_rejects_pin_level_threshold_and_signal_overrides(self):
+        cfg, grid = io_lib.Conditions(), io_lib.SMOKE_GRID
+        provenance = dict(frozen_sha=cfg.frozen_sha, thkox_sha256='b'*64, rc_corner=cfg.rc_corner,
+                          core_corner=cfg.core_corner, ngspice_version='44.2', tool_lock_sha256='c'*64,
+                          decks={cell: {'layout_sha256': 'd'*64} for cell in io_lib.ROLES})
+        metrics = dict.fromkeys((*io_lib.METRICS, *io_lib.AUX_METRICS), 1.0)
+        metrics['peak_thin_voltage_v'] = 0.0
+        text = io_lib.emit(cfg, grid, provenance, [(*point, metrics) for point in io_lib.points(grid)],
+                           kit_version=(1, 6))
+        record = dict(provenance=provenance, rails_v=cfg.rails(), temperature_c=cfg.temp,
+                      grid=[list(axis) for axis in grid], arcs=[list(arc) for arc in io_lib.ARCS],
+                      peak_thin_voltage_v=metrics['peak_thin_voltage_v'])
+
+        def normalize(payload):
+            return bridge.normalize_liberty(payload, record | dict(liberty_sha256=sha256(payload.encode()).hexdigest()))
+
+        pin = normalize(text)[cfg.core_corner]['cells']['IO_UP']['pins']['A']
+        self.assertEqual(pin['thresholds']['input_rise'], [50., cfg.v_core / 2])
+        first_pin = '    pin (A) {\n'
+        self.assertIn(first_pin, text.split('  cell (IO_UP) {', 1)[1].split('  cell (', 1)[0])
+        for override in ('input_threshold_pct_rise : 80;', 'input_threshold_rise_pct : 80;',
+                         'input_signal_level : VDDIO;', 'output_voltage : VDDIO;'):
+            with self.subTest(override=override), self.assertRaisesRegex(ValueError, r'Liberty IO_UP\.A: unexpected'):
+                normalize(text.replace(first_pin, first_pin + f'      {override}\n', 1))
+
+    def test_io_liberty_rejects_wrong_group_and_complex_attribute_terminators(self):
+        for text in ('library (L) { capacitive_load_unit (1, ff) { } }',
+                     'library (L) { voltage_map (VDD, 1) { } }',
+                     'library (L) { cell (C) { pin (A); } }',
+                     'library (L) { cell (C) { pin (Y) { timing (); } } }',
+                     'library (L) { lu_table_template (T) { index_1 ("1, 2") {} } }'):
+            with self.subTest(text=text), self.assertRaisesRegex(ValueError, 'invalid group or complex attribute'):
+                bridge._parse_library(text)
+
 
 class PairedOpenSTA(unittest.TestCase):
     def test_subset_without_named_opensta_probes_checks_both_edges(self):

@@ -5,9 +5,9 @@
 from decimal import Decimal
 import re
 
-from checks.digital.paths.clock_wires import annotation_counts
 from checks.digital.paths.physical import checked_wire, read_spef
 from checks.digital.paths.timing import NUMBER, POINT, report_command, scalar
+from checks.digital.routed_spef.check import _annotation
 from checks.digital.tools.check import READLINE_NOTICE
 from generators.digital.flow.scripts import quote
 
@@ -145,14 +145,11 @@ def network_commands(nets):
 
 
 def network(blocks, nets, spef_text, allowed):
-    annotation = blocks['annotation']
-    counts = annotation_counts(annotation)
-    header = r'^Found \d+ (?:partially )?unannotated drivers\.$'
-    tail = re.split(header, annotation, flags=re.M)
-    require(len(tail) == 3 and not tail[0].strip(), 'annotation', 'Invalid native parasitic annotation listing')
-    missing, partial = (sorted(tail[i].split()) for i in (1, 2))
-    require(len(missing) == counts['unannotated'] and len(partial) == counts['partially_unannotated'],
-            'annotation', 'Native parasitic counts and driver names differ')
+    try:
+        missing, partial_loads = _annotation(blocks['annotation'].strip('\n'))
+    except AssertionError as error:
+        raise Rejected('annotation', str(error)) from error
+    partial = sorted(partial_loads)
     require(not partial and set(missing) <= set(allowed), 'annotation',
             f'Unannotated SPEF drivers {missing}; partially annotated drivers {partial}')
     try:
@@ -175,7 +172,8 @@ def network(blocks, nets, spef_text, allowed):
         except ValueError as exc:
             raise Rejected('annotation', str(exc)) from exc
         require(wire is not None, 'annotation', f'Missing required SPEF block {net} ({driver})')
-    return dict(counts, unannotated_drivers=missing, partial_drivers=partial,
+    return dict(unannotated=len(missing), partially_unannotated=len(partial),
+                unannotated_drivers=missing, partial_drivers=partial,
                 verified_nets=list(nets), spef_cap_unit_ff=spef.cap_scale)
 
 

@@ -3,11 +3,13 @@
 """Native coupon and writer checks, loaded only by the KLayout application."""
 from copy import deepcopy
 import gc
+from itertools import combinations
 import json
 import math
 from pathlib import Path
 
 import pya
+from checks.pex.layout_rc.check import native_port_measurement
 from checks.pex.netlist_oracle import check_capacitors, elements, resistance, shorted
 from checks.pex.expectations import assess
 from checks.pex.native_checks import run as native_checks
@@ -132,15 +134,24 @@ def writer_check(name, out, extended):
     assert not ignored and actual == expected, 'Device connections changed after shorting parasitics'
     terminals = [p for p in audit['ports'] if not p.key.startswith('pin.')]
     assert len(terminals) == 4*len(design['devices'])
-    measurements = []
-    for port in terminals:
-        pin = next(p for p in audit['ports'] if p.key == 'pin.'+port.net)
-        native = ex.net_resistance(audit['nets'][port.net],
-            [(p.layer, pya.Polygon(pya.Box(*p.rect))) for p in (pin, port)], audit['tech'])
-        written = resistance(text, audit['aliases'][pin.key], audit['aliases'][port.key])
+    ports_by_net = {}
+    for port in audit['ports']:
+        ports_by_net.setdefault(port.net, []).append(port)
+    measurements_by_net = {net: native_port_measurement(audit['nets'][net], ports, audit['tech'])
+                           for net, ports in ports_by_net.items()}
+
+    def measure_pair(first, second):
+        native = measurements_by_net[first.net](first.key, second.key)
+        written = resistance(text, audit['aliases'][first.key], audit['aliases'][second.key])
         assert math.isfinite(native) and native >= 0
-        assert math.isclose(written, native, rel_tol=1e-9, abs_tol=0)
-        measurements.append(dict(terminal=port.key, native_ohm=native, written_ohm=written))
+        assert math.isclose(written, native, rel_tol=1e-9, abs_tol=0), (
+            f'{name} {first.key} to {second.key}: {written:.17g} differs from {native:.17g}')
+        return dict(terminal=second.key, native_ohm=native, written_ohm=written)
+
+    pins = {p.net: p for p in audit['ports'] if p.key.startswith('pin.')}
+    measurements = [measure_pair(pins[port.net], port) for port in terminals]
+    pairs = [dict(measure_pair(first, second), source=first.key)
+             for first, second in combinations(terminals, 2) if first.net == second.net]
     tech = audit['tech']
     _, stack = ex.load_inputs()
     layers = sorted((n for n, v in tech['layers'].items() if v['type'] == 'conductor'),
@@ -169,7 +180,7 @@ def writer_check(name, out, extended):
     # new geometry independently, and this checks serialization/net endpoints.
     check_capacitors(new_text,[(r['a'],r['b'],r['farads']) for r in extended['caps']])
     assert elements(new_text,'R')==elements(text,'R')
-    return dict(name=name, terminal_resistances=measurements,
+    return dict(name=name, terminal_resistances=measurements, terminal_pair_resistances=pairs,
                 resistors=len(elements(text, 'R')), area_capacitors=len(caps),
                 capacitors=len(extended['caps']),field=extended['capacitance_report']), audit
 

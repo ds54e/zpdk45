@@ -9,15 +9,21 @@ from itertools import pairwise, product
 import json
 import math
 from pathlib import Path
+import subprocess
+import tempfile
 import unittest
+from unittest.mock import patch
 
-from examples.inductor.tank.design import COIL as TANK_COIL
+from examples.analog.layout import passive
+from examples.inductor.tank import bench, design
 from generators.inductor.filaments import filament_inductance_h
 from generators.inductor.geometry import NM_TO_M
 from generators.inductor.segments import inductance_h, square_spiral_segments
 from generators.pcells.inductor import ind_spiral
 from generators.pcells.tapvia import Inputs
 
+
+ROOT = Path(__file__).resolve().parents[1]
 UM = 1e-6
 AGREEMENT_TOL = 0.005
 MODEL_TOL = 0.01
@@ -32,7 +38,7 @@ ESTIMATORS = (inductance_h, REFERENCE)
 
 @lru_cache(maxsize=1)
 def _rules_nm():
-    tech = Path(__file__).resolve().parents[1] / "tech" / "rules.json"
+    tech = ROOT / "tech" / "rules.json"
     return {rule["id"]: rule for rule in json.loads(tech.read_text())["rules"]}
 
 def _rule_um(rule_id):
@@ -128,7 +134,7 @@ class FilamentInductanceTests(unittest.TestCase):
 
     def test_pcell_pin_to_pin_agreement(self):
         wide_coil = dict(DOUT=120000, W=23000, S=1500, N=2)
-        for dimensions in (wide_coil, TANK_COIL):
+        for dimensions in (wide_coil, design.COIL):
             with self.subTest(dimensions=dimensions):
                 geometry = ind_spiral(**dimensions)
                 reference_h = FINE_REFERENCE(_pin_to_pin_reference(geometry.terminals, dimensions))
@@ -198,6 +204,101 @@ class FilamentInductanceTests(unittest.TestCase):
         for name, value in faults.items():
             with self.subTest(fault=name):
                 self.assertGreater(_relative(value, reference_h), MODEL_TOL)
+
+
+def _draw_tank(version):
+    with patch.object(passive, 'kit_version', return_value=version):
+        return passive.tank(design.COIL, design.MOM, design.PORTS)
+
+
+class TankRoutingTests(unittest.TestCase):
+    def setUp(self):
+        self.inputs = Inputs()
+
+    def _drawing(self, layout, layer):
+        entry = self.inputs.layers[layer]
+        return [r for r in layout.rectangles
+                if (r.layer, r.datatype) == (entry['gds_layer'], entry['purposes']['drawing'])]
+
+    def _via_cuts(self, layout, layer, marker, pin):
+        # Restrict the count to the gap between the MOM and the spiral.
+        center = (marker.y1 + marker.y2) / 2
+        return [r for r in self._drawing(layout, layer)
+                if marker.x2 <= r.x1 and r.x2 < 0 and (r.y2 < center) == (pin == 'A')]
+
+    def _branch_resistances(self, layout):
+        (marker,) = self._drawing(layout, 'momcap')
+        stack = self.inputs.stack
+        metal5 = next(i for i, row in enumerate(stack) if row.get('layer') == 'metal5')
+        sheet = stack[metal5]['sheet_res_ohm_sq']['value']
+        resistances = []
+        for pin, top, bus_edge in (('A', 'metal10', marker.y1), ('B', 'metal9', marker.y2)):
+            (strap,) = (r for r in self._drawing(layout, 'metal5')
+                        if r.x1 == marker.x2 and (r.y2 if pin == 'A' else r.y1) == bus_edge)
+            width = strap.y2 - strap.y1
+            self.assertGreaterEqual(width * self.inputs.dbu_nm, 1600)
+            # Use the full drawn strap length through the landing.
+            resistance = sheet * (strap.x2 - strap.x1) / width
+            end = next(i for i, row in enumerate(stack) if row.get('layer') == top)
+            for row in stack[metal5+1:end:2]:
+                cuts = self._via_cuts(layout, row['via_layer'], marker, pin)
+                self.assertTrue(cuts, (pin, row['via_layer']))
+                resistance += row['via_res_ohm']['value'] / len(cuts)
+            resistances.append(resistance)
+        return tuple(resistances)
+
+    def test_tank_routing_release_boundary_and_single_cut_control(self):
+        legacy = _draw_tank((5, 5))
+        current = _draw_tank((6, 0))
+        self.assertEqual(current.canonical_bytes(), _draw_tank((6, 1)).canonical_bytes())
+        (marker,) = self._drawing(current, 'momcap')
+        (legacy_marker,) = self._drawing(legacy, 'momcap')
+        for pin, top in (('A', 10), ('B', 9)):
+            for level in range(1, 10):
+                via = f'via{level}'
+                with self.subTest(pin=pin, via=via):
+                    self.assertEqual(len(self._via_cuts(legacy, via, legacy_marker, pin)), int(level < top))
+                    self.assertEqual(len(self._via_cuts(current, via, marker, pin)), 16*int(5 <= level < top))
+
+        removed = set(self._via_cuts(current, 'via5', marker, 'A')[1:])
+        single_cut = replace(current, rectangles=tuple(r for r in current.rectangles if r not in removed))
+        self.assertGreater(sum(self._branch_resistances(single_cut)), 5.0)
+
+    def test_drawn_tank_resonates_in_ngspice(self):
+        r_a, r_b = self._branch_resistances(_draw_tank((6, 0)))
+        self.assertLessEqual(r_a + r_b, 5.0)
+
+        circuit = design.netlist()
+        (capacitor,) = (line for line in circuit.splitlines() if line.startswith('Xcap '))
+        name, pin_a, pin_b, *parameters = capacitor.split()
+        with_routes = '\n'.join((
+            f'RrouteA {pin_a} cap_a {r_a:.17g}',
+            ' '.join((name, 'cap_a', 'cap_b', *parameters)),
+            f'RrouteB cap_b {pin_b} {r_b:.17g}',
+        ))
+        rlc = bench.components()
+        version = subprocess.check_output(['ngspice', '--version'], text=True, timeout=30)
+        self.assertRegex(version, r'ngspice-44\.2\s')
+        build = ROOT / 'build'
+        build.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='tank-routing-', dir=build) as directory:
+            work = Path(directory)
+            deck = work / 'layout.cir'
+            deck.write_text(bench.deck(circuit.replace(capacitor, with_routes), rlc, ROOT / 'models/lib'))
+            simulation = subprocess.run(['ngspice', '-n', '-b', deck.name], cwd=work,
+                                        capture_output=True, text=True, timeout=30)
+            log = simulation.stdout + simulation.stderr
+            self.assertEqual(simulation.returncode, 0, log)
+            self.assertNotRegex(log.lower(), r'error|aborted')
+            impedance = bench.read_curve(work / 'impedance.dat')
+            ring = bench.read_curve(work / 'ring.dat')
+
+        _, peak_ohm = bench.peak(impedance)
+        self.assertGreater(peak_ohm, 50)
+        released = 0.5 / rlc.f0
+        self.assertGreaterEqual(len(bench.ringdown_crests(ring, released)), 2)
+        bench.ringdown(ring, released)
+
 
 def write_domain_sweep(output):
     """Write the slow geometry sweep to a CSV stream when called explicitly."""
